@@ -1,0 +1,289 @@
+// THROWAWAY PROTOTYPE. Pixel farm drawn on a canvas at one world pixel per canvas pixel, shown at S times that size.
+// The technique (procedural pixel art, no image files) follows github.com/matank001/clodfarm (MIT); the drawing is ours.
+export const S = 3;
+export const W = 540;
+export const COLS = 4;
+export const BARN = { x: 46, y: 34, w: 68, h: 58 };
+export const YARD = { x: 20, y: 130, w: 122, h: 46 };
+export const SHED = { x: 56, y: 262, w: 48, h: 36 };
+export const FIELD = { x: 160, y: 26 };
+const POND = { cx: 80, cy: 220, rx: 36, ry: 15 };
+
+export const slot = (i: number) => ({ x: FIELD.x + 22 + (i % COLS) * 88, y: FIELD.y + 22 + Math.floor(i / COLS) * 68, w: 56, h: 30 });
+export const worldH = (slots: number) => Math.max(340, slot(Math.max(0, slots - 1)).y + 30 + 62, SHED.y + SHED.h + 44);
+export function fitRestBed(hands: number) {
+  const grow = Math.max(0, Math.ceil(hands / 6) * 20 + 12 - 46);
+  YARD.h = 46 + grow; POND.cy = 220 + grow; SHED.y = 262 + grow;
+}
+
+export type PlotView = { slot: number; stage: number; of: number; hands: number; warn: boolean; faded: boolean; open: boolean } | { slot: number; bare: true };
+export type World = { plots: PlotView[]; resting: number; stale: boolean };
+
+type G = CanvasRenderingContext2D;
+const rect = (g: G, x: number, y: number, w: number, h: number, c: string) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+const oval = (g: G, cx: number, cy: number, rx: number, ry: number, c: string) => {
+  for (let y = -ry; y <= ry; y++) { const half = Math.round(rx * Math.sqrt(Math.max(0, 1 - (y * y) / (ry * ry)))); rect(g, cx - half, cy + y, half * 2, 1, c); }
+};
+function rng(seed: number) {
+  return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+function grass(g: G, h: number) {
+  const r = rng(7);
+  rect(g, 0, 0, W, h, '#5d8c38');
+  for (let i = 0; i < W * h / 14; i++) rect(g, r() * W, r() * h, 1 + (i % 3 === 0 ? 1 : 0), 1, ['#527d31', '#6a9a41', '#74a849', '#4b732d'][i % 4]);
+  for (let i = 0; i < 110; i++) { const x = r() * W, y = r() * h; rect(g, x, y, 1, 2, '#3f7a2a'); rect(g, x, y - 1, 1, 1, ['#f4f1e8', '#f5c542', '#f59cc0', '#b9d9ff'][i % 4]); }
+}
+
+function tree(g: G, x: number, y: number, r: number) {
+  oval(g, x + 2, y + r, r + 1, 3, 'rgba(20,32,10,.35)');
+  rect(g, x - 2, y + r - 6, 4, 7, '#4a3222');
+  for (const [dx, dy, k] of [[0, 0, 1], [-0.5, 0.1, 0.65], [0.5, 0.1, 0.65], [0, -0.5, 0.65]]) oval(g, x + dx * r, y + dy * r, r * k + 1, r * k + 1, '#1f4d1d');
+  for (const [dx, dy, k] of [[0, 0, 1], [-0.5, 0.1, 0.65], [0.5, 0.1, 0.65], [0, -0.5, 0.65]]) oval(g, x + dx * r, y + dy * r, r * k, r * k, '#2f6b27');
+  for (const [dx, dy, k] of [[-0.15, -0.2, 0.7], [-0.55, 0, 0.4], [0.4, -0.1, 0.4]]) oval(g, x + dx * r, y + dy * r, r * k, r * k, '#3f8a31');
+  oval(g, x - r * 0.3, y - r * 0.45, r * 0.3, r * 0.25, '#5aa63f');
+}
+
+function forest(g: G, h: number) {
+  const r = rng(11);
+  const spots: [number, number, number][] = [];
+  for (let x = 4; x < W; x += 15) { spots.push([x + r() * 6, 6 + r() * 5, 9 + r() * 3], [x + r() * 6, h - 8 - r() * 5, 9 + r() * 3]); }
+  for (let y = 22; y < h - 16; y += 16) { spots.push([5 + r() * 5, y + r() * 5, 9 + r() * 3], [W - 6 - r() * 5, y + r() * 5, 9 + r() * 3]); }
+  spots.sort((a, b) => a[1] - b[1]).forEach(([x, y, rad]) => tree(g, Math.round(x), Math.round(y), Math.round(rad)));
+}
+
+function path(g: G, x: number, y: number, w: number, h: number) {
+  const r = rng(x * 31 + y);
+  rect(g, x - 1, y - 1, w + 2, h + 2, '#7f6a3d'); rect(g, x, y, w, h, '#b69866');
+  for (let i = 0; i < (w * h) / 9; i++) rect(g, x + r() * (w - 2), y + r() * (h - 1), 2, 1, i % 2 ? '#cdb07c' : '#9a7f50');
+}
+
+function barn(g: G) {
+  const { x, y, w, h } = BARN, roof = 20, wy = y + roof;
+  oval(g, x + w / 2 + 3, y + h + 1, w / 2 + 6, 4, 'rgba(20,32,10,.35)');
+  rect(g, x, wy, w, h - roof, '#3a1410');
+  for (let px = x + 1, i = 0; px < x + w - 1; px += 4, i++) rect(g, px, wy, 4, h - roof - 1, i % 2 ? '#a8432f' : '#b74c34');
+  rect(g, x + 1, wy, 2, h - roof - 1, '#efe4cf'); rect(g, x + w - 3, wy, 2, h - roof - 1, '#d6c8ad');
+  for (let i = 0; i < roof; i++) { const inset = Math.round((roof - i) * 0.9); rect(g, x - 3 + inset, y + i, w + 6 - inset * 2, 1, i % 3 === 2 ? '#3d1b15' : '#6a3024'); }
+  rect(g, x - 3, wy - 1, w + 6, 1, '#f3ead8');
+  rect(g, x + w / 2 - 6, y + 7, 12, 9, '#f3ead8'); rect(g, x + w / 2 - 5, y + 8, 10, 7, '#2d1a10'); rect(g, x + w / 2 - 5, y + 12, 10, 3, '#e0b64e');
+  const dw = 24, dh = h - roof - 6, dx = x + w / 2 - dw / 2, dy = wy + 5;
+  rect(g, dx - 1, dy - 1, dw + 2, dh + 1, '#f3ead8'); rect(g, dx, dy, dw, dh, '#7a2c1f');
+  for (let i = 0; i < dh; i++) { const t = Math.round((i / dh) * (dw - 1)); rect(g, dx + t, dy + i, 1, 1, '#f3ead8'); rect(g, dx + dw - 1 - t, dy + i, 1, 1, '#f3ead8'); }
+  for (const hx of [x - 12, x + w + 3]) { rect(g, hx, y + h - 9, 10, 9, '#7a5a1a'); rect(g, hx + 1, y + h - 8, 8, 7, '#e0b64e'); rect(g, hx + 1, y + h - 8, 8, 2, '#f0cf7a'); rect(g, hx + 4, y + h - 8, 1, 7, '#a8782a'); }
+}
+
+function fence(g: G, x: number, y: number, w: number, h: number, gateY?: number) {
+  const post = (px: number, py: number) => { rect(g, px - 1, py - 6, 3, 8, '#3a2616'); rect(g, px, py - 5, 1, 6, '#a37446'); };
+  const rail = (xa: number, xb: number, py: number) => { rect(g, xa, py - 4, xb - xa, 1, '#8a6038'); rect(g, xa, py - 2, xb - xa, 1, '#6f4c2c'); };
+  rail(x, x + w, y); rail(x, x + w, y + h);
+  for (const px of [x, x + w]) { rect(g, px, y, 1, h, '#6f4c2c'); }
+  for (let px = x; px <= x + w; px += 12) { post(Math.min(px, x + w), y); post(Math.min(px, x + w), y + h); }
+  for (let py = y + 12; py < y + h; py += 12) { if (gateY === undefined || Math.abs(py - gateY) > 9) post(x, py); post(x + w, py); }
+}
+
+function yard(g: G) {
+  const { x, y, w, h } = YARD, r = rng(3);
+  rect(g, x, y, w, h, '#c2a35a');
+  for (let i = 0; i < (w * h) / 7; i++) rect(g, x + r() * (w - 3), y + r() * (h - 1), 3, 1, ['#d8bb6c', '#a4843f', '#e6cc84', '#b99a55'][i % 4]);
+  fence(g, x - 2, y, w + 4, h);
+}
+
+function pond(g: G) {
+  const { cx, cy, rx, ry } = POND;
+  oval(g, cx, cy + 1, rx + 4, ry + 3, '#8e7a4c'); oval(g, cx, cy + 1, rx + 2, ry + 2, '#3d5a22');
+  oval(g, cx, cy, rx, ry, '#2f6fa8'); oval(g, cx, cy + 1, rx - 1, ry - 1, '#3f8fd0'); oval(g, cx - 4, cy - 2, rx - 10, ry - 6, '#5aa9e0');
+  for (const [dx, dy] of [[-14, 4], [12, -3], [5, 7]]) { oval(g, cx + dx, cy + dy, 4, 2, '#1f4d1d'); oval(g, cx + dx, cy + dy, 3, 1, '#4f9a3a'); }
+}
+
+function shed(g: G) {
+  const { x, y, w, h } = SHED;
+  oval(g, x + w / 2 + 2, y + h, w / 2 + 3, 3, 'rgba(20,32,10,.35)');
+  rect(g, x, y + 10, w, h - 10, '#3a2616');
+  for (let px = x + 1, i = 0; px < x + w - 1; px += 4, i++) rect(g, px, y + 10, 4, h - 11, i % 2 ? '#8f5a34' : '#a5683c');
+  for (let i = 0; i < 11; i++) rect(g, x - 3 + i, y + i, w + 6 - i * 2, 1, i % 3 === 2 ? '#4a3222' : '#6b4a2b');
+  rect(g, x + w / 2 - 6, y + 18, 12, h - 19, '#2d1a10');
+  oval(g, x + w / 2, y + h - 6, 4, 5, '#c9a66b'); rect(g, x + w / 2 - 2, y + h - 12, 4, 2, '#8a6a3f');
+}
+
+const seen = new Map<number, number>();
+const walks = new Map<string, number>();
+const arrived = new Map<string, number>();
+const noise = (a: number, b: number, c: number) => { const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return v - Math.floor(v); };
+let primed = false;
+const SPEED = 110;
+
+function walkFrom(tx: number, ty: number, far: number): [number, number] | null {
+  const lane = BARN.y + BARN.h + 6, gate = BARN.x + BARN.w / 2 - 3;
+  const route = [[gate, YARD.y + 10], [gate, lane], [tx, lane], [tx, ty]];
+  for (let i = 1; i < route.length; i++) {
+    const [ax, ay] = route[i - 1], [bx, by] = route[i], len = Math.abs(bx - ax) + Math.abs(by - ay);
+    if (far <= len) return [ax + ((bx - ax) * far) / len, ay + ((by - ay) * far) / len];
+    far -= len;
+  }
+  return null;
+}
+
+// The farmhand sprite (body grid, hats, accessories, palette) is ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with this block if it ever leaves the prototype.
+const CLAY: Record<string, string> = { o: '#5a2616', h: '#f2a07a', b: '#d97757', s: '#b45a3c', d: '#86381f', e: '#231815', w: '#ffffff', k: '#f6c9b3' };
+const HAT_COLORS = ['#3b7dd8', '#7b4bb7', '#2f9e6b', '#d2a21d', '#c0392b', '#2c3e50', '#e06f9f', '#16a0a0'];
+type Pose = { legs?: number; arms?: number; blink?: boolean; sleep?: boolean };
+type Hat = { tint?: boolean; base?: string; band: string; pal: Record<string, string>; rows: string[] };
+const HATS: Hat[] = [
+  { base: '#f0cf7a', band: '', pal: { o: '#6b4f1d', a: '@', b: '@d', r: '#' }, rows: ['................', '......oooo......', '.....oaaaao.....', '....oaaaaaao....', '...orrrrrrrro...', 'ooaaaaaaaaaaaaoo', '.oobbbbbbbbbboo.'] },
+  { tint: true, band: '#f7f3ea', pal: { o: '#1c2233', w: '#', c: '@', d: '@d', l: '@l' }, rows: ['.......ww.......', '......owwo......', '.....occcco.....', '...occccccco....', '..occclcccccco..', '..oddddddddddo..', '..oddddddddddo..'] },
+  { tint: true, band: '#f7f3ea', pal: { o: '#1c2233', w: '#', c: '@', d: '@d' }, rows: ['................', '................', '.....occcco.....', '...occcwccccoo..', '..occcccccccccoo', '..ooooooooodddddo', '................'] },
+  { base: '#f5c542', band: '#d63a3a', pal: { o: '#6b4a07', y: '@', l: '@l', r: '#', b: '#3b7dd8' }, rows: ['................', '................', '...o...o...o....', '..oyo.oyo.oyo...', '..oyyoyyyoyyo...', '..oylyryybyylo..', '..oooooooooooo..'] },
+  { base: '#6fcf5b', band: '#3f8f35', pal: { o: '#1f4d1d', g: '@', l: '@l', s: '#' }, rows: ['................', '...oo.....oo....', '..ollo...oglo...', '..oglgo.ogllo...', '...oogosoggo....', '......os.o......', '......os........'] },
+  { base: '#5b4bb7', band: '#f5c542', pal: { o: '#1c1440', c: '@', l: '@l', d: '@d', y: '#' }, rows: ['.........oo.....', '........oco.....', '.......occo.....', '......ocycco....', '.....occcclco...', '...occcccccccoo.', 'oodddyddddyddddo'] },
+  { base: '#f7f3ea', band: '#d8d2c4', pal: { o: '#5b5b66', w: '@', g: '#' }, rows: ['....oo.oo.oo....', '...owwowwowwo...', '...owwwwwwwwo...', '....owwwwwwo....', '....owwwwwwo....', '....oggggggo....', '....oooooooo....'] },
+];
+const top = (n: number, rows: string[]) => [...Array(n).fill(''), ...rows];
+const WEAR = [
+  [],
+  top(13, ['..o##########o..', '..o#d#d#d#d#do..', '..........o#o...', '..........o#o...', '...........o....']),
+  top(8, ['....oooooooo....', '....o..oo..o....', '....o..oo..o....', '....o..oo..o....', '....oooooooo....']),
+  top(13, ['.....##..##.....', '.....##dd##.....', '.....##..##.....']),
+];
+function shade(hex: string, amt: number) {
+  const n = parseInt(hex.slice(1), 16), f = (v: number) => Math.max(0, Math.min(255, Math.round(v + amt * 255)));
+  return '#' + [f(n >> 16), f((n >> 8) & 255), f(n & 255)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+function paint(g: G, rows: string[], pal: Record<string, string>, dy = 0) {
+  rows.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) rect(g, x, y + dy, 1, 1, pal[ch]); }));
+}
+function clawdGrid({ legs = 0, arms = 0, blink = false, sleep = false }: Pose) {
+  const g = Array.from({ length: 12 }, () => Array(16).fill('.'));
+  const set = (x: number, y: number, c: string) => { if (x >= 0 && x < 16 && y >= 0 && y < 12) g[y][x] = c; };
+  for (let y = 0; y <= 9; y++) for (let x = 2; x <= 13; x++) {
+    const edge = x === 2 || x === 13 || y === 0 || y === 9;
+    if ((x === 2 || x === 13) && (y === 0 || y === 9)) continue;
+    set(x, y, edge ? 'o' : y === 1 || x === 3 ? 'h' : x === 12 || y === 8 ? 's' : 'b');
+  }
+  const ay = 5 - arms;
+  for (const [x0, dir] of [[0, 1], [15, -1]]) for (let y = ay - 1; y <= ay + 2; y++) for (let k = 0; k < 3; k++) {
+    const rim = y === ay - 1 || y === ay + 2;
+    set(x0 + k * dir, y, k === 2 ? (rim ? 'o' : 'b') : rim || k === 0 ? 'o' : dir === 1 ? 'h' : 's');
+  }
+  for (const x of [5, 9]) {
+    if (blink || sleep) { set(x, 5, 'e'); set(x + 1, 5, 'e'); }
+    else { for (let y = 3; y <= 5; y++) { set(x, y, 'e'); set(x + 1, y, 'e'); } set(x, 3, 'w'); }
+  }
+  if (!sleep) { set(4, 6, 'k'); set(11, 6, 'k'); }
+  [[3, 4], [5, 6], [9, 10], [11, 12]].forEach((pair, i) => {
+    const lifted = legs !== 0 && (i % 2 === 0) === (legs === 1);
+    for (const x of pair) {
+      if (sleep) return;
+      if (lifted) set(x, 10, 'o');
+      else { set(x, 10, 'd'); set(x, 11, 'o'); }
+    }
+  });
+  return g.map((r) => r.join(''));
+}
+const sprites = new Map<string, HTMLCanvasElement>();
+function sprite(seed: number, pose: Pose) {
+  const key = `${seed}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}`;
+  if (sprites.has(key)) return sprites.get(key)!;
+  const c = Object.assign(document.createElement('canvas'), { width: 16, height: 18 }), g = c.getContext('2d')!;
+  const hat = HATS[Math.floor(noise(seed, 1, 5) * HATS.length)], color = HAT_COLORS[Math.floor(noise(seed, 2, 5) * 8)], trim = HAT_COLORS[Math.floor(noise(seed, 3, 5) * 8)];
+  const hc = hat.tint ? color : hat.base!, band = hat.band || color;
+  paint(g, clawdGrid(pose), CLAY, 6);
+  paint(g, WEAR[Math.floor(noise(seed, 4, 5) * WEAR.length)], { o: '#1c2233', '#': trim, d: shade(trim, -0.2) });
+  const pal: Record<string, string> = {};
+  for (const [k, v] of Object.entries(hat.pal)) pal[k] = v === '@' ? hc : v === '@d' ? shade(hc, -0.18) : v === '@l' ? shade(hc, 0.2) : v === '#' ? band : v;
+  paint(g, hat.rows, pal, pose.sleep ? 1 : 0);
+  sprites.set(key, c);
+  return c;
+}
+
+function hand(g: G, x: number, y: number, t: number, seed: number, asleep?: boolean, walking?: boolean) {
+  x = Math.round(x); y = Math.round(y);
+  rect(g, x - 3, y + 10, 13, 1, 'rgba(20,32,10,.35)');
+  const pose = asleep ? { sleep: true } : walking ? { legs: (Math.floor(t * 8) % 2) + 1 } : { arms: t && Math.sin(t * 5 + seed) > 0 ? 1 : 0, blink: (t + seed) % 4 < 0.15 };
+  g.drawImage(sprite(seed, pose), x - 4, y - (asleep ? 6 : 8));
+  const drift = Math.floor((t * 3 + seed) % 4);
+  if (asleep) for (const [dx, dy] of [[11, -8 - drift], [14, -12 - drift]]) { rect(g, x + dx, y + dy, 3, 1, '#f4f1e8'); rect(g, x + dx + 1, y + dy + 1, 1, 1, '#f4f1e8'); rect(g, x + dx, y + dy + 2, 3, 1, '#f4f1e8'); }
+}
+
+function crop(g: G, x: number, y: number, stage: number, of: number, t: number) {
+  const grown = stage / (of - 1), sway = Math.round(Math.sin(t * 1.6 + x * 0.7 + y));
+  if (stage >= of - 1) {
+    rect(g, x - 2, y - 4, 6, 5, '#5c3a1c'); rect(g, x - 1, y - 3, 4, 3, '#b5803f'); rect(g, x - 1, y - 5, 4, 2, '#e9c34a');
+    if (Math.sin(t * 4 + x) > 0.6) rect(g, x + 1, y - 7, 1, 1, '#fff');
+    return;
+  }
+  if (stage >= of - 2) { rect(g, x, y - 4, 1, 4, '#b8962e'); rect(g, x + sway, y - 7, 1, 3, '#b8962e'); rect(g, x - 1 + sway, y - 9, 3, 3, '#f0cf5a'); rect(g, x + sway, y - 10, 1, 1, '#fff2a8'); return; }
+  const tall = 1 + Math.round(grown * 7), low = Math.ceil(tall / 2), tx = tall > 2 ? x + sway : x;
+  rect(g, x, y - low, 1, low, '#3f8a2e'); rect(g, tx, y - tall, 1, tall - low, '#3f8a2e');
+  if (tall > 2) { rect(g, tx - 1, y - tall + 1, 1, 1, '#6fbf45'); rect(g, tx + 1, y - tall + 2, 1, 1, '#6fbf45'); }
+  if (tall > 4) { rect(g, x - 2, y - tall + 3, 2, 1, '#57a83a'); rect(g, x + 1, y - tall + 4, 2, 1, '#57a83a'); }
+  if (tall > 6) { rect(g, tx - 1, y - tall - 1, 3, 2, '#e0513c'); }
+}
+
+function plot(g: G, p: PlotView, t: number, walkers: (() => void)[]) {
+  const { x, y, w, h } = slot(p.slot);
+  const bare = 'bare' in p;
+  g.globalAlpha = !bare && p.faded ? 0.45 + 0.2 * Math.sin(t * 6) : 1;
+  rect(g, x - 1, y, w + 2, h + 1, '#2f1d10'); rect(g, x, y - 1, w, h + 3, '#2f1d10');
+  rect(g, x, y, w, h + 1, '#4f3420'); rect(g, x, y, w, h, bare ? '#5a3d27' : '#6b4a2c');
+  for (let yy = y + 2; yy < y + h - 2; yy += 7) { rect(g, x + 1, yy, w - 2, 2, bare ? '#674830' : '#8a6038'); rect(g, x + 1, yy + 2, w - 2, 2, bare ? '#4a301d' : '#553720'); }
+  for (let i = 0; i < 12; i++) rect(g, x + 2 + ((i * 17) % (w - 4)), y + 1 + ((i * 11) % (h - 2)), 1, 1, i % 2 ? '#3f2915' : '#9a7650');
+  if (!bare) {
+    for (let row = 0; row < 4; row++) for (let col = 0; col < 6; col++) crop(g, x + 6 + col * 9 + (row % 2) * 2, y + 4 + row * 7, p.stage, p.of, t);
+    if (p.open) { g.strokeStyle = '#fff'; g.lineWidth = 1; g.strokeRect(x - 3.5, y - 3.5, w + 7, h + 8); }
+    for (let i = 0; i < p.hands; i++) {
+      const hx = x - 14 - (i % 2) * 14, hy = y + 2 + Math.floor(i / 2) * 15, key = `${p.slot}:${i}`;
+      const on = walks.has(key) ? walkFrom(hx, hy, (t - walks.get(key)!) * SPEED) : null;
+      const seed = p.slot * 3 + i, since = arrived.get(key);
+      if (on) { walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); continue; }
+      if (walks.delete(key)) arrived.set(key, t);
+      if (p.warn || t === 0) { hand(g, hx, hy, 0, seed); continue; }
+      const spot = (k: number) => (k <= 0 && since !== undefined ? [hx, hy] : [x - 14 + noise(seed, k, 1) * (w + 16), y - 6 + noise(seed, k, 2) * (h - 4)]);
+      const beat = (since !== undefined ? t - since : t + seed * 1.7) / 5, k = Math.floor(beat), moved = Math.min(1, (beat - k) / 0.3);
+      const [ax, ay] = spot(k - 1), [bx, by] = spot(k);
+      hand(g, ax + (bx - ax) * moved, ay + (by - ay) * moved, t, seed, false, moved < 1 && (k > 0 || since === undefined));
+    }
+    const by = y - 14 - Math.round(Math.abs(Math.sin(t * 3)) * 2);
+    if (p.warn) { rect(g, x + w - 6, by, 11, 11, '#2b1d0e'); rect(g, x + w - 5, by + 1, 9, 9, '#ffc266'); rect(g, x + w - 1, by + 3, 1, 4, '#2b1d0e'); rect(g, x + w - 1, by + 8, 1, 1, '#2b1d0e'); rect(g, x + w - 2, by + 11, 2, 2, '#2b1d0e'); }
+  }
+  g.globalAlpha = 1;
+}
+
+const layers = new Map<string, [HTMLCanvasElement, HTMLCanvasElement]>();
+function still(count: number): [HTMLCanvasElement, HTMLCanvasElement] {
+  const h = worldH(count), rows = Math.ceil(count / COLS), slots = `${count}|${YARD.h}`;
+  if (layers.has(slots)) return layers.get(slots)!;
+  const [ground, trees] = [0, 1].map(() => Object.assign(document.createElement('canvas'), { width: W, height: h }));
+  const g = ground.getContext('2d')!;
+  grass(g, h);
+  const field = { x: FIELD.x, y: FIELD.y, w: COLS * 88 + 10, h: rows * 68 + 10 };
+  const gateY = BARN.y + BARN.h + 10;
+  path(g, BARN.x + BARN.w / 2 - 5, BARN.y + BARN.h, 10, YARD.y - BARN.y - BARN.h);
+  path(g, BARN.x + BARN.w / 2 - 5, gateY - 4, field.x - BARN.x - BARN.w / 2 + 12, 9);
+  path(g, SHED.x + SHED.w, SHED.y + 20, field.x - SHED.x - SHED.w + 6, 8);
+  yard(g); pond(g); barn(g); shed(g);
+  fence(g, field.x, field.y, field.w, field.h, gateY);
+  forest(trees.getContext('2d')!, h);
+  layers.set(slots, [ground, trees]);
+  return [ground, trees];
+}
+
+export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
+  const slots = world.plots.length, h = worldH(slots), [ground, trees] = still(slots);
+  if (canvas.height !== h) { canvas.width = W; canvas.height = h; }
+  const g = canvas.getContext('2d')!;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(ground, 0, 0);
+  const walkers: (() => void)[] = [];
+  world.plots.forEach((p) => {
+    const hands = 'bare' in p ? 0 : p.hands;
+    if (primed && t > 0) for (let i = seen.get(p.slot) ?? 0; i < hands; i++) { walks.set(`${p.slot}:${i}`, t); arrived.delete(`${p.slot}:${i}`); }
+    seen.set(p.slot, hands);
+    plot(g, p, t, walkers);
+  });
+  primed = true;
+  walkers.forEach((draw) => draw());
+  for (let i = 0; i < world.resting; i++) hand(g, YARD.x + 8 + (i % 6) * 18, YARD.y + 10 + Math.floor(i / 6) * 20, t, 100 + i, true);
+  g.drawImage(trees, 0, 0);
+  if (world.stale) { g.globalCompositeOperation = 'saturation'; rect(g, 0, 0, W, h, '#808080'); g.globalCompositeOperation = 'source-over'; }
+}

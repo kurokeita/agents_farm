@@ -1,0 +1,23 @@
+{
+  "name": "prototype-board-layout",
+  "private": true,
+  "type": "module",
+  "description": "THROWAWAY PROTOTYPE for the Board layout ticket. Not production code.",
+  "scripts": {
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@dnd-kit/react": "^0.5.4",
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@fontsource/press-start-2p": "^5.3.1",
+    "@fontsource/vt323": "^5.3.1",
+    "@mui/material": "^9.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.4"
+  }
+}
