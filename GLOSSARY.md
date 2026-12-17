@@ -6,6 +6,10 @@ A single-user factory that watches tracker work items and runs Claude agents on 
 
 ### Work items
 
+**Project**:
+One tracker scope paired with one local clone of a repo, with the settings its runs start from. The board shows one project at a time.
+_Avoid_: Repo, workspace, board (the board is a view of a project)
+
 **Tracker**:
 An external system that owns work items: Azure DevOps or GitHub.
 
