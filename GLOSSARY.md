@@ -104,3 +104,19 @@ _Avoid_: Issue, comment
 
 **Parked**:
 A finding the run did not fix, left for you with its score and reason.
+
+### Inbox
+
+**Inbox entry**:
+One thing that waits on you: a question, a notice or a proposed reply. An entry closes by its kind's own rule; you never dismiss one.
+_Avoid_: Message, notification, alert
+
+**Question**:
+An inbox entry in which an agent asks you something and waits for the answer.
+
+**Notice**:
+An inbox entry in which the factory reports a condition, such as a paused run or a failed tracker login. A notice closes when the condition ends.
+_Avoid_: Warning
+
+**Proposed reply**:
+An inbox entry that holds a rework run's reply to a review thread. You edit it, then post or skip it.
