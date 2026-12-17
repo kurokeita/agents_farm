@@ -1,0 +1,69 @@
+# agents_farm
+
+A single-user factory that watches tracker work items and runs Claude agents on them through a staged delivery pipeline.
+
+## Language
+
+### Work items
+
+**Tracker**:
+An external system that owns work items: Azure DevOps or GitHub.
+
+**Work item**:
+One unit of work owned by a tracker, whatever the tracker calls it. The factory never owns a work item; it only reads and updates it.
+_Avoid_: Ticket, card, issue (except as a kind)
+
+**Kind**:
+The tracker's own type of a work item: Product Backlog Item, Bug, Task or Issue. A display attribute only; every kind follows the same rules.
+_Avoid_: Type
+
+**Tracker fact**:
+Something the tracker reports about a work item: its state, tags or labels, assignee and linked pull requests.
+
+**Triage tag**:
+A tag or label that records a triage outcome on a work item, such as `ready-for-agent` or `ready-for-human`.
+
+**Ownership**:
+Whose work item it is, from the assignee: mine, unassigned or other. Ownership decides whether the factory may act on the item, never its local state.
+
+### State
+
+**Local state**:
+The factory's view of how far a work item has progressed. It is always derived from tracker facts and runs, never stored. One of the eight states below.
+_Avoid_: Status, column, stage
+
+**New**:
+A work item with no evidence of progress and no triage tag that readies it. Untriaged work items and those waiting on more information are New.
+
+**Ready-for-agent**:
+A work item whose triage tag says an agent can take it unattended.
+
+**Ready-for-human**:
+A work item whose triage tag says a human must do it.
+
+**Triaging**:
+A work item with a run in its triage stage.
+
+**Working**:
+A work item being implemented: it has a run past triage, or the tracker reports it in progress and no triage tag readies it.
+
+**Drafted**:
+A work item with an open pull request that is still a draft.
+
+**Ready-for-merge**:
+A work item whose open pull requests are all published.
+
+**Done**:
+A work item the tracker reports as completed.
+
+**Hidden**:
+A work item the tracker reports as removed or not planned, or whose triage tag is `wontfix`. It has no local state and does not appear on the board.
+
+**Flag**:
+A fact about who is acting on a work item, shown on top of its local state: agent active, waiting on you, or no agent.
+
+### Agents
+
+**Run**:
+The factory's record of one agent working one work item through the pipeline.
+_Avoid_: Job, session, task
