@@ -9,7 +9,7 @@ The Rust host is the pipeline state machine. For each stage of a run it starts a
 
 ## Consequences
 
-- The host owns stage order, prompts and handoff. A pipeline change is a host change, not a skill edit.
+- The host owns stage order and handoff. What a stage does inside its process, including any skill it invokes, is decided per stage.
 - A stage must state its result in the outcome file. The host never parses prose.
 - Agents that run in parallel within a stage share one worktree, so they must be read-only.
 - Nothing carries over between stages except the worktree, the outcome file and queued feedback.
