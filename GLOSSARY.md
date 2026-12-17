@@ -67,3 +67,6 @@ A fact about who is acting on a work item, shown on top of its local state: agen
 **Run**:
 The factory's record of one agent working one work item through the pipeline.
 _Avoid_: Job, session, task
+
+**Claim**:
+The factory assigning a work item to you when a run starts. The run remembers a claim it made, so the factory can release it.
