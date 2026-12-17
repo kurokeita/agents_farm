@@ -77,3 +77,16 @@ _Avoid_: Session, worker
 
 **Claim**:
 The factory assigning a work item to you when a run starts. The run remembers a claim it made, so the factory can release it.
+
+**Rework run**:
+A short run on a work item that already has a pull request, started by you to fix chosen findings or review comments on the same branch.
+
+**Reviewer**:
+An agent in the review stage. Reviewers work in parallel and alone, and never change the code.
+
+**Finding**:
+A defect a reviewer reports in the run's changes. A finding is scored, then fixed or parked.
+_Avoid_: Issue, comment
+
+**Parked**:
+A finding the run did not fix, left for you with its score and reason.
