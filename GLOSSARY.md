@@ -33,11 +33,14 @@ Whose work item it is, from the assignee: mine, unassigned or other. Ownership d
 ### State
 
 **Local state**:
-The factory's view of how far a work item has progressed. It is always derived from tracker facts and runs, never stored. One of the eight states below.
+The factory's view of how far a work item has progressed. It is always derived from tracker facts and runs, never stored. One of the nine states below.
 _Avoid_: Status, column, stage
 
 **New**:
-A work item with no evidence of progress and no triage tag that readies it. Untriaged work items and those waiting on more information are New.
+A work item with no evidence of progress and no triage tag that readies it. Untriaged work items, including those tagged `needs-triage`, are New.
+
+**Needs-info**:
+A work item whose triage tag says triage asked the reporter for more information and is waiting for the answer.
 
 **Ready-for-agent**:
 A work item whose triage tag says an agent can take it unattended.
