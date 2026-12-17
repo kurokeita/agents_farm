@@ -86,7 +86,11 @@ The factory assigning a work item to you when a run starts. The run remembers a 
 A run that has stopped at a stage and waits for you to retry or stop it. A paused run keeps its claim.
 
 **Rework run**:
-A short run on a work item that already has a pull request, started by you to fix chosen findings or review comments on the same branch.
+A short run on a work item that already has a pull request, started by you to fix chosen findings or review threads, or to follow your instructions alone, on the same branch.
+
+**Review thread**:
+A comment thread on a pull request that the tracker reports as resolved or unresolved. The factory reads review threads and never resolves one.
+_Avoid_: Review comment
 
 **Reviewer**:
 An agent in the review stage. Reviewers work in parallel and alone, and never change the code.
