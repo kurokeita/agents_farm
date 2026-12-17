@@ -65,8 +65,15 @@ A fact about who is acting on a work item, shown on top of its local state: agen
 ### Agents
 
 **Run**:
-The factory's record of one agent working one work item through the pipeline.
+The factory's record of one work item going through the pipeline. A run has many agents over time.
 _Avoid_: Job, session, task
+
+**Stage**:
+One step of the pipeline, such as triage or implement. A stage is never a local state.
+
+**Agent**:
+One Claude process working one stage of a run. A stage may have several agents at once.
+_Avoid_: Session, worker
 
 **Claim**:
 The factory assigning a work item to you when a run starts. The run remembers a claim it made, so the factory can release it.
