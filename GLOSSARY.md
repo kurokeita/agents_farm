@@ -78,6 +78,9 @@ _Avoid_: Session, worker
 **Claim**:
 The factory assigning a work item to you when a run starts. The run remembers a claim it made, so the factory can release it.
 
+**Paused**:
+A run that has stopped at a stage and waits for you to retry or stop it. A paused run keeps its claim.
+
 **Rework run**:
 A short run on a work item that already has a pull request, started by you to fix chosen findings or review comments on the same branch.
 
