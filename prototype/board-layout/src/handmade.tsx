@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BARN, S, SHED, W, YARD, drawWorld, fitRestBed, slot, worldH, type World } from './scene';
+import { BARN, CLEAN, S, walkIn, SHED, W, YARD, drawWorld, fitRestBed, slot, worldH, type World } from './scene';
 import { BAG, FIELD, PLANT, growth, plotStatus, useFarmView } from './farmview';
 import { DragDropProvider, useDraggable, useDroppable } from '@dnd-kit/react';
 import '@fontsource/vt323';
@@ -92,10 +92,18 @@ function Entries({ entries, onOpen }: { entries: Entry[]; onOpen?: (id: string) 
 }
 
 function RunBox({ item }: { item: Item }) {
-  const { setRun, setSnack } = useFarm();
+  const { setRun, setSnack, waiting, unplant, setMoveAwaitingConfirm } = useFarm();
   const mix = useContext(Mix);
   const run = item.run;
-  if (!run) return <p>{inProgress(item) ? 'In progress in the tracker, but no agent is running here.' : 'No run.'}</p>;
+  if (!run && !inProgress(item)) return <p>No run.</p>;
+  if (!run) return (
+    <div className="px-tags">
+      <span>In progress in the tracker, but no agent is running here.</span>
+      {waiting[item.id]
+        ? <><span className="px-tag warn">WAITING FOR A FARMHAND</span><button className="px-btn tiny" onClick={() => unplant(item.id)}>Cancel</button></>
+        : item.owner === 'you' && <button className="px-btn tiny good" onClick={() => setMoveAwaitingConfirm({ id: item.id, to: item.state, startsRun: true })}>Start run</button>}
+    </div>
+  );
   const resume = { status: 'active', why: undefined, last: '1s' };
   const at = STAGES.indexOf(run.stage);
   return (
@@ -134,7 +142,7 @@ function Log({ item }: { item: Item }) {
 }
 
 function Drawer({ item, onClose }: { item: Item; onClose: () => void }) {
-  const { move, inbox, setSnack } = useFarm();
+  const { move, commit, inbox, setSnack } = useFarm();
   const [tab, setTab] = useState('Overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const itemInbox = inbox.filter((e: Entry) => e.item === item.id);
@@ -158,6 +166,7 @@ function Drawer({ item, onClose }: { item: Item; onClose: () => void }) {
           )}
         </span>
         <button className="px-btn tiny" onClick={() => setSnack(`Reread item ${item.id} from the tracker`)}>Refresh</button>
+        {(item.state === 'Drafted' || item.state === 'Ready-for-merge') && <button className="px-btn tiny" onClick={() => commit(item.id, 'Done')}>Simulate: merge PR</button>}
         <button className="px-btn tiny" onClick={onClose}>Close</button>
       </div>
       <div className="px-tabs">
@@ -271,9 +280,10 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
   const [, rerender] = useState(0);
   const farms = useRef<Record<string, (string | null)[]>>({});
   const watched = useRef(project);
-  type Snap = { stage: number; of: number; hands: number };
+  type Snap = { stage: number; of: number; hands: number; visit?: boolean };
   const last = useRef<Record<string, Snap>>({}), gone = useRef<Record<string, Snap>>({}), arriving = useRef<Record<string, { fresh: boolean }>>({});
-  if (watched.current !== project) { watched.current = project; last.current = {}; gone.current = {}; arriving.current = {}; }
+  const signs = useRef<Record<string, { title: string; text: string; tone: string }>>({});
+  if (watched.current !== project) { watched.current = project; last.current = {}; gone.current = {}; arriving.current = {}; signs.current = {}; }
   const firstOpen = !farms.current[project];
   const planted = (farms.current[project] ??= [null]);
   const ids = view.allPlots.map((plot) => plot.id);
@@ -284,7 +294,9 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
     delete arriving.current[id];
     if (gone.current[id]) return;
     const snap = last.current[id];
-    if (snap && snap.hands > 0 && !never) gone.current[id] = snap; else planted[i] = null;
+    // With no farmhand on the plot, a free one comes over to clean it; with none free, the plot just goes (#25).
+    const cleaner = snap && !never && (snap.hands > 0 ? snap : resting > 0 ? { ...snap, hands: 1, visit: true } : null);
+    if (cleaner) gone.current[id] = cleaner; else planted[i] = null;
   });
   ids.filter((id) => !planted.includes(id)).sort((a, b) => Number(a) - Number(b)).forEach((id) => {
     const free = planted.indexOf(null), fresh = free < 0;
@@ -312,7 +324,7 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
       if (!plot) return id && gone.current[id] ? { slot: i, ...gone.current[id], warn: false, faded: false, open: false, leaving: true } : { slot: i, bare: true as const };
       const grown = growth(plot, view.stateOf(plot));
       const starting = !plot.run && (pending[plot.id] === 'Triaging' || pending[plot.id] === 'Working');
-      const snap = { stage: grown.step - 1, of: grown.of, hands: pending[plot.id] ? +starting : plot.run?.agents.length ?? 0 };
+      const snap = { stage: grown.step - 1, of: grown.of, hands: pending[plot.id] ? (starting ? 1 : last.current[plot.id]?.hands ?? 0) : plot.run?.agents.length ?? 0 };
       last.current[plot.id] = snap;
       return { slot: i, ...snap, warn: plotStatus(plot).tone === 'warn', faded: !!pending[plot.id] && !arriving.current[plot.id], open: params.item === plot.id, planting: arriving.current[plot.id] };
     }),
@@ -338,13 +350,20 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
           {cells.map((plot, i) => {
             const at = slot(i);
             const style = { left: (at.x - 20) * S, top: (at.y - 16) * S, width: (at.w + 26) * S, height: (at.h + 36) * S };
-            if (!plot) return planted[i] ? null : <div key={i} data-shot="empty-plot" className="sc-hit through" style={style}><div className="sc-sign"><small>Bare soil</small></div></div>;
+            const id = planted[i], ghost = id && gone.current[id], sign = id && signs.current[id];
+            if (!plot && ghost && sign) return (
+              <div key={i} data-shot="plot" className="sc-hit through" style={style}>
+                <div className={`sc-sign ${sign.tone} breaking`} style={{ animationDelay: `${walkIn(ghost, i)}s`, animationDuration: `${CLEAN}s` }}><b>{sign.title}</b><small>{sign.text}</small></div>
+              </div>
+            );
+            if (!plot) return id ? null : <div key={i} data-shot="empty-plot" className="sc-hit through" style={style}><div className="sc-sign"><small>Bare soil</small></div></div>;
             if (arriving.current[plot.id]) return null;
             const status = plotStatus(plot);
+            const shown = signs.current[plot.id] = { title: plot.title, text: pending[plot.id] ? 'Writing to tracker…' : `${view.stateOf(plot)} · ${status.text}`, tone: status.tone };
             return (
               <div key={i} data-shot="plot" className="sc-hit through" style={style} onClick={() => view.open(plot.id)}>
                 <div className="sc-soil" style={{ left: 20 * S, top: 16 * S, width: at.w * S, height: at.h * S }} />
-                <div className={`sc-sign ${status.tone}`}><b>{plot.title}</b><small>{pending[plot.id] ? 'Writing to tracker…' : `${view.stateOf(plot)} · ${status.text}`}</small></div>
+                <div className={`sc-sign ${shown.tone}`}><b>{shown.title}</b><small>{shown.text}</small></div>
               </div>
             );
           })}

@@ -140,6 +140,14 @@
 .sc-sign.go { border-bottom-color: #3f8f2f; }
 .sc-sign b, .px .sc-sign small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .px .sc-sign small { color: #f3dca0; }
+.sc-sign.breaking { animation: sign-break steps(8, end) both; transform-origin: 50% 100%; }
+@keyframes sign-break {
+  0% { transform: none; opacity: 1; }
+  20% { transform: rotate(-5deg); }
+  40% { transform: rotate(5deg) translateY(2px); }
+  60% { transform: rotate(-9deg) translateY(6px) scaleY(.75); clip-path: polygon(0 0, 100% 0, 100% 100%, 60% 80%, 30% 100%, 0 85%); }
+  100% { transform: rotate(14deg) translateY(26px) scaleY(.2); opacity: 0; clip-path: polygon(0 30%, 100% 10%, 80% 100%, 50% 70%, 20% 100%, 0 60%); }
+}
 .sc-bar { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); display: flex; gap: 10px; padding: 10px; white-space: nowrap; background: var(--wood); border: 4px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); }
 .sc-inbox { position: absolute; left: 0; top: 0; bottom: 0; z-index: 3; box-shadow: 6px 0 0 #0004; }
 .px-modal.low { z-index: 1400; }

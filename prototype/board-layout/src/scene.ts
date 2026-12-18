@@ -16,7 +16,7 @@ export function fitRestBed(hands: number) {
   YARD.h = 46 + grow; POND.cy = 220 + grow; SHED.y = 262 + grow;
 }
 
-export type PlotView = { slot: number; stage: number; of: number; hands: number; warn: boolean; faded: boolean; open: boolean; leaving?: boolean; planting?: { fresh: boolean } } | { slot: number; bare: true };
+export type PlotView = { slot: number; stage: number; of: number; hands: number; warn: boolean; faded: boolean; open: boolean; leaving?: boolean; visit?: boolean; planting?: { fresh: boolean } } | { slot: number; bare: true };
 export type World = { farm: string; plots: PlotView[]; resting: number; stale: boolean; cleared: (slot: number) => void; planted: (slot: number) => void };
 
 type G = CanvasRenderingContext2D;
@@ -112,11 +112,13 @@ const arrived = new Map<string, number>();
 const noise = (a: number, b: number, c: number) => { const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return v - Math.floor(v); };
 let shownFarm = '';
 const SPEED = 110;
-const CLEAN = 1.2;
+export const CLEAN = 1.2;
 const leave = new Map<number, number>();
+const homeward: { x: number; y: number; t0: number; seed: number }[] = [];
 let returning = 0;
 const stand = (s: number, i: number): [number, number] => { const { x, y } = slot(s); return [x - 14 - (i % 2) * 14, y + 2 + Math.floor(i / 2) * 15]; };
 const routeLen = (tx: number, ty: number) => { const lane = BARN.y + BARN.h + 6; return Math.abs(lane - (YARD.y + 10)) + Math.abs(tx - (BARN.x + BARN.w / 2 - 3)) + Math.abs(ty - lane); };
+export const walkIn = (p: { visit?: boolean }, s: number) => (p.visit ? routeLen(...stand(s, 0)) / SPEED : 0);
 
 const GRAB = 0.7, BUILD = 1, PLANT = 0.8, LANE_X = 148;
 const planStart = new Map<number, number>();
@@ -263,7 +265,7 @@ function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan)
     walkers.push(() => { hand(g, px, py, t, seed, false, plan.walking); if (holding) { const sx = Math.round(px), sy = Math.round(py) - 18; rect(g, sx, sy, 8, 7, '#5c3a1c'); rect(g, sx + 1, sy + 1, 6, 5, '#e9c34a'); rect(g, sx + 2, sy + 2, 2, 1, '#fff2a8'); rect(g, sx + 5, sy + 4, 1, 1, '#b5803f'); } });
     if (live!.planting!.fresh && plan.step !== 'build' && plan.step !== 'plant') return;
   }
-  const age = live?.leaving ? t - (leave.get(p.slot) ?? t) : -1;
+  const age = live?.leaving ? t - (leave.get(p.slot) ?? t) - walkIn(live, p.slot) : -1;
   const bare = !live || age >= CLEAN || !!plan;
   const clip = plan?.step === 'build';
   if (clip) { g.save(); g.beginPath(); g.rect(x - 2, y - 2, w + 4, (h + 5) * plan!.prog); g.clip(); }
@@ -281,7 +283,8 @@ function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan)
       const [hx, hy] = stand(p.slot, i), key = `${p.slot}:${i}`;
       if (live.leaving) {
         const seed = p.slot * 3 + i, dist = (age - CLEAN) * SPEED, total = routeLen(hx, hy);
-        if (age < CLEAN) { returning++; hand(g, hx, hy, t, seed); }
+        if (age < 0) { returning++; const at = walkFrom(hx, hy, (age + walkIn(live, p.slot)) * SPEED)!; walkers.push(() => hand(g, at[0], at[1], t, seed, false, true)); }
+        else if (age < CLEAN) { returning++; hand(g, hx, hy, t, seed); }
         else if (dist < total) { returning++; const at = walkFrom(hx, hy, total - dist)!; walkers.push(() => hand(g, at[0], at[1], t, seed, false, true)); }
         continue;
       }
@@ -325,7 +328,7 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
   const slots = world.plots.length, h = worldH(slots);
   // Opening or switching to a farm shows its current state at once: record the hands already there, play no walk (#25).
   const opening = world.farm !== shownFarm;
-  if (opening) { shownFarm = world.farm; walks.clear(); arrived.clear(); seen.clear(); leave.clear(); planStart.clear(); finished.clear(); }
+  if (opening) { shownFarm = world.farm; walks.clear(); arrived.clear(); seen.clear(); leave.clear(); planStart.clear(); finished.clear(); homeward.length = 0; }
   for (const k of [...seen.keys()]) if (k >= slots) seen.delete(k);
   returning = 0;
   const frames = world.plots.map((raw): { p: PlotView; plan: Plan } => {
@@ -338,7 +341,7 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
     if (live.leaving) {
       if (!leave.has(s)) leave.set(s, t);
       const home = Math.max(0, ...Array.from({ length: live.hands }, (_, i) => routeLen(...stand(s, i)))) / SPEED;
-      return t - leave.get(s)! >= CLEAN + home ? done() : { p: raw, plan: null };
+      return t - leave.get(s)! >= walkIn(live, s) + CLEAN + home ? done() : { p: raw, plan: null };
     }
     if (!planStart.has(s)) planStart.set(s, t);
     const plan = planter(s, live.planting!.fresh, t - planStart.get(s)!);
@@ -354,11 +357,21 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
   g.drawImage(ground, 0, 0);
   const walkers: (() => void)[] = [];
   frames.forEach(({ p, plan }) => {
-    const live = 'bare' in p ? null : p, hands = live ? live.hands : 0;
-    if (!opening && t > 0 && live && !live.leaving && !live.planting) for (let i = seen.get(p.slot) ?? 0; i < hands; i++) { walks.set(`${p.slot}:${i}`, t); arrived.delete(`${p.slot}:${i}`); }
+    const live = 'bare' in p ? null : p, hands = live ? live.hands : 0, prev = seen.get(p.slot) ?? 0;
+    if (!opening && t > 0 && live && !live.leaving && !live.planting) {
+      for (let i = prev; i < hands; i++) { walks.set(`${p.slot}:${i}`, t); arrived.delete(`${p.slot}:${i}`); }
+      for (let i = hands; i < prev; i++) { const [x, y] = stand(p.slot, i); homeward.push({ x, y, t0: t, seed: p.slot * 3 + i }); walks.delete(`${p.slot}:${i}`); arrived.delete(`${p.slot}:${i}`); }
+    }
     seen.set(p.slot, hands);
     plot(g, p, t, walkers, plan);
   });
+  for (let i = homeward.length - 1; i >= 0; i--) {
+    const { x, y, t0, seed } = homeward[i], total = routeLen(x, y), dist = (t - t0) * SPEED;
+    if (dist >= total) { homeward.splice(i, 1); continue; }
+    returning++;
+    const at = walkFrom(x, y, total - dist)!;
+    walkers.push(() => hand(g, at[0], at[1], t, seed, false, true));
+  }
   walkers.forEach((draw) => draw());
   for (let i = 0; i < Math.max(0, world.resting - returning); i++) hand(g, YARD.x + 8 + (i % 6) * 18, YARD.y + 10 + Math.floor(i / 6) * 20, t, 100 + i, true);
   g.drawImage(trees, 0, 0);
