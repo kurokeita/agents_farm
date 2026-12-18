@@ -108,59 +108,72 @@ function shed(g: G) {
 }
 
 const seen = new Map<number, number>();
-const walks = new Map<string, number>();
 const arrived = new Map<string, number>();
 const noise = (a: number, b: number, c: number) => { const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return v - Math.floor(v); };
 let shownFarm = '';
-const SPEED = 110;
+const SPEED = 110, MAX_WALK = 3;
 export const CLEAN = 1.2;
 const leave = new Map<number, number>();
-const homeward: { x: number; y: number; t0: number; seed: number }[] = [];
 let returning = 0;
-const stand = (s: number, i: number): [number, number] => { const { x, y } = slot(s); return [x - 14 - (i % 2) * 14, y + 2 + Math.floor(i / 2) * 15]; };
-const routeLen = (tx: number, ty: number) => { const lane = BARN.y + BARN.h + 6; return Math.abs(lane - (YARD.y + 10)) + Math.abs(tx - (BARN.x + BARN.w / 2 - 3)) + Math.abs(ty - lane); };
-export const walkIn = (p: { visit?: boolean }, s: number) => (p.visit ? routeLen(...stand(s, 0)) / SPEED : 0);
-
-const GRAB = 0.7, BUILD = 1, PLANT = 0.8, LANE_X = 148;
-const planStart = new Map<number, number>();
-const finished = new Set<number>();
 type Pt = [number, number];
+const stand = (s: number, i: number): Pt => { const { x, y } = slot(s); return [x - 14 - (i % 2) * 14, y + 2 + Math.floor(i / 2) * 15]; };
 const lenOf = (r: Pt[]) => r.slice(1).reduce((n, [x, y], i) => n + Math.abs(x - r[i][0]) + Math.abs(y - r[i][1]), 0);
 function along(r: Pt[], far: number): Pt {
   for (let i = 1; i < r.length; i++) {
     const [ax, ay] = r[i - 1], [bx, by] = r[i], len = Math.abs(bx - ax) + Math.abs(by - ay);
-    if (far <= len) return [ax + ((bx - ax) * far) / len, ay + ((by - ay) * far) / len];
+    if (len && far <= len) return [ax + ((bx - ax) * far) / len, ay + ((by - ay) * far) / len];
     far -= len;
   }
   return r[r.length - 1];
 }
+// Walks stay in the lanes: the row lane at LANE_Y, then the column lane beside the plot. One speed, but no walk longer than MAX_WALK seconds (#28).
+const GATE = BARN.x + BARN.w / 2 - 3, LANE_Y = BARN.y + BARN.h + 6, BED: Pt = [GATE, YARD.y + 10];
+const secs = (r: Pt[]) => Math.min(lenOf(r) / SPEED, MAX_WALK);
+const at = (r: Pt[], age: number) => along(r, lenOf(r) * Math.min(1, age / secs(r)));
+const fromBed = (to: Pt): Pt[] => [BED, [GATE, LANE_Y], [to[0], LANE_Y], to];
+const viaLane = (from: Pt, ...rest: Pt[]): Pt[] => [from, [from[0], LANE_Y], ...rest];
+export const walkIn = (p: { visit?: boolean }, s: number) => (p.visit ? secs(fromBed(stand(s, 0))) : 0);
+
+// A farmhand is an id that it keeps from the rest bed to a plot and back, so its look never changes. Ids restart when the farm is switched.
+const who = new Map<string, number>(), freeIds: number[] = [], away = new Set<string>();
+let nextId = 0;
+const trips = new Map<string, { r: Pt[]; t0: number }>();
+const homeward: { r: Pt[]; t0: number; id: number }[] = [];
+const idOf = (key: string) => { if (!who.has(key)) who.set(key, freeIds.pop() ?? nextId++); return who.get(key)!; };
+// A farmhand still walking home is used first and turns around where it is (#28).
+function take(key: string, t: number): Pt | undefined {
+  const w = homeward.pop();
+  who.set(key, w ? w.id : freeIds.pop() ?? nextId++);
+  return w && at(w.r, t - w.t0);
+}
+function goHome(key: string, from: Pt, t: number) {
+  const trip = trips.get(key), id = who.get(key);
+  if (id === undefined) return;
+  if (trip) from = at(trip.r, t - trip.t0);
+  who.delete(key); trips.delete(key); arrived.delete(key);
+  homeward.push({ r: from[0] === GATE ? [from, BED] : viaLane(from, [GATE, LANE_Y], BED), t0: t, id });
+}
+
+const GRAB = 0.7, BUILD = 1, PLANT = 0.8, LANE_X = 148;
+const planStart = new Map<number, number>(), planFrom = new Map<number, Pt | undefined>();
+const finished = new Set<number>();
 type Plan = { step: 'out' | 'grab' | 'back' | 'build' | 'plant'; at: Pt; walking: boolean; prog: number } | null;
 // A farmhand leaves the rest bed, grabs the seed at the shed, walks to the plot, builds it first when it is new, then plants.
-function planter(s: number, fresh: boolean, age: number): Plan {
-  const gate = BARN.x + BARN.w / 2 - 3, lane = BARN.y + BARN.h + 6, door: Pt = [SHED.x + SHED.w + 4, SHED.y + 24], spot = stand(s, 0);
-  const out: Pt[] = [[gate, YARD.y + 10], [gate, lane], [LANE_X, lane], [LANE_X, door[1]], door];
-  const back: Pt[] = [door, [LANE_X, door[1]], [LANE_X, lane], [spot[0], lane], spot];
-  const a = lenOf(out) / SPEED, b = lenOf(back) / SPEED;
-  if (age < a) return { step: 'out', at: along(out, age * SPEED), walking: true, prog: 0 };
+function planter(s: number, fresh: boolean, age: number, from?: Pt): Plan {
+  const door: Pt = [SHED.x + SHED.w + 4, SHED.y + 24], spot = stand(s, 0);
+  const out: Pt[] = [...(from ? viaLane(from) : [BED, [GATE, LANE_Y] as Pt]), [LANE_X, LANE_Y], [LANE_X, door[1]], door];
+  const back: Pt[] = [door, [LANE_X, door[1]], [LANE_X, LANE_Y], [spot[0], LANE_Y], spot];
+  const a = secs(out), b = secs(back);
+  if (age < a) return { step: 'out', at: at(out, age), walking: true, prog: 0 };
   age -= a;
   if (age < GRAB) return { step: 'grab', at: door, walking: false, prog: age / GRAB };
   age -= GRAB;
-  if (age < b) return { step: 'back', at: along(back, age * SPEED), walking: true, prog: 0 };
+  if (age < b) return { step: 'back', at: at(back, age), walking: true, prog: 0 };
   age -= b;
   if (fresh) { if (age < BUILD) return { step: 'build', at: spot, walking: false, prog: age / BUILD }; age -= BUILD; }
   return age < PLANT ? { step: 'plant', at: spot, walking: false, prog: age / PLANT } : null;
 }
 
-function walkFrom(tx: number, ty: number, far: number): [number, number] | null {
-  const lane = BARN.y + BARN.h + 6, gate = BARN.x + BARN.w / 2 - 3;
-  const route = [[gate, YARD.y + 10], [gate, lane], [tx, lane], [tx, ty]];
-  for (let i = 1; i < route.length; i++) {
-    const [ax, ay] = route[i - 1], [bx, by] = route[i], len = Math.abs(bx - ax) + Math.abs(by - ay);
-    if (far <= len) return [ax + ((bx - ax) * far) / len, ay + ((by - ay) * far) / len];
-    far -= len;
-  }
-  return null;
-}
 
 // Only clawdGrid and CLAY (the old body, kept for ?hand=clawd) are ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with them if they ever leave the prototype.
 const CLAY: Record<string, string> = { o: '#5a2616', h: '#f2a07a', b: '#d97757', s: '#b45a3c', d: '#86381f', e: '#231815', w: '#ffffff', k: '#f6c9b3' };
@@ -319,7 +332,7 @@ function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan)
   const { x, y, w, h } = slot(p.slot);
   const live = 'bare' in p ? null : p;
   if (plan) {
-    const [px, py] = plan.at, seed = p.slot * 3, holding = plan.step === 'back' || plan.step === 'plant';
+    const [px, py] = plan.at, seed = idOf(`${p.slot}:0`), holding = plan.step === 'back' || plan.step === 'plant';
     walkers.push(() => { hand(g, px, py, t, seed, false, plan.walking); if (holding) { const sx = Math.round(px), sy = Math.round(py) - 18; rect(g, sx, sy, 8, 7, '#5c3a1c'); rect(g, sx + 1, sy + 1, 6, 5, '#e9c34a'); rect(g, sx + 2, sy + 2, 2, 1, '#fff2a8'); rect(g, sx + 5, sy + 4, 1, 1, '#b5803f'); } });
     if (live!.planting!.fresh && plan.step !== 'build' && plan.step !== 'plant') return;
   }
@@ -340,16 +353,18 @@ function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan)
     for (let i = 0; i < (plan ? 0 : live.hands); i++) {
       const [hx, hy] = stand(p.slot, i), key = `${p.slot}:${i}`;
       if (live.leaving) {
-        const seed = p.slot * 3 + i, dist = (age - CLEAN) * SPEED, total = routeLen(hx, hy);
-        if (age < 0) { returning++; const at = walkFrom(hx, hy, (age + walkIn(live, p.slot)) * SPEED)!; walkers.push(() => hand(g, at[0], at[1], t, seed, false, true)); }
-        else if (age < CLEAN) { returning++; hand(g, hx, hy, t, seed); }
-        else if (dist < total) { returning++; const at = walkFrom(hx, hy, total - dist)!; walkers.push(() => hand(g, at[0], at[1], t, seed, false, true)); }
+        if (away.has(key)) continue;
+        // A farmhand still on its way in turns back from where it is; the others clean up first, then walk home.
+        if (trips.has(key) || age >= CLEAN) { away.add(key); goHome(key, [hx, hy], t); continue; }
+        const seed = idOf(key);
+        returning++;
+        if (age < 0) { const on = at(fromBed([hx, hy]), age + walkIn(live, p.slot)); walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); }
+        else hand(g, hx, hy, t, seed);
         continue;
       }
-      const on = walks.has(key) ? walkFrom(hx, hy, (t - walks.get(key)!) * SPEED) : null;
-      const seed = p.slot * 3 + i, since = arrived.get(key);
-      if (on) { walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); continue; }
-      if (walks.delete(key)) arrived.set(key, t);
+      const trip = trips.get(key), seed = idOf(key), since = arrived.get(key);
+      if (trip && t - trip.t0 < secs(trip.r)) { const on = at(trip.r, t - trip.t0); walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); continue; }
+      if (trips.delete(key)) arrived.set(key, t);
       if (live.warn || t === 0) { hand(g, hx, hy, 0, seed); continue; }
       const spot = (k: number) => (k <= 0 && since !== undefined ? [hx, hy] : [x - 14 + noise(seed, k, 1) * (w + 16), y - 6 + noise(seed, k, 2) * (h - 4)]);
       const beat = (since !== undefined ? t - since : t + seed * 1.7) / 5, k = Math.floor(beat), moved = Math.min(1, (beat - k) / 0.3);
@@ -386,23 +401,23 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
   const slots = world.plots.length, h = worldH(slots);
   // Opening or switching to a farm shows its current state at once: record the hands already there, play no walk (#25).
   const opening = world.farm !== shownFarm;
-  if (opening) { shownFarm = world.farm; walks.clear(); arrived.clear(); seen.clear(); leave.clear(); planStart.clear(); finished.clear(); homeward.length = 0; }
+  if (opening) { shownFarm = world.farm; trips.clear(); who.clear(); away.clear(); freeIds.length = 0; nextId = 0; arrived.clear(); seen.clear(); leave.clear(); planStart.clear(); finished.clear(); homeward.length = 0; }
   for (const k of [...seen.keys()]) if (k >= slots) seen.delete(k);
   returning = 0;
   const frames = world.plots.map((raw): { p: PlotView; plan: Plan } => {
     const s = raw.slot, live = 'bare' in raw ? null : raw;
     if (!live || (!live.leaving && !live.planting)) { finished.delete(s); leave.delete(s); planStart.delete(s); return { p: raw, plan: null }; }
     const settled = (): PlotView => live.leaving ? { slot: s, bare: true } : { ...live, planting: undefined };
-    const done = () => { finished.add(s); leave.delete(s); planStart.delete(s); (live.leaving ? world.cleared : world.planted)(s); return { p: settled(), plan: null }; };
+    const done = () => { for (let i = 0; i < live.hands; i++) away.delete(`${s}:${i}`); finished.add(s); leave.delete(s); planStart.delete(s); (live.leaving ? world.cleared : world.planted)(s); return { p: settled(), plan: null }; };
     if (finished.has(s)) return { p: settled(), plan: null };
     if (t === 0) return done();
     if (live.leaving) {
       if (!leave.has(s)) leave.set(s, t);
-      const home = Math.max(0, ...Array.from({ length: live.hands }, (_, i) => routeLen(...stand(s, i)))) / SPEED;
+      const home = Math.max(0, ...Array.from({ length: live.hands }, (_, i) => secs(fromBed(stand(s, i)))));
       return t - leave.get(s)! >= walkIn(live, s) + CLEAN + home ? done() : { p: raw, plan: null };
     }
-    if (!planStart.has(s)) planStart.set(s, t);
-    const plan = planter(s, live.planting!.fresh, t - planStart.get(s)!);
+    if (!planStart.has(s)) { planStart.set(s, t); planFrom.set(s, take(`${s}:0`, t)); }
+    const plan = planter(s, live.planting!.fresh, t - planStart.get(s)!, planFrom.get(s));
     if (plan) return { p: raw, plan };
     arrived.set(`${s}:0`, t); seen.set(s, live.hands);
     return done();
@@ -417,21 +432,26 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
   frames.forEach(({ p, plan }) => {
     const live = 'bare' in p ? null : p, hands = live ? live.hands : 0, prev = seen.get(p.slot) ?? 0;
     if (!opening && t > 0 && live && !live.leaving && !live.planting) {
-      for (let i = prev; i < hands; i++) { walks.set(`${p.slot}:${i}`, t); arrived.delete(`${p.slot}:${i}`); }
-      for (let i = hands; i < prev; i++) { const [x, y] = stand(p.slot, i); homeward.push({ x, y, t0: t, seed: p.slot * 3 + i }); walks.delete(`${p.slot}:${i}`); arrived.delete(`${p.slot}:${i}`); }
+      for (let i = prev; i < hands; i++) {
+        const key = `${p.slot}:${i}`, to = stand(p.slot, i), from = take(key, t);
+        trips.set(key, { r: from ? viaLane(from, [to[0], LANE_Y], to) : fromBed(to), t0: t }); arrived.delete(key);
+      }
+      for (let i = hands; i < prev; i++) goHome(`${p.slot}:${i}`, stand(p.slot, i), t);
     }
     seen.set(p.slot, hands);
     plot(g, p, t, walkers, plan);
   });
   for (let i = homeward.length - 1; i >= 0; i--) {
-    const { x, y, t0, seed } = homeward[i], total = routeLen(x, y), dist = (t - t0) * SPEED;
-    if (dist >= total) { homeward.splice(i, 1); continue; }
+    const { r, t0, id } = homeward[i];
+    if (t - t0 >= secs(r)) { freeIds.push(id); homeward.splice(i, 1); continue; }
     returning++;
-    const at = walkFrom(x, y, total - dist)!;
-    walkers.push(() => hand(g, at[0], at[1], t, seed, false, true));
+    const on = at(r, t - t0);
+    walkers.push(() => hand(g, on[0], on[1], t, id, false, true));
   }
   walkers.forEach((draw) => draw());
-  for (let i = 0; i < Math.max(0, world.resting - returning); i++) hand(g, YARD.x + 8 + (i % 6) * 18, YARD.y + 10 + Math.floor(i / 6) * 20, t, 100 + i, true);
+  const beds = Math.max(0, world.resting - returning);
+  while (freeIds.length < beds) freeIds.push(nextId++);
+  for (let i = 0; i < beds; i++) hand(g, YARD.x + 8 + (i % 6) * 18, YARD.y + 10 + Math.floor(i / 6) * 20, t, freeIds[i], true);
   g.drawImage(trees, 0, 0);
   if (world.stale) { g.globalCompositeOperation = 'saturation'; rect(g, 0, 0, W, h, '#808080'); g.globalCompositeOperation = 'source-over'; }
 }
