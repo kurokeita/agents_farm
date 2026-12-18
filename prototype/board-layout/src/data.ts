@@ -17,6 +17,13 @@ export type Entry = {
   kind: 'question' | 'notice' | 'reply' | 'teardown' | 'warning';
 };
 
+const TAGS: Record<string, string[]> = {
+  '101': ['reports', 'api'], '102': ['bug', 'schedule'], '103': ['audit', 'policy'], '113': ['bug', 'reports'],
+  '114': ['api', 'ops'], '115': ['ops'], '110': ['deps'], '122': ['deps', 'ops'], '123': ['ui'], '124': ['api', 'ops'],
+  '2201': ['ui', 'perf'], '2202': ['bug', 'ui'],
+};
+export const tagsOf = (item: Item) => TAGS[item.id] ?? [];
+
 export const PROJECTS = [
   { id: 'garden-api', tracker: 'GitHub', warning: false },
   { id: 'orchard-web', tracker: 'Azure DevOps', warning: true },

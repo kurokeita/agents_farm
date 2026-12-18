@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BARN, COLS, S, SHED, W, YARD, drawWorld, fitRestBed, slot, worldH, type World } from './scene';
+import { BARN, S, SHED, W, YARD, drawWorld, fitRestBed, slot, worldH, type World } from './scene';
 import { BAG, FIELD, PLANT, growth, plotStatus, useFarmView } from './farmview';
 import { DragDropProvider, useDraggable, useDroppable } from '@dnd-kit/react';
 import '@fontsource/vt323';
@@ -7,7 +7,32 @@ import '@fontsource/press-start-2p';
 import './handmade.css';
 import { inProgress, openThreads, useBoard, useProject, waitingOnYou } from './pieces';
 import { useFarm } from './store';
-import { PROJECTS, STAGES, STATES, checkMove, transcript, type Entry, type Item, type State } from './data';
+import { PROJECTS, STAGES, STATES, checkMove, tagsOf, transcript, type Entry, type Item, type State } from './data';
+
+type Filter = { id: string; tags: string[]; mode: 'or' | 'and' };
+const NO_FILTER: Filter = { id: '', tags: [], mode: 'or' };
+
+function useFilter(panel: 'bag' | 'warehouse') {
+  const project = useProject();
+  const [, rerender] = useState(0);
+  const key = `agents_farm:filter:${project}:${panel}`;
+  const f: Filter = JSON.parse(localStorage.getItem(key) ?? 'null') ?? NO_FILTER;
+  const keep = (it: Item) => it.id.includes(f.id.trim()) && (!f.tags.length || f.tags[f.mode === 'or' ? 'some' : 'every']((t) => tagsOf(it).includes(t)));
+  const set = (next: Filter) => { localStorage.setItem(key, JSON.stringify(next)); rerender((n) => n + 1); };
+  return { f, keep, set };
+}
+
+function FilterBar({ filter, items }: { filter: ReturnType<typeof useFilter>; items: Item[] }) {
+  const { f, set } = filter;
+  const all = [...new Set(items.flatMap(tagsOf))].sort();
+  return (
+    <div data-shot="filter" className="px-row" style={{ alignItems: 'end', flexWrap: 'wrap', gap: 6 }}>
+      <label className="px-field" style={{ width: 140 }}>Id contains<input value={f.id} onChange={(e) => set({ ...f, id: e.target.value })} /></label>
+      {all.map((tag) => <button key={tag} className={`px-btn tiny ${f.tags.includes(tag) ? 'good' : ''}`} onClick={() => set({ ...f, tags: f.tags.includes(tag) ? f.tags.filter((t) => t !== tag) : [...f.tags, tag] })}>{tag}</button>)}
+      <button className="px-btn tiny" title="How several tags combine" onClick={() => set({ ...f, mode: f.mode === 'or' ? 'and' : 'or' })}>match: {f.mode}</button>
+    </div>
+  );
+}
 
 function Card({ item, onOpen }: { item: Item; onOpen: (id: string) => void }) {
   const { pending, params, setRun } = useFarm();
@@ -236,31 +261,60 @@ function Beds() {
   );
 }
 
-const busyHands = (items: Item[]) => items.reduce((n, it) => n + (it.run?.agents.length ?? 0), 0);
-
 function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
   const view = useFarmView();
-  const { items, pending, params, flags, setFlags } = useFarm();
+  const { pending, params, flags, setFlags, busy, max } = useFarm();
+  const project = useProject();
   const [panel, setPanel] = useState<'inbox' | 'hands' | null>(null);
-  const max = flags.maxHands ?? 12;
-  const busy = busyHands(items);
   const resting = Math.max(0, max - busy);
   fitRestBed(max);
-  const planted = useRef<(string | null)[]>([]);
+  const [, rerender] = useState(0);
+  const farms = useRef<Record<string, (string | null)[]>>({});
+  const watched = useRef(project);
+  type Snap = { stage: number; of: number; hands: number };
+  const last = useRef<Record<string, Snap>>({}), gone = useRef<Record<string, Snap>>({}), arriving = useRef<Record<string, { fresh: boolean }>>({});
+  if (watched.current !== project) { watched.current = project; last.current = {}; gone.current = {}; arriving.current = {}; }
+  const firstOpen = !farms.current[project];
+  const planted = (farms.current[project] ??= [null]);
   const ids = view.allPlots.map((plot) => plot.id);
-  planted.current = planted.current.map((id) => (id && ids.includes(id) ? id : null));
-  ids.filter((id) => !planted.current.includes(id)).forEach((id) => { const free = planted.current.indexOf(null); if (free < 0) planted.current.push(id); else planted.current[free] = id; });
-  const count = Math.ceil((planted.current.length + 1) / COLS) * COLS;
-  const cells = Array.from({ length: count }, (_, i) => view.allPlots.find((plot) => plot.id === planted.current[i]));
+  planted.forEach((id, i) => {
+    if (!id) return;
+    if (ids.includes(id)) { delete gone.current[id]; return; }
+    const never = arriving.current[id];
+    delete arriving.current[id];
+    if (gone.current[id]) return;
+    const snap = last.current[id];
+    if (snap && snap.hands > 0 && !never) gone.current[id] = snap; else planted[i] = null;
+  });
+  ids.filter((id) => !planted.includes(id)).sort((a, b) => Number(a) - Number(b)).forEach((id) => {
+    const free = planted.indexOf(null), fresh = free < 0;
+    if (fresh) planted.push(id); else planted[free] = id;
+    if (!firstOpen && pending[id]) arriving.current[id] = { fresh };
+  });
+  while (planted.length > 1 && planted[planted.length - 1] === null) planted.pop();
+  const count = planted.length;
+  const cells = planted.map((id) => view.allPlots.find((plot) => plot.id === id));
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const box = (r: { x: number; y: number; w: number; h: number }) => ({ left: r.x * S, top: r.y * S, width: r.w * S, height: r.h * S });
   const world = useRef<World>(null!);
   world.current = {
-    resting, stale: flags.stale,
+    farm: project, resting, stale: flags.stale,
+    cleared: (slot) => {
+      const list = farms.current[project], id = list?.[slot];
+      if (id && gone.current[id]) { delete gone.current[id]; list[slot] = null; rerender((n) => n + 1); }
+    },
+    planted: (slot) => {
+      const id = farms.current[project]?.[slot];
+      if (id && arriving.current[id]) { delete arriving.current[id]; rerender((n) => n + 1); }
+    },
     plots: cells.map((plot, i) => {
-      if (!plot) return { slot: i, bare: true as const };
+      const id = planted[i];
+      if (!plot) return id && gone.current[id] ? { slot: i, ...gone.current[id], warn: false, faded: false, open: false, leaving: true } : { slot: i, bare: true as const };
       const grown = growth(plot, view.stateOf(plot));
-      return { slot: i, stage: grown.step - 1, of: grown.of, hands: pending[plot.id] ? 0 : plot.run?.agents.length ?? 0, warn: plotStatus(plot).tone === 'warn', faded: !!pending[plot.id], open: params.item === plot.id };
+      const starting = !plot.run && (pending[plot.id] === 'Triaging' || pending[plot.id] === 'Working');
+      const snap = { stage: grown.step - 1, of: grown.of, hands: pending[plot.id] ? +starting : plot.run?.agents.length ?? 0 };
+      last.current[plot.id] = snap;
+      return { slot: i, ...snap, warn: plotStatus(plot).tone === 'warn', faded: !!pending[plot.id] && !arriving.current[plot.id], open: params.item === plot.id, planting: arriving.current[plot.id] };
     }),
   };
   useEffect(() => {
@@ -280,11 +334,12 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
           <canvas ref={canvasRef} onClick={() => view.open()} />
           <button data-shot="warehouse-button" className="sc-hit" style={box(BARN)} onClick={() => onDoor('warehouse')}><span className="sc-tag">Warehouse · {view.merged.length}</span></button>
           <button data-shot="bag-button" className="sc-hit" style={box(SHED)} onClick={() => onDoor('bag')}><span className="sc-tag">Seed bag · {view.seedCount}</span></button>
-          <div data-shot="rest-bed" className="sc-hit" style={box(YARD)}><span className="sc-tag">Rest bed · {resting} of {max} resting</span></div>
+          <div data-shot="rest-bed" className="sc-hit" style={box(YARD)}><span className="sc-tag">Rest bed · {resting} of {max} free</span></div>
           {cells.map((plot, i) => {
             const at = slot(i);
             const style = { left: (at.x - 20) * S, top: (at.y - 16) * S, width: (at.w + 26) * S, height: (at.h + 36) * S };
-            if (!plot) return <div key={i} data-shot="empty-plot" className="sc-hit through" style={style}><div className="sc-sign"><small>Bare soil</small></div></div>;
+            if (!plot) return planted[i] ? null : <div key={i} data-shot="empty-plot" className="sc-hit through" style={style}><div className="sc-sign"><small>Bare soil</small></div></div>;
+            if (arriving.current[plot.id]) return null;
             const status = plotStatus(plot);
             return (
               <div key={i} data-shot="plot" className="sc-hit through" style={style} onClick={() => view.open(plot.id)}>
@@ -304,10 +359,11 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
       {panel === 'hands' && (
         <div className="px-modal low" onClick={() => setPanel(null)}>
           <div role="dialog" data-shot="hands-setting" className="px-panel mix" style={{ maxHeight: '80vh', overflow: 'auto' }} onClick={(e) => e.stopPropagation()}>
-            <h2>Farm settings</h2>
-            <h3>Farmhands</h3>
+            <h2>Farmhands</h2>
+            <p>One set of settings for every farm.</p>
+            <h3>Limit</h3>
             <label className="px-field">Most agents dispatched at once<input type="number" min={1} value={max} onChange={(e) => setFlags({ ...flags, maxHands: Math.max(1, Number(e.target.value)) })} /></label>
-            <p>{busy} at work now, {resting} resting. When all are busy, a new run waits for a free farmhand.</p>
+            <p>{busy} at work now across all farms, {resting} free. At the limit, a planted seed waits in the seed bag for a free farmhand.</p>
             <h3>Farm</h3>
             <label><input type="checkbox" checked={flags.hideOthers} onChange={(e) => setFlags({ ...flags, hideOthers: e.target.checked })} /> Hide others' items</label>
             <h3>Default run settings</h3>
@@ -370,12 +426,12 @@ function ProjectForm({ id, onClose }: { id?: string; onClose: () => void }) {
 }
 
 function Shell({ children, mix, jfont, scene }: { children: ReactNode; mix?: boolean; jfont?: boolean; scene?: boolean }) {
-  const { items, inbox, params, setParam, flags, setFlags, moveAwaitingConfirm: ask, setMoveAwaitingConfirm, commit, snack, setSnack } = useFarm();
+  const { items, inbox, params, setParam, flags, setFlags, moveAwaitingConfirm: ask, setMoveAwaitingConfirm, plantOrWait, busy, max, snack, setSnack } = useFarm();
   const project = useProject();
   const [inboxOpen, setInboxOpen] = useState(!scene);
   const [projectForm, setProjectForm] = useState<'add' | 'edit' | null>(null);
   const item: Item | undefined = items.find((it: Item) => it.id === params.item);
-  const handsFull = scene && busyHands(items) >= (flags.maxHands ?? 12);
+  const handsFull = busy >= max;
   const open = (id?: string) => setParam('item', id);
   useEffect(() => {
     if (!snack) return;
@@ -416,7 +472,7 @@ function Shell({ children, mix, jfont, scene }: { children: ReactNode; mix?: boo
               </div>
             )}
             {ask.confirm && <p className="px-tag warn">{ask.confirm}</p>}
-            {ask.startsRun && handsFull && <p className="px-tag warn">All farmhands are busy. This run waits for a free one.</p>}
+            {ask.startsRun && handsFull && <p className="px-tag warn">All farmhands are busy. The seed waits in the seed bag until one is free.</p>}
             {ask.startsRun && mix && <RunSettingsPx />}
             {ask.startsRun && !mix && (
               <p>
@@ -427,7 +483,7 @@ function Shell({ children, mix, jfont, scene }: { children: ReactNode; mix?: boo
             )}
             <div className="px-tags">
               <button className="px-btn" onClick={() => setMoveAwaitingConfirm(null)}>Cancel</button>
-              <button className="px-btn good" onClick={() => { commit(ask.id, ask.to); setMoveAwaitingConfirm(null); }}>{ask.startsRun ? 'Start run' : 'Confirm'}</button>
+              <button className="px-btn good" onClick={() => { plantOrWait(ask.id, ask.to, ask.startsRun); setMoveAwaitingConfirm(null); }}>{ask.startsRun ? (handsFull ? 'Plant and wait' : 'Start run') : 'Confirm'}</button>
             </div>
           </div>
         </div>
@@ -453,7 +509,8 @@ export function PixelHandmade() {
 
 function Farm({ mix, jfont, scene }: { mix?: boolean; jfont?: boolean; scene?: boolean }) {
   const view = useFarmView();
-  const { pending, params, flags } = useFarm();
+  const { pending, params, flags, waiting, unplant } = useFarm();
+  const bagFilter = useFilter('bag'), warehouseFilter = useFilter('warehouse');
   const [door, setDoor] = useState<'bag' | 'warehouse' | null>(null);
   const openFrom = (id: string) => { view.open(id); setDoor(null); };
   return (
@@ -486,18 +543,20 @@ function Farm({ mix, jfont, scene }: { mix?: boolean; jfont?: boolean; scene?: b
         <div className="px-modal low" onClick={() => setDoor(null)}>
           <div role="dialog" className="px-panel wide" onClick={(e) => e.stopPropagation()}>
             <h2>🌰 Seed bag · {view.seedCount} items not planted yet</h2>
+            <FilterBar filter={bagFilter} items={BAG.flatMap(view.seeds)} />
             <div className="px-bag">
               {BAG.map((state) => (
                 <div key={state} data-shot="bag-column" className="px-col">
-                  <div className="px-sign">{state} · {view.seeds(state).length}</div>
-                  {view.seeds(state).map((seed) => (
+                  <div className="px-sign">{state} · {view.seeds(state).filter(bagFilter.keep).length}</div>
+                  {view.seeds(state).filter(bagFilter.keep).map((seed) => (
                     <div key={seed.id} data-shot="seed" className={`px-card ${pending[seed.id] ? 'pending' : ''}`}>
                       <small>{seed.kind} {seed.id}</small>
                       <a onClick={() => openFrom(seed.id)}>{seed.title}</a>
                       <div className="px-tags">
-                        {seed.owner === 'you'
-                          ? <button className="px-btn tiny good" onClick={() => view.plant(seed)}>{PLANT[state]!.label}</button>
-                          : <small>Not yours to plant</small>}
+                        {waiting[seed.id] ? <><span className="px-tag warn">WAITING FOR A FARMHAND</span><button className="px-btn tiny" onClick={() => unplant(seed.id)}>Un-plant</button></>
+                          : seed.owner === 'you'
+                            ? <button className="px-btn tiny good" onClick={() => view.plant(seed)}>{PLANT[state]!.label}</button>
+                            : <small>Not yours to plant</small>}
                       </div>
                     </div>
                   ))}
@@ -512,7 +571,8 @@ function Farm({ mix, jfont, scene }: { mix?: boolean; jfont?: boolean; scene?: b
         <div className="px-modal low" onClick={() => setDoor(null)}>
           <div role="dialog" className="px-panel" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
             <h2>🏚 Warehouse · {view.merged.length} merged items</h2>
-            {view.merged.map((it) => (
+            <FilterBar filter={warehouseFilter} items={view.merged} />
+            {view.merged.filter(warehouseFilter.keep).map((it) => (
               <div key={it.id} data-shot="crate" className="px-card" style={{ marginBottom: 8 }}>
                 <small>📦 {it.kind} {it.id} · merged</small>
                 <a onClick={() => openFrom(it.id)}>{it.title}</a>
