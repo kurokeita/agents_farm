@@ -11,9 +11,6 @@ test("the release binary serves the page and a live stream", async ({
 	page,
 }) => {
 	await page.goto(host.base);
-	await expect(
-		page.getByRole("heading", { name: "agents_farm" }),
-	).toBeVisible();
-	await expect(page.getByText("No projects yet.")).toBeVisible();
+	await expect(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
 	await expect(page.getByRole("status")).toBeHidden();
 });

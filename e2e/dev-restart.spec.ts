@@ -33,7 +33,9 @@ test("the stream recovers through the Vite proxy after a backend restart", async
 		await page.clock.install();
 		await page.goto(`http://localhost:${vitePort}/`);
 		const banner = page.getByRole("status");
-		await expect(page.getByText("No projects yet.")).toBeVisible();
+		await expect(
+			page.getByRole("dialog", { name: "Add project" }),
+		).toBeVisible();
 		await expect(banner).toBeHidden();
 
 		await stop(backend.child);
