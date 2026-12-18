@@ -123,9 +123,9 @@ pub struct ProjectInput {
     clone_path: String,
 }
 
-type Failure = (StatusCode, Json<Value>);
+pub type Failure = (StatusCode, Json<Value>);
 
-fn refuse(status: StatusCode, message: impl Into<String>) -> Failure {
+pub fn refuse(status: StatusCode, message: impl Into<String>) -> Failure {
     (status, Json(json!({"error": message.into()})))
 }
 

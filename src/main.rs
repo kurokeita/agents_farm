@@ -13,6 +13,7 @@ use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
+mod folders;
 mod projects;
 use projects::AppState;
 
@@ -107,6 +108,7 @@ async fn main() {
             "/api/events",
             get(move || events(events_state.clone(), heartbeat)),
         )
+        .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
         .fallback(bundle_file)

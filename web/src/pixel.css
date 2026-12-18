@@ -142,3 +142,45 @@ body {
 	gap: 8px;
 	justify-content: flex-end;
 }
+
+.path-row {
+	display: flex;
+	gap: 8px;
+}
+
+.path-row .pixel-input {
+	flex: 1;
+}
+
+.folder-list {
+	display: grid;
+	gap: 12px;
+}
+
+.folder-list ul {
+	max-height: 40vh;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.folder-path {
+	margin: 0;
+	word-break: break-all;
+}
+
+.pixel-option {
+	display: block;
+	width: 100%;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	background: none;
+	border: 0;
+}
+
+.pixel-option:focus-visible {
+	outline: 4px dashed var(--ink);
+	outline-offset: 2px;
+}

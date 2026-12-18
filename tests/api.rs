@@ -349,6 +349,62 @@ async fn clone_on_the_other_host_is_refused_and_not_saved() {
     assert_eq!(projects(&host).await, serde_json::json!([]));
 }
 
+async fn folders(host: &Host, path: &str) -> (u16, serde_json::Value) {
+    let res = reqwest::Client::new()
+        .get(format!("{}/api/folders", host.base))
+        .query(&[("path", path)])
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn folder_listing_shows_sorted_subfolders_and_the_parent() {
+    let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for name in ["beta", "alpha", ".hidden"] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+    }
+    std::fs::write(root.path().join("file.txt"), "").unwrap();
+    let host = Host::start(data.path());
+    let path = root.path().canonicalize().unwrap();
+
+    let (status, body) = folders(&host, path.to_str().unwrap()).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["path"], path.to_str().unwrap());
+    assert_eq!(body["parent"], path.parent().unwrap().to_str().unwrap());
+    assert_eq!(body["folders"], serde_json::json!(["alpha", "beta"]));
+}
+
+#[tokio::test]
+async fn folder_listing_without_a_path_starts_at_home() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start(data.path());
+
+    let res = reqwest::get(format!("{}/api/folders", host.base))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["path"], std::env::var("HOME").unwrap());
+}
+
+#[tokio::test]
+async fn folder_listing_refuses_relative_paths_and_non_folders() {
+    let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = root.path().join("file.txt");
+    std::fs::write(&file, "").unwrap();
+    let host = Host::start(data.path());
+
+    for path in ["relative/path", file.to_str().unwrap(), "/no/such/folder"] {
+        let (status, body) = folders(&host, path).await;
+        assert_eq!(status, 400, "{path}: {body}");
+        assert!(body["error"].is_string());
+    }
+}
+
 #[tokio::test]
 async fn a_github_project_needs_a_github_tracker_url() {
     let (data, clone) = (

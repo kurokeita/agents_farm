@@ -19,10 +19,32 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+const listings: Record<string, unknown> = {
+	"": { path: "/work", parent: "/", folders: ["widgets", "gadgets"] },
+	"/work/widgets": { path: "/work/widgets", parent: "/work", folders: [] },
+	"/": { path: "/", parent: null, folders: ["work"] },
+};
+
 function stubFetch(status: number, body: unknown) {
-	const fetchMock = vi.fn(async () => Response.json(body, { status }));
+	const fetchMock = vi.fn(async (url: string) => {
+		if (url.startsWith("/api/folders")) {
+			const path = new URL(url, "http://x").searchParams.get("path") ?? "";
+			return Response.json(listings[path]);
+		}
+		return Response.json(body, { status });
+	});
 	vi.stubGlobal("fetch", fetchMock);
 	return fetchMock;
+}
+
+async function pickWidgetsFolder() {
+	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	fireEvent.click(await screen.findByRole("button", { name: "widgets" }));
+	await screen.findByText("/work/widgets");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Clone path")).toHaveValue("/work/widgets"),
+	);
 }
 
 function fill(label: string, value: string) {
@@ -108,7 +130,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
-	fill("Clone path", widgets.clonePath);
+	await pickWidgetsFolder();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -116,7 +138,9 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 		"/api/projects",
 		expect.objectContaining({ method: "POST" }),
 	);
-	const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+	const [, init] = fetchMock.mock.calls.find(
+		([url]) => url === "/api/projects",
+	) as unknown as [string, RequestInit];
 	expect(JSON.parse(init.body as string)).toEqual({
 		name: "Widgets",
 		tracker: "github",
@@ -141,12 +165,45 @@ test("editing puts to the project's own route", async () => {
 	);
 });
 
+test("the clone path is chosen in a folder browser, never typed", async () => {
+	stubFetch(200, {});
+	render(<App reconnect={() => {}} />);
+	expect(screen.getByLabelText("Clone path")).toBeDisabled();
+	expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	const picker = await screen.findByRole("dialog", {
+		name: "Choose clone folder",
+	});
+	expect(picker).toHaveTextContent("/work");
+	fireEvent.click(await screen.findByRole("button", { name: "Up one folder" }));
+	await screen.findByRole("button", { name: "work" });
+	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+});
+
+test("closing the folder browser keeps the earlier clone path", async () => {
+	stubFetch(200, {});
+	render(<App reconnect={() => {}} />);
+	await pickWidgetsFolder();
+
+	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	await screen.findByRole("dialog", { name: "Choose clone folder" });
+	fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+	await waitFor(() =>
+		expect(
+			screen.queryByRole("dialog", { name: "Choose clone folder" }),
+		).toBeNull(),
+	);
+	expect(screen.getByLabelText("Clone path")).toHaveValue("/work/widgets");
+});
+
 test("a failed auth check is saved and shown as a warning in the open dialog", async () => {
 	stubFetch(200, { project: widgets, warning: "Auth check failed: HTTP 404" });
 	render(<App reconnect={() => {}} />);
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
-	fill("Clone path", widgets.clonePath);
+	await pickWidgetsFolder();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	expect(
@@ -161,7 +218,7 @@ test("a refused save shows the reason and keeps the dialog open", async () => {
 	render(<App reconnect={() => {}} />);
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
-	fill("Clone path", widgets.clonePath);
+	await pickWidgetsFolder();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	expect(await screen.findByRole("alert")).toHaveTextContent("gitlab.com");

@@ -14,5 +14,5 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1.19", features = ["sync", "time"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", features = ["json", "stream"] }
+reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
 tempfile = "3.27.0"

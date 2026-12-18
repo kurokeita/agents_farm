@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Select } from "@base-ui/react/select";
 import { type FormEvent, useId, useState } from "react";
+import { PathField } from "./FolderPicker";
 import { navigate, type Project, upsertProject } from "./store";
 
 const TRACKERS = [
@@ -141,7 +142,7 @@ function ProjectForm({
 				value={trackerUrl}
 				onChange={setTrackerUrl}
 			/>
-			<TextField label="Clone path" value={clonePath} onChange={setClonePath} />
+			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
 			{error && (
 				<p className="form-error" role="alert">
 					{error}
@@ -156,7 +157,11 @@ function ProjectForm({
 				<Button type="button" className="pixel-button" onClick={onClose}>
 					Close
 				</Button>
-				<Button type="submit" className="pixel-button" disabled={saving}>
+				<Button
+					type="submit"
+					className="pixel-button"
+					disabled={saving || !clonePath}
+				>
 					Save
 				</Button>
 			</div>
