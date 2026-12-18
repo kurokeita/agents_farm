@@ -1,5 +1,6 @@
 // THROWAWAY PROTOTYPE. Pixel farm drawn on a canvas at one world pixel per canvas pixel, shown at S times that size.
 // The technique (procedural pixel art, no image files) follows github.com/matank001/clodfarm (MIT); the drawing is ours.
+import { MORE_HATS } from './hats';
 export const S = 3;
 export const W = 540;
 export const COLS = 4;
@@ -164,12 +165,13 @@ function walkFrom(tx: number, ty: number, far: number): [number, number] | null 
 // Only clawdGrid and CLAY (the old body, kept for ?hand=clawd) are ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with them if they ever leave the prototype.
 const CLAY: Record<string, string> = { o: '#5a2616', h: '#f2a07a', b: '#d97757', s: '#b45a3c', d: '#86381f', e: '#231815', w: '#ffffff', k: '#f6c9b3' };
 export type Pose = { legs?: number; arms?: number; blink?: boolean; sleep?: boolean; wait?: boolean };
-type Pen = { g: string[][]; set: (x: number, y: number, c: string) => void; box: (x0: number, y0: number, x1: number, y1: number, c: string) => void; blob: (cx: number, cy: number, rx: number, ry: number, c: string) => void };
+export type Pen = { g: string[][]; set: (x: number, y: number, c: string) => void; dots: (c: string, ...xy: number[]) => void; box: (x0: number, y0: number, x1: number, y1: number, c: string) => void; blob: (cx: number, cy: number, rx: number, ry: number, c: string) => void };
 function grid(h: number, draw: (p: Pen) => void, edge = true) {
   const g = Array.from({ length: h }, () => Array(16).fill('.'));
   const set = (x: number, y: number, c: string) => { if (x >= 0 && x < 16 && y >= 0 && y < h) g[y][x] = c; };
   draw({
     g, set,
+    dots: (c, ...xy) => { for (let i = 0; i < xy.length; i += 2) set(xy[i], xy[i + 1], c); },
     box: (x0, y0, x1, y1, c) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) set(x, y, c); },
     blob: (cx, cy, rx, ry, c) => { for (let y = 0; y < h; y++) for (let x = 0; x < 16; x++) if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) set(x, y, c); },
   });
@@ -179,8 +181,9 @@ function grid(h: number, draw: (p: Pen) => void, edge = true) {
 }
 // Hats and extras of our own, drawn from scratch. In a hat, c is its color (d darker, l lighter) and r its band; in an extra, c is the trim color.
 const COLORS = ['#d9534f', '#e8a33d', '#4f9d69', '#3d8fb5', '#7a5fc0', '#d46a9f', '#2f4858', '#c9b458'];
-const FIXED = { o: '#1c2233', w: '#f7f3ea', s: '#d8d2c4', y: '#f5c542', g: '#6fbf45', G: '#3f8f35', n: '#6b4a2c' };
-export const HATS: { name: string; base?: string; draw: (p: Pen) => void }[] = [
+const FIXED = { o: '#1c2233', w: '#f7f3ea', s: '#d8d2c4', y: '#f5c542', g: '#6fbf45', G: '#3f8f35', n: '#6b4a2c', k: '#2b2b33', R: '#d9534f', B: '#3d8fb5', p: '#f2a3b5', e: '#8a8f98' };
+export type Hat = { name: string; base?: string; draw: (p: Pen) => void };
+export const HATS: Hat[] = [
   { name: 'bare head', draw: () => {} },
   { name: 'straw hat', base: '#e9c46a', draw: (p) => { p.box(5, 2, 10, 3, 'c'); p.box(6, 2, 7, 2, 'l'); p.box(5, 4, 10, 4, 'r'); p.box(2, 5, 13, 5, 'c'); p.box(3, 5, 12, 5, 'd'); p.box(4, 5, 11, 5, 'c'); } },
   { name: 'kerchief', draw: (p) => { p.box(5, 3, 10, 3, 'c'); p.box(4, 4, 11, 5, 'c'); p.box(12, 4, 13, 5, 'd'); p.set(6, 4, 'w'); p.set(9, 4, 'w'); p.set(7, 5, 'w'); p.set(10, 5, 'w'); } },
@@ -188,6 +191,7 @@ export const HATS: { name: string; base?: string; draw: (p: Pen) => void }[] = [
   { name: 'sprout', draw: (p) => { p.box(7, 4, 8, 5, 'G'); p.blob(5, 2.5, 2, 1.2, 'g'); p.blob(10, 2.5, 2, 1.2, 'g'); } },
   { name: 'knit cap', draw: (p) => { p.box(7, 0, 8, 1, 'w'); p.box(5, 2, 10, 2, 'c'); p.box(4, 3, 11, 5, 'c'); p.box(5, 3, 6, 3, 'l'); p.box(4, 5, 11, 5, 'd'); } },
   { name: 'eggshell', base: '#f7f3ea', draw: (p) => { p.box(5, 2, 10, 2, 'c'); p.box(4, 3, 11, 5, 'c'); p.box(11, 3, 11, 5, 's'); for (const x of [4, 5, 8, 9]) p.set(x, 6, 'c'); p.set(11, 6, 's'); } },
+  ...MORE_HATS,
 ];
 export const EXTRAS: { name: string; draw: (p: Pen) => void }[] = [
   { name: 'nothing', draw: () => {} },
