@@ -1,0 +1,7 @@
+# shortcut: these releases are under pnpm's 24-hour minimumReleaseAge; remove this list once they are older.
+minimumReleaseAgeExclude:
+  - typescript
+  - "@typescript/*"
+  - playwright
+  - playwright-core
+  - "@playwright/*"

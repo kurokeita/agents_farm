@@ -2,11 +2,11 @@
 set -eux
 
 cargo fmt --check
-npx biome ci --error-on-warnings .
+pnpm exec biome ci --error-on-warnings .
 cargo clippy --all-targets -- -D warnings
-npm run typecheck
+pnpm typecheck
 cargo test
-npm test
-npm run build
+pnpm test
+pnpm build
 cargo build --release
-npx playwright test
+pnpm exec playwright test

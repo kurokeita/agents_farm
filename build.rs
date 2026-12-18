@@ -4,7 +4,7 @@ fn main() {
     if release && !std::path::Path::new("web/dist/index.html").is_file() {
         panic!(
             "\n\nThe frontend bundle is missing: web/dist/index.html does not exist.\n\
-             Build it first with `npm ci && npm run build`, then run the release build again.\n\n"
+             Build it first with `pnpm install && pnpm build`, then run the release build again.\n\n"
         );
     }
 }

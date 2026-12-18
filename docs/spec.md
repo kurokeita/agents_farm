@@ -1648,7 +1648,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 | Controls | Base UI (`@base-ui/react`) | The behavior of every control: focus, menus, selects, dialogs. |
 | Styling | Hand-written pixel CSS | The look of every control. |
 | Build tool and dev server | Vite | Builds the bundle and serves the frontend in development. |
-| Package manager | npm | Installs and runs the frontend toolchain. |
+| Package manager | pnpm | Installs and runs the frontend toolchain. |
 | Client state | Zustand | Holds the state the event stream delivers. |
 | Drag and drop | none | The farm has no drag and drop, so the frontend has no drag and drop library. |
 | Event stream client | Native `EventSource` | Receives the server-sent event stream. |

@@ -1,12 +1,12 @@
 ---
 name: git-commit
-description: Use BEFORE running any write-side git or gh command (git commit, git commit --amend, git push --force / --tags, git reset --hard, git rebase, gh pr create, gh pr merge), and whenever the user asks to commit changes, write a commit message, or follow conventional commits. Provides the hard pre-commit protocol (stop, summarize, propose, ask, wait) plus the Conventional Commits format used for the proposed message.
+description: Use BEFORE running any write-side git or gh command (git commit, git commit --amend, git push --force / --tags, git reset --hard, git rebase, gh pr create, gh pr merge), and whenever the user asks to commit changes, write a commit message, or follow conventional commits. Provides the commit protocol (commit, then summarize; other gated commands still ask first) plus the Conventional Commits format used for the proposed message.
 version: 2.0.0
 ---
 
 # Git Commit
 
-This skill enforces the pre-commit protocol AND specifies the commit-message format. Both are mandatory before any gated git/gh write operation runs.
+This skill sets the commit protocol AND specifies the commit-message format. Both are mandatory for every gated git/gh write operation.
 
 ## When to Use
 
@@ -23,15 +23,15 @@ Invoke this skill BEFORE calling Bash for any of:
 
 Also invoke when the user asks to commit changes, write a commit message, or follow conventional commits.
 
-The `permissions.ask` rule in `~/.claude/settings.json` will surface a permission prompt for these commands regardless. This skill ensures the prompt arrives with a proper proposal already presented to the user.
+The `permissions.ask` rule in `~/.claude/settings.json` surfaces a permission prompt for most of the commands other than `git commit`. This skill ensures that prompt arrives with a proper proposal already presented to the user.
 
 ## Pre-Commit Protocol (HARD RULE)
 
-Every gated command, every time. No exceptions for "tiny" or "obvious" changes. Each commit gets its own gate even within the same session. Plan approval, prior "go ahead" signals, and approvals of earlier commits do NOT carry over. The only exception is the standing approval described at the end of Step 4.
+A new commit (`git commit -m`) runs without asking: commit, then give the summary and message (Steps 2 to 4). Every other gated command (`--amend`, force push, `--tags`, `reset --hard`, `rebase`, `gh pr create`, `gh pr merge`) gets its own approval every time (Step 5). Plan approval, prior "go ahead" signals, and earlier approvals do NOT carry over to those.
 
-### Step 1: STOP
+### Step 1: Sort the command
 
-Do not retry the command yet. The first attempt is your trigger, not your green light.
+A new commit goes straight through Steps 2 to 4. Any other gated command does not run yet: the first attempt is your trigger, not your green light.
 
 ### Step 2: Emit a detailed technical summary
 
@@ -69,29 +69,21 @@ Reserve the full proposal format (body + bullets) for commits that touch multipl
 - bullet of notable change
 ```
 
-### Step 4: Ask the user verbatim
+### Step 4: Commit, then report
 
-Print exactly: **"Commit as-is, edit the message, or skip?"**
+For a new commit, do not ask. Commit with the message from Step 3 verbatim in a quoted heredoc (`-m "$(cat <<'EOF' ... EOF)"`). Never use `-F` or the editor, and never add a `Co-Authored-By` or "Generated with Claude Code" line. Then post Steps 2 and 3 as your chat message, using the exact headings and bullet labels above, with the commit's short SHA. Put the commit message in a code fence directly under its heading. If the user wants a different message, make a new commit or ask before amending (Step 5). No hook enforces these rules, so apply them yourself.
 
-Steps 2 and 3 are your chat message, using the exact headings and bullet labels above. Put the commit message in a code fence directly under its heading. The fence is the message's only boundary, so any note after the fence stays out of the approved message. Then, in the same turn, ask through AskUserQuestion with that text as the question and "Commit as-is" as the first option. The preview can hold just the commit message. Each approval covers one commit. Commit with the approved message verbatim in a quoted heredoc (`-m "$(cat <<'EOF' ... EOF)"`). Never use `-F`, the editor, or `--amend` without `-m`, and never add a `Co-Authored-By` or "Generated with Claude Code" line. No hook enforces these rules, so apply them yourself.
+### Step 5: Ask before every other gated command
 
-**Standing approval.** The user can tell you in this session to commit without asking, for example so they can step away. For each commit, still emit the proposal so the user can review it later, then skip AskUserQuestion and commit with that message. Standing approval covers new commits only, made with `git commit -m`. Every other gated command (`--amend`, force push, `--tags`, `reset --hard`, `rebase`, `gh pr create`, `gh pr merge`) still needs its own approval. Never infer standing approval from a plan approval or an earlier "go ahead".
-
-### Step 5: Wait for explicit approval
-
-Only after the user replies with an affirmative answer may you re-attempt the command. The OS permission prompt will then surface for final confirmation.
-
-If the user declines or asks to edit, do not commit. Update the proposal and re-ask.
-
-Under standing approval, skip this step for new commits.
+For `--amend`, force push, `--tags`, `reset --hard`, `rebase`, `gh pr create` and `gh pr merge`: post Steps 2 and 3 first, then ask through AskUserQuestion, and run the command only after an affirmative answer. If the user declines or asks to edit, update the proposal and ask again. The OS permission prompt may then surface for final confirmation.
 
 ## Multi-commit work
 
-If you have several logical commits ready, emit one full proposal per commit and gate each independently. Do not batch proposals. Do not commit any of them until each is individually approved, unless standing approval covers them.
+If you have several logical commits ready, make them one at a time and give a full summary and message for each. Do not fold several logical changes into one commit.
 
 ## Subagent delegation
 
-If you dispatch a subagent that will end in a gated command, you (the orchestrator) own the proposal step. Either instruct the subagent to stop before the command and report back, or require it to wait for an "approved" signal you forward only after the user approves the proposal. A subagent that commits on its own initiative is a rule violation.
+If you dispatch a subagent whose work ends in a commit or another gated command, you (the orchestrator) run that command and give the summary. Instruct the subagent to stop before it and report back. A subagent that commits on its own initiative is a rule violation.
 
 ## Conventional Commits format
 
