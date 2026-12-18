@@ -1,0 +1,17 @@
+[package]
+name = "agents_farm"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[dependencies]
+axum = "0.8"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rust-embed = { version = "8.14", features = ["mime-guess"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["time"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", features = ["stream"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"

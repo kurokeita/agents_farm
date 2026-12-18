@@ -1586,6 +1586,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 | Data folder | A folder under the home directory | A development instance never opens another instance's SQLite file. |
 | Port | | Same as the data folder. |
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
+| Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
@@ -2009,7 +2010,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - GitHub Actions runs the same gate on every pull request.
 - CI runs on macOS and Linux. Windows is not supported in v1.
 - CI is a check the agent does not control.
-- CI is not a required check: the dev sees a red check on the draft and decides.
+- CI is a required check: a ruleset on `main` requires the gate to pass on macOS and on Linux before a pull request merges. The repository is public so that GitHub allows the ruleset.
 
 ### Live suite
 

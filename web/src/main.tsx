@@ -1,0 +1,17 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "./App";
+import "./pixel.css";
+import { useFarm } from "./store";
+import { openStream } from "./stream";
+
+const stream = openStream({
+	onSnapshot: (snapshot) => useFarm.setState(snapshot),
+	onLive: (live) => useFarm.setState({ live }),
+});
+
+createRoot(document.getElementById("root") as HTMLElement).render(
+	<StrictMode>
+		<App reconnect={stream.reconnect} />
+	</StrictMode>,
+);

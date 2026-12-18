@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { openStream } from "./stream";
+
+class FakeSource {
+	static all: FakeSource[] = [];
+	listeners = new Map<string, (e: MessageEvent) => void>();
+	onerror: (() => void) | null = null;
+	closed = false;
+	constructor(public url: string) {
+		FakeSource.all.push(this);
+	}
+	addEventListener(name: string, fn: (e: MessageEvent) => void) {
+		this.listeners.set(name, fn);
+	}
+	emit(name: string, data = "") {
+		this.listeners.get(name)?.(new MessageEvent(name, { data }));
+	}
+	close() {
+		this.closed = true;
+	}
+}
+
+const snapshot = '{"farm":{"projects":[]},"inbox":[]}';
+
+beforeEach(() => {
+	FakeSource.all = [];
+	vi.useFakeTimers();
+	vi.stubGlobal("EventSource", FakeSource);
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+test("snapshot marks the stream live and hands over the farm", () => {
+	const live = vi.fn();
+	const onSnapshot = vi.fn();
+	openStream({ onSnapshot, onLive: live });
+	FakeSource.all[0].emit("snapshot", snapshot);
+	expect(onSnapshot).toHaveBeenCalledWith({
+		farm: { projects: [] },
+		inbox: [],
+	});
+	expect(live).toHaveBeenLastCalledWith(true);
+});
+
+test("30 seconds without an event or heartbeat opens a fresh stream", () => {
+	const live = vi.fn();
+	openStream({ onSnapshot: () => {}, onLive: live });
+	const first = FakeSource.all[0];
+	first.emit("snapshot", snapshot);
+	vi.advanceTimersByTime(20_000);
+	first.emit("heartbeat");
+	vi.advanceTimersByTime(29_000);
+	expect(FakeSource.all).toHaveLength(1);
+	vi.advanceTimersByTime(1_000);
+	expect(live).toHaveBeenLastCalledWith(false);
+	expect(first.closed).toBe(true);
+	expect(FakeSource.all).toHaveLength(2);
+});
+
+test("a stream error closes the old stream and opens a fresh one", () => {
+	const live = vi.fn();
+	openStream({ onSnapshot: () => {}, onLive: live });
+	const first = FakeSource.all[0];
+	first.emit("snapshot", snapshot);
+	first.onerror?.();
+	expect(first.closed).toBe(true);
+	expect(live).toHaveBeenLastCalledWith(false);
+	vi.advanceTimersByTime(1_000);
+	expect(FakeSource.all).toHaveLength(2);
+	FakeSource.all[1].emit("snapshot", snapshot);
+	expect(live).toHaveBeenLastCalledWith(true);
+});
+
+test("reconnect now skips the wait", () => {
+	const stream = openStream({ onSnapshot: () => {}, onLive: () => {} });
+	FakeSource.all[0].onerror?.();
+	stream.reconnect();
+	expect(FakeSource.all).toHaveLength(2);
+	vi.advanceTimersByTime(1_000);
+	expect(FakeSource.all).toHaveLength(2);
+});
