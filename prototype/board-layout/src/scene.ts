@@ -161,26 +161,39 @@ function walkFrom(tx: number, ty: number, far: number): [number, number] | null 
   return null;
 }
 
-// The farmhand sprite (body grid, hats, accessories, palette) is ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with this block if it ever leaves the prototype.
+// Only clawdGrid and CLAY (the old body, kept for ?hand=clawd) are ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with them if they ever leave the prototype.
 const CLAY: Record<string, string> = { o: '#5a2616', h: '#f2a07a', b: '#d97757', s: '#b45a3c', d: '#86381f', e: '#231815', w: '#ffffff', k: '#f6c9b3' };
-const HAT_COLORS = ['#3b7dd8', '#7b4bb7', '#2f9e6b', '#d2a21d', '#c0392b', '#2c3e50', '#e06f9f', '#16a0a0'];
 export type Pose = { legs?: number; arms?: number; blink?: boolean; sleep?: boolean; wait?: boolean };
-type Hat = { tint?: boolean; base?: string; band: string; pal: Record<string, string>; rows: string[] };
-const HATS: Hat[] = [
-  { base: '#f0cf7a', band: '', pal: { o: '#6b4f1d', a: '@', b: '@d', r: '#' }, rows: ['................', '......oooo......', '.....oaaaao.....', '....oaaaaaao....', '...orrrrrrrro...', 'ooaaaaaaaaaaaaoo', '.oobbbbbbbbbboo.'] },
-  { tint: true, band: '#f7f3ea', pal: { o: '#1c2233', w: '#', c: '@', d: '@d', l: '@l' }, rows: ['.......ww.......', '......owwo......', '.....occcco.....', '...occccccco....', '..occclcccccco..', '..oddddddddddo..', '..oddddddddddo..'] },
-  { tint: true, band: '#f7f3ea', pal: { o: '#1c2233', w: '#', c: '@', d: '@d' }, rows: ['................', '................', '.....occcco.....', '...occcwccccoo..', '..occcccccccccoo', '..ooooooooodddddo', '................'] },
-  { base: '#f5c542', band: '#d63a3a', pal: { o: '#6b4a07', y: '@', l: '@l', r: '#', b: '#3b7dd8' }, rows: ['................', '................', '...o...o...o....', '..oyo.oyo.oyo...', '..oyyoyyyoyyo...', '..oylyryybyylo..', '..oooooooooooo..'] },
-  { base: '#6fcf5b', band: '#3f8f35', pal: { o: '#1f4d1d', g: '@', l: '@l', s: '#' }, rows: ['................', '...oo.....oo....', '..ollo...oglo...', '..oglgo.ogllo...', '...oogosoggo....', '......os.o......', '......os........'] },
-  { base: '#5b4bb7', band: '#f5c542', pal: { o: '#1c1440', c: '@', l: '@l', d: '@d', y: '#' }, rows: ['.........oo.....', '........oco.....', '.......occo.....', '......ocycco....', '.....occcclco...', '...occcccccccoo.', 'oodddyddddyddddo'] },
-  { base: '#f7f3ea', band: '#d8d2c4', pal: { o: '#5b5b66', w: '@', g: '#' }, rows: ['....oo.oo.oo....', '...owwowwowwo...', '...owwwwwwwwo...', '....owwwwwwo....', '....owwwwwwo....', '....oggggggo....', '....oooooooo....'] },
+type Pen = { g: string[][]; set: (x: number, y: number, c: string) => void; box: (x0: number, y0: number, x1: number, y1: number, c: string) => void; blob: (cx: number, cy: number, rx: number, ry: number, c: string) => void };
+function grid(h: number, draw: (p: Pen) => void, edge = true) {
+  const g = Array.from({ length: h }, () => Array(16).fill('.'));
+  const set = (x: number, y: number, c: string) => { if (x >= 0 && x < 16 && y >= 0 && y < h) g[y][x] = c; };
+  draw({
+    g, set,
+    box: (x0, y0, x1, y1, c) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) set(x, y, c); },
+    blob: (cx, cy, rx, ry, c) => { for (let y = 0; y < h; y++) for (let x = 0; x < 16; x++) if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) set(x, y, c); },
+  });
+  const filled = (x: number, y: number) => g[y]?.[x] !== undefined && g[y][x] !== '.' && g[y][x] !== 'o';
+  if (edge) for (let y = 0; y < h; y++) for (let x = 0; x < 16; x++) if (g[y][x] === '.' && (filled(x - 1, y) || filled(x + 1, y) || filled(x, y - 1) || filled(x, y + 1))) g[y][x] = 'o';
+  return g.map((r) => r.join(''));
+}
+// Hats and extras of our own, drawn from scratch. In a hat, c is its color (d darker, l lighter) and r its band; in an extra, c is the trim color.
+const COLORS = ['#d9534f', '#e8a33d', '#4f9d69', '#3d8fb5', '#7a5fc0', '#d46a9f', '#2f4858', '#c9b458'];
+const FIXED = { o: '#1c2233', w: '#f7f3ea', s: '#d8d2c4', y: '#f5c542', g: '#6fbf45', G: '#3f8f35', n: '#6b4a2c' };
+export const HATS: { name: string; base?: string; draw: (p: Pen) => void }[] = [
+  { name: 'bare head', draw: () => {} },
+  { name: 'straw hat', base: '#e9c46a', draw: (p) => { p.box(5, 2, 10, 3, 'c'); p.box(6, 2, 7, 2, 'l'); p.box(5, 4, 10, 4, 'r'); p.box(2, 5, 13, 5, 'c'); p.box(3, 5, 12, 5, 'd'); p.box(4, 5, 11, 5, 'c'); } },
+  { name: 'kerchief', draw: (p) => { p.box(5, 3, 10, 3, 'c'); p.box(4, 4, 11, 5, 'c'); p.box(12, 4, 13, 5, 'd'); p.set(6, 4, 'w'); p.set(9, 4, 'w'); p.set(7, 5, 'w'); p.set(10, 5, 'w'); } },
+  { name: 'daisy', base: '#f7f3ea', draw: (p) => { p.box(7, 2, 8, 5, 'c'); p.box(6, 3, 9, 4, 'c'); p.box(7, 3, 8, 4, 'y'); } },
+  { name: 'sprout', draw: (p) => { p.box(7, 4, 8, 5, 'G'); p.blob(5, 2.5, 2, 1.2, 'g'); p.blob(10, 2.5, 2, 1.2, 'g'); } },
+  { name: 'knit cap', draw: (p) => { p.box(7, 0, 8, 1, 'w'); p.box(5, 2, 10, 2, 'c'); p.box(4, 3, 11, 5, 'c'); p.box(5, 3, 6, 3, 'l'); p.box(4, 5, 11, 5, 'd'); } },
+  { name: 'eggshell', base: '#f7f3ea', draw: (p) => { p.box(5, 2, 10, 2, 'c'); p.box(4, 3, 11, 5, 'c'); p.box(11, 3, 11, 5, 's'); for (const x of [4, 5, 8, 9]) p.set(x, 6, 'c'); p.set(11, 6, 's'); } },
 ];
-const top = (n: number, rows: string[]) => [...Array(n).fill(''), ...rows];
-const WEAR = [
-  [],
-  top(13, ['..o##########o..', '..o#d#d#d#d#do..', '..........o#o...', '..........o#o...', '...........o....']),
-  top(8, ['....oooooooo....', '....o..oo..o....', '....o..oo..o....', '....o..oo..o....', '....oooooooo....']),
-  top(13, ['.....##..##.....', '.....##dd##.....', '.....##..##.....']),
+export const EXTRAS: { name: string; draw: (p: Pen) => void }[] = [
+  { name: 'nothing', draw: () => {} },
+  { name: 'neckerchief', draw: (p) => { p.box(4, 13, 11, 13, 'c'); p.box(6, 14, 9, 14, 'c'); p.box(7, 15, 8, 15, 'd'); } },
+  { name: 'satchel', draw: (p) => { for (let i = 0; i < 7; i++) p.set(4 + i, 12 + Math.floor(i / 2), 'n'); p.box(10, 14, 12, 15, 'c'); p.set(11, 14, 'd'); } },
+  { name: 'daisy pin', draw: (p) => { p.box(10, 13, 12, 13, 'c'); p.box(11, 12, 11, 14, 'c'); p.set(11, 13, 'y'); } },
 ];
 function shade(hex: string, amt: number) {
   const n = parseInt(hex.slice(1), 16), f = (v: number) => Math.max(0, Math.min(255, Math.round(v + amt * 255)));
@@ -257,18 +270,18 @@ function critterGrid(c: Critter, { legs = 0, arms = 0, blink = false, sleep = fa
 }
 const HAND = new URLSearchParams(location.search).get('hand') ?? 'duck';
 const sprites = new Map<string, HTMLCanvasElement>();
-export function sprite(seed: number, pose: Pose, kind = HAND) {
-  const key = `${kind}|${seed}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
+export function sprite(seed: number, pose: Pose, kind = HAND, look: { hat?: number; extra?: number } = {}) {
+  const pick = (k: number, n: number) => Math.floor(noise(seed, k, 5) * n);
+  const hatAt = look.hat ?? pick(1, HATS.length), extraAt = look.extra ?? pick(4, EXTRAS.length);
+  const key = `${kind}|${seed}|${hatAt}|${extraAt}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
   if (sprites.has(key)) return sprites.get(key)!;
   const c = Object.assign(document.createElement('canvas'), { width: 16, height: 18 }), g = c.getContext('2d')!;
-  const hat = HATS[Math.floor(noise(seed, 1, 5) * HATS.length)], color = HAT_COLORS[Math.floor(noise(seed, 2, 5) * 8)], trim = HAT_COLORS[Math.floor(noise(seed, 3, 5) * 8)];
-  const hc = hat.tint ? color : hat.base!, band = hat.band || color;
+  const hat = HATS[hatAt], color = COLORS[pick(2, 8)], trim = COLORS[pick(3, 8)], hc = hat.base ?? color;
+  const tones = (base: string) => ({ ...FIXED, c: base, d: shade(base, -0.18), l: shade(base, 0.2) });
   const own = CRITTERS[kind];
   if (own) paint(g, critterGrid(own, pose), own.pal, 6); else paint(g, clawdGrid(pose), CLAY, 6);
-  paint(g, WEAR[Math.floor(noise(seed, 4, 5) * WEAR.length)], { o: '#1c2233', '#': trim, d: shade(trim, -0.2) });
-  const pal: Record<string, string> = {};
-  for (const [k, v] of Object.entries(hat.pal)) pal[k] = v === '@' ? hc : v === '@d' ? shade(hc, -0.18) : v === '@l' ? shade(hc, 0.2) : v === '#' ? band : v;
-  paint(g, hat.rows, pal, pose.sleep ? 1 : 0);
+  paint(g, grid(18, EXTRAS[extraAt].draw, false), tones(trim));
+  paint(g, grid(8, hat.draw), { ...tones(hc), r: trim }, pose.sleep ? 1 : 0);
   sprites.set(key, c);
   return c;
 }
