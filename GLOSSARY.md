@@ -105,6 +105,34 @@ _Avoid_: Issue, comment
 **Parked**:
 A finding the run did not fix, left for you with its score and reason.
 
+### Farm
+
+**Farm**:
+The view of one project: its plots, its rest bed, its seed bag and its warehouse. Every project has its own farm.
+_Avoid_: Board, dashboard
+
+**Plot**:
+One place on a farm that holds the crop of one work item in progress, or is empty. A plot keeps its place, and a farm always has at least one.
+_Avoid_: Slot, cell, card
+
+**Farmhand**:
+An agent as the farm shows it. The farmhand limit is the most agents the whole factory runs at once.
+_Avoid_: Worker, character
+
+**Rest bed**:
+Where a farm shows the farmhands that are free right now.
+
+**Seed bag**:
+The board of work items that are not yet in progress: New, Needs-info, Ready-for-human and Ready-for-agent.
+_Avoid_: Backlog
+
+**Warehouse**:
+The list of a project's Done work items.
+
+**Plant**:
+Your command to start a run on a work item from the seed bag.
+_Avoid_: Drag, start
+
 ### Inbox
 
 **Inbox entry**:
