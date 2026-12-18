@@ -1,5 +1,8 @@
+import { existsSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+
+if (existsSync(".env")) process.loadEnvFile(".env");
 
 const backend = `http://127.0.0.1:${process.env.AGENTS_FARM_PORT ?? 4510}`;
 
