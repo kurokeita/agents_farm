@@ -1586,6 +1586,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 | Data folder | A folder under the home directory | A development instance never opens another instance's SQLite file. |
 | Port | | Same as the data folder. |
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
+| Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.

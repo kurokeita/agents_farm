@@ -2,7 +2,17 @@
 
 A single-user, localhost Rust factory that polls Azure DevOps and GitHub work items, shows them on a per-project board, and runs Claude agents through a staged delivery pipeline.
 
-The project is in its planning phase. The plan lives in the wayfinder map: the GitHub issue labeled `wayfinder:map` in this repo.
+The locked v1 spec is `docs/spec.md`. Build tickets hang off tracking issue #35.
+
+## Build, run and test
+
+Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.json` and one `Cargo.toml` at the root. Run `npm ci` once.
+
+- **Gate:** `./gate.sh`. It runs the format check (`cargo fmt --check`, `biome ci`), lint with warnings as errors (`cargo clippy -D warnings`, `biome ci`), the type check (`tsc` over `web/src`, `e2e` and the configs), backend tests, frontend tests, the frontend build, the release build and the Playwright suite. CI runs the same script on every pull request, on macOS and Linux. Run the gate before you finish.
+- **Release:** `npm run build`, then `cargo build --release`. The binary at `target/release/agents_farm` embeds `web/dist` and serves the page, the API and the event stream (`/api/events`) on one port. The release build fails if `web/dist` is missing.
+- **Development:** `npm run dev:backend` (rebuilds on save and restarts only on a good build) and `npm run dev` (Vite with hot reload, which proxies `/api` to the backend). Open the Vite port, never the backend port.
+- **Environment overrides:** `AGENTS_FARM_DATA_DIR` (default `~/.agents_farm`), `AGENTS_FARM_PORT` (default 4510, also the Vite proxy target, 0 picks a free port), `AGENTS_FARM_POLL_INTERVAL_MS` (default 60000), `AGENTS_FARM_HEARTBEAT_MS` (default 15000), `AGENTS_FARM_VITE_PORT` (default 5173). Set your own data folder and ports when you run the backend in a worktree, so you never open the released factory's SQLite file.
+- **Browser suite:** `e2e/`. Chromium and Firefox load the page from the release binary; the `dev` project restarts the backend behind the Vite proxy.
 
 ## Agent skills
 

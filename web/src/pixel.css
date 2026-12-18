@@ -1,0 +1,48 @@
+:root {
+	--ink: #2b1d0e;
+	--paper: #f4e4bc;
+	--grass: #5a8f3a;
+	--warn: #c8553d;
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	color: var(--ink);
+	background: var(--grass);
+	image-rendering: pixelated;
+}
+
+body {
+	margin: 0;
+}
+
+.farm {
+	padding: 16px;
+}
+
+.banner {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	padding: 8px 12px;
+	background: var(--paper);
+	border: 4px solid var(--ink);
+	box-shadow: 4px 4px 0 var(--ink);
+}
+
+.pixel-button {
+	font: inherit;
+	padding: 4px 10px;
+	color: var(--paper);
+	background: var(--warn);
+	border: 4px solid var(--ink);
+	border-radius: 0;
+	box-shadow: inset -4px -4px 0 rgb(0 0 0 / 25%);
+	cursor: pointer;
+}
+
+.pixel-button:active {
+	box-shadow: inset 4px 4px 0 rgb(0 0 0 / 25%);
+}
+
+.pixel-button:focus-visible {
+	outline: 4px dashed var(--ink);
+	outline-offset: 2px;
+}

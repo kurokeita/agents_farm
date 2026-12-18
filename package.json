@@ -1,0 +1,37 @@
+{
+	"name": "agents_farm",
+	"private": true,
+	"license": "AGPL-3.0-only",
+	"type": "module",
+	"engines": {
+		"node": ">=24"
+	},
+	"scripts": {
+		"dev": "vite",
+		"dev:backend": "node scripts/dev-backend.mjs",
+		"build": "vite build",
+		"typecheck": "tsc --noEmit -p .",
+		"test": "vitest run",
+		"e2e": "playwright test"
+	},
+	"dependencies": {
+		"@base-ui/react": "1.9.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"zustand": "5.1.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@playwright/test": "1.66.1",
+		"@testing-library/jest-dom": "8.0.0",
+		"@testing-library/react": "16.3.3",
+		"@types/node": "24.19.5",
+		"@types/react": "19.3.4",
+		"@types/react-dom": "19.3.0",
+		"@vitejs/plugin-react": "6.3.1",
+		"jsdom": "31.3.0",
+		"typescript": "7.1.2",
+		"vite": "8.4.4",
+		"vitest": "5.1.2"
+	}
+}
