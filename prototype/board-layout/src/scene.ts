@@ -164,7 +164,7 @@ function walkFrom(tx: number, ty: number, far: number): [number, number] | null 
 // The farmhand sprite (body grid, hats, accessories, palette) is ported from github.com/matank001/clodfarm, clodfarm/ui/app.js, MIT License. Keep that license notice with this block if it ever leaves the prototype.
 const CLAY: Record<string, string> = { o: '#5a2616', h: '#f2a07a', b: '#d97757', s: '#b45a3c', d: '#86381f', e: '#231815', w: '#ffffff', k: '#f6c9b3' };
 const HAT_COLORS = ['#3b7dd8', '#7b4bb7', '#2f9e6b', '#d2a21d', '#c0392b', '#2c3e50', '#e06f9f', '#16a0a0'];
-type Pose = { legs?: number; arms?: number; blink?: boolean; sleep?: boolean };
+export type Pose = { legs?: number; arms?: number; blink?: boolean; sleep?: boolean; wait?: boolean };
 type Hat = { tint?: boolean; base?: string; band: string; pal: Record<string, string>; rows: string[] };
 const HATS: Hat[] = [
   { base: '#f0cf7a', band: '', pal: { o: '#6b4f1d', a: '@', b: '@d', r: '#' }, rows: ['................', '......oooo......', '.....oaaaao.....', '....oaaaaaao....', '...orrrrrrrro...', 'ooaaaaaaaaaaaaoo', '.oobbbbbbbbbboo.'] },
@@ -217,14 +217,54 @@ function clawdGrid({ legs = 0, arms = 0, blink = false, sleep = false }: Pose) {
   });
   return g.map((r) => r.join(''));
 }
+// PROTOTYPE for the farmhand character ticket: four bodies of our own, drawn from scratch on the same 16 x 12 grid so the hats still fit.
+// ?hand=mole|duck|turnip|bee picks one for the scene; anything else keeps the ported body for comparison. Pose sheet: /hands.html
+type Kit = { g: string[][]; set: (x: number, y: number, c: string) => void; blob: (cx: number, cy: number, rx: number, ry: number, c: string) => void; body: () => void; eyes: (y: number, tall: number, wide?: number) => void; sides: (y: number, h: number, c: string) => void; feet: (c: string) => void };
+type Critter = { name: string; pal: Record<string, string>; draw: (k: Kit) => void };
+const INK = { e: '#231815', w: '#ffffff' };
+export const CRITTERS: Record<string, Critter> = {
+  mole: {
+    name: 'Mole', pal: { ...INK, o: '#2e1d14', b: '#8a6248', s: '#6b4a36', l: '#c9a58a', n: '#f29aa8' , c: '#f3e6d0' },
+    draw: (k) => { k.body(); k.blob(7.5, 8, 2.6, 1.6, 'l'); for (const x of [6, 7, 8, 9]) k.set(x, 5, 'l'); k.set(7, 4, 'n'); k.set(8, 4, 'n'); k.eyes(2, 2, 1); k.sides(5, 3, 'c'); k.feet('n'); },
+  },
+  duck: {
+    name: 'Duckling', pal: { ...INK, o: '#6b4a07', b: '#f7d54a', s: '#e0b23a', n: '#f08a2c', k: '#f7a8a0' },
+    draw: (k) => { k.body(); k.eyes(3, 2); for (const x of [6, 7, 8, 9]) k.set(x, 5, 'n'); k.set(7, 6, 'n'); k.set(8, 6, 'n'); k.set(3, 6, 'k'); k.set(12, 6, 'k'); k.sides(5, 3, 's'); k.feet('n'); },
+  },
+  turnip: {
+    name: 'Turnip', pal: { ...INK, o: '#4a2a4f', b: '#f6efe2', s: '#ddd2c0', p: '#b46bb0', q: '#93508f', n: '#5fae45', k: '#f2a3b5' },
+    draw: (k) => { k.body(); k.g.forEach((row, y) => row.forEach((c, x) => { if (y <= 3 && c !== '.') row[x] = c === 's' ? 'q' : 'p'; })); k.eyes(5, 2); k.set(4, 7, 'k'); k.set(11, 7, 'k'); k.set(7, 7, 'e'); k.set(8, 7, 'e'); k.sides(5, 2, 'n'); k.feet('s'); },
+  },
+  bee: {
+    name: 'Bee', pal: { ...INK, o: '#3a2a10', b: '#f9cf3f', s: '#e2ad2a', d: '#4a3420', n: '#d8efff', k: '#f59a8c' },
+    draw: (k) => { k.body(); for (const y of [6, 8]) k.g[y].forEach((c, x) => { if (c !== '.') k.g[y][x] = 'd'; }); k.eyes(2, 2); k.set(3, 4, 'k'); k.set(12, 4, 'k'); k.sides(3, 3, 'n'); k.feet('d'); },
+  },
+};
+function critterGrid(c: Critter, { legs = 0, arms = 0, blink = false, sleep = false, wait = false }: Pose) {
+  const g = Array.from({ length: 12 }, () => Array(16).fill('.'));
+  const set = (x: number, y: number, ch: string) => { if (x >= 0 && x < 16 && y >= 0 && y < 12) g[y][x] = ch; };
+  const blob = (cx: number, cy: number, rx: number, ry: number, ch: string) => { for (let y = 0; y < 12; y++) for (let x = 0; x < 16; x++) if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) set(x, y, ch); };
+  c.draw({
+    g, set, blob,
+    body: () => { blob(7.5, 5, 5.4, 4.4, 's'); blob(7, 4.6, 4.9, 4, 'b'); },
+    eyes: (y, tall, wide = 2) => { for (const x0 of wide === 2 ? [4, 10] : [5, 10]) for (let x = x0; x < x0 + wide; x++) { if (blink || sleep) set(x, y + tall - 1, 'e'); else { for (let i = 0; i < tall; i++) set(x, y + i, 'e'); if (tall > 1 && x === x0) set(x, y, 'w'); } } },
+    sides: (y, h, ch) => { for (const [x0, lift] of [[1, wait ? 0 : arms], [13, wait ? 3 : arms]]) for (let i = 0; i < h; i++) { set(x0, y - lift + i, ch); set(x0 + 1, y - lift + i, ch); } },
+    feet: (ch) => { if (!sleep) [[5, 6], [9, 10]].forEach((pair, i) => { if (legs !== i + 1) for (const x of pair) set(x, 10, ch); }); },
+  });
+  const filled = (x: number, y: number) => g[y]?.[x] !== undefined && g[y][x] !== '.' && g[y][x] !== 'o';
+  for (let y = 0; y < 12; y++) for (let x = 0; x < 16; x++) if (g[y][x] === '.' && (filled(x - 1, y) || filled(x + 1, y) || filled(x, y - 1) || filled(x, y + 1))) g[y][x] = 'o';
+  return g.map((r) => r.join(''));
+}
+const HAND = new URLSearchParams(location.search).get('hand') ?? '';
 const sprites = new Map<string, HTMLCanvasElement>();
-function sprite(seed: number, pose: Pose) {
-  const key = `${seed}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}`;
+export function sprite(seed: number, pose: Pose, kind = HAND) {
+  const key = `${kind}|${seed}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
   if (sprites.has(key)) return sprites.get(key)!;
   const c = Object.assign(document.createElement('canvas'), { width: 16, height: 18 }), g = c.getContext('2d')!;
   const hat = HATS[Math.floor(noise(seed, 1, 5) * HATS.length)], color = HAT_COLORS[Math.floor(noise(seed, 2, 5) * 8)], trim = HAT_COLORS[Math.floor(noise(seed, 3, 5) * 8)];
   const hc = hat.tint ? color : hat.base!, band = hat.band || color;
-  paint(g, clawdGrid(pose), CLAY, 6);
+  const own = CRITTERS[kind];
+  if (own) paint(g, critterGrid(own, pose), own.pal, 6); else paint(g, clawdGrid(pose), CLAY, 6);
   paint(g, WEAR[Math.floor(noise(seed, 4, 5) * WEAR.length)], { o: '#1c2233', '#': trim, d: shade(trim, -0.2) });
   const pal: Record<string, string> = {};
   for (const [k, v] of Object.entries(hat.pal)) pal[k] = v === '@' ? hc : v === '@d' ? shade(hc, -0.18) : v === '@l' ? shade(hc, 0.2) : v === '#' ? band : v;
@@ -236,7 +276,7 @@ function sprite(seed: number, pose: Pose) {
 function hand(g: G, x: number, y: number, t: number, seed: number, asleep?: boolean, walking?: boolean) {
   x = Math.round(x); y = Math.round(y);
   rect(g, x - 3, y + 10, 13, 1, 'rgba(20,32,10,.35)');
-  const pose = asleep ? { sleep: true } : walking ? { legs: (Math.floor(t * 8) % 2) + 1 } : { arms: t && Math.sin(t * 5 + seed) > 0 ? 1 : 0, blink: (t + seed) % 4 < 0.15 };
+  const pose = asleep ? { sleep: true } : !t ? { wait: true } : walking ? { legs: (Math.floor(t * 8) % 2) + 1 } : { arms: t && Math.sin(t * 5 + seed) > 0 ? 1 : 0, blink: (t + seed) % 4 < 0.15 };
   g.drawImage(sprite(seed, pose), x - 4, y - (asleep ? 6 : 8));
   const drift = Math.floor((t * 3 + seed) % 4);
   if (asleep) for (const [dx, dy] of [[11, -8 - drift], [14, -12 - drift]]) { rect(g, x + dx, y + dy, 3, 1, '#f4f1e8'); rect(g, x + dx + 1, y + dy + 1, 1, 1, '#f4f1e8'); rect(g, x + dx, y + dy + 2, 3, 1, '#f4f1e8'); }
