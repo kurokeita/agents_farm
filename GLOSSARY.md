@@ -156,14 +156,14 @@ _Avoid_: Drag, start
 ### Inbox
 
 **Inbox entry**:
-One thing that waits on you: a question, a notice or a proposed reply. An entry closes by its kind's own rule; you never dismiss one.
+One thing that waits on you: a question, a notice or a proposed reply. An entry closes by its kind's own rule. You dismiss only a notice that just informs.
 _Avoid_: Message, notification, alert
 
 **Question**:
 An inbox entry in which an agent asks you something and waits for the answer.
 
 **Notice**:
-An inbox entry in which the factory reports a condition, such as a paused run or a failed tracker login. A notice closes when the condition ends.
+An inbox entry in which the factory reports a condition, such as a paused run or a failed tracker login. A notice closes when the condition ends. A notice that just informs, such as a finished run, closes when you dismiss it.
 _Avoid_: Warning
 
 **Proposed reply**:

@@ -540,7 +540,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
-- A work item owned by another person is read-only: it takes no command.
+- A work item owned by another person is read-only: it takes no command. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
 - The Hide others' items filter removes work items owned by others from view. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
 
@@ -555,7 +555,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A failed write returns the work item to where it was and shows the error.
 - The host makes every tracker write of a command itself. No agent is involved.
 - A work item owned by someone else is read-only and takes no command.
-- The dev gives commands in three places: Plant on a seed in the seed bag, the Move to menu in the detail pane, and the run actions. See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh.
+- The dev gives commands in three places: Plant on a seed in the seed bag, the Move to menu in the detail pane, and the run actions, which include Start work. See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh.
 
 ### Plant
 
@@ -1135,7 +1135,7 @@ A rework run is a new, short run on a work item that already has a pull request.
 
 - A rework run starts only when the dev presses Fix in the Fix dialog. A new comment or review thread never starts an agent.
 - Review threads are watched on Drafted and Ready-for-merge work items.
-- The Fix button shows on Drafted and Ready-for-merge work items.
+- The Fix button shows on a Drafted or Ready-for-merge work item that has a pull request a factory run opened. A work item whose pull request the dev opened by hand takes no rework run.
 - Fix is refused while the work item has an unfinished run.
 - A rework run works only on the pull request the factory's own run opened on the run's branch. Threads, proposed replies and the clip use that one pull request. Other pull requests linked to the work item are left out of the Fix dialog.
 - A rework run started at the farmhand limit waits in the waiting line and shows as waiting on its plot. See Run lifecycle for the waiting line and Farm view for the plot.
@@ -1294,8 +1294,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Pause with a Question open cancels the Question, as Stop does. Retry stage then resumes that agent's session.
 - **Stop** is final. The run ends, and a claim the run made is released.
 - Stop reverts no other tracker write. The work item derives its local state from what is left.
-- Stop keeps the worktree, the local branch and the transcripts.
-- Stop raises no Notice.
+- Stop keeps the worktree, the local branch and the transcripts. A triage run is the exception: its plain worktree is removed when the run ends, by Stop too.
+- A Stop by the dev raises no Notice.
 - Continuing after Stop means a new run.
 - An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
 - When the work item becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a Notice of their own, which the dev dismisses. See Inbox.
@@ -1452,6 +1452,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. A stop because the item became Done or Hidden shows only in the teardown Notice above. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
+- **Unverified:** that the host can tell a login error from any other poll failure in the output of `az` and `gh`.
 - The restart Notice offers Retry stage when the stage was in flight, and Continue when the stage finished while the factory was down.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
 - A failed teardown shows its error on the teardown Notice, and Tear down tries again. Nothing retries by itself.
@@ -1491,7 +1492,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - Desktop notifications use the browser's Notification API.
 - Every new entry of any kind notifies, only while the tab is hidden.
 - Nothing arrives when the tab is closed.
-- A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed Notice.
+- A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
 - One on/off switch sits in the inbox panel header. It is off by default and remembered in the browser.
 - Turning the switch on asks for the browser permission.
 
@@ -1769,7 +1770,7 @@ The farm is the v1 view of a project.
 - The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public.
 - The scene sits between the top bar and the toolbar. It scrolls vertically under them.
 - The scene never scrolls by itself to follow a walk.
-- A project's tab carries a mark while that project has an auth-failed Notice. See Inbox.
+- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. See Inbox.
 - A project whose poll fails has its data marked as stale on its farm. See Backend.
 - After startup a farm shows its stored plots and runs at once, marked stale, until the project's first poll returns. See Backend.
 - The open project and the open work item are in the URL.
@@ -2111,6 +2112,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | The host can kill an agent after `init` and before the first model turn spends tokens. | Agent runner |
 | The `init` field names hold across CLI versions. | Agent runner |
 | A read-only agent's final message reliably carries a complete outcome the host can parse. | Agent runner |
+| The host can tell a login error from any other poll failure in the output of `az` and `gh`. | Inbox |
 | A headless agent loads user and project instruction files, hooks and skills. | Commands and consent |
 | Deny rules apply in every permission mode and match each part of a compound command. | Commands and consent |
 | The exact command patterns of the deny list on each tracker. | Commands and consent |
