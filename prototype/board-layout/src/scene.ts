@@ -235,7 +235,7 @@ function clawdGrid({ legs = 0, arms = 0, blink = false, sleep = false }: Pose) {
   return g.map((r) => r.join(''));
 }
 // PROTOTYPE for the farmhand character ticket: four bodies of our own, drawn from scratch on the same 16 x 12 grid so the hats still fit.
-// The duckling won. ?hand=mole|turnip|bee shows a losing candidate and ?hand=clawd the ported body. Pose sheet: /hands.html
+// Farmhands are a mix of all four: each keeps one, picked at random from its seed. ?hand=mole|duck|turnip|bee forces one and ?hand=clawd the ported body. Pose sheet: /hands.html
 type Kit = { g: string[][]; set: (x: number, y: number, c: string) => void; blob: (cx: number, cy: number, rx: number, ry: number, c: string) => void; body: () => void; eyes: (y: number, tall: number, wide?: number) => void; sides: (y: number, h: number, c: string) => void; feet: (c: string) => void };
 type Critter = { name: string; pal: Record<string, string>; draw: (k: Kit) => void };
 const INK = { e: '#231815', w: '#ffffff' };
@@ -272,9 +272,10 @@ function critterGrid(c: Critter, { legs = 0, arms = 0, blink = false, sleep = fa
   for (let y = 0; y < 12; y++) for (let x = 0; x < 16; x++) if (g[y][x] === '.' && (filled(x - 1, y) || filled(x + 1, y) || filled(x, y - 1) || filled(x, y + 1))) g[y][x] = 'o';
   return g.map((r) => r.join(''));
 }
-const HAND = new URLSearchParams(location.search).get('hand') ?? 'duck';
+const HAND = new URLSearchParams(location.search).get('hand');
+const KINDS = Object.keys(CRITTERS);
 const sprites = new Map<string, HTMLCanvasElement>();
-export function sprite(seed: number, pose: Pose, kind = HAND, look: { hat?: number; extra?: number } = {}) {
+export function sprite(seed: number, pose: Pose, kind = HAND ?? KINDS[Math.floor(noise(seed, 6, 5) * KINDS.length)], look: { hat?: number; extra?: number } = {}) {
   const pick = (k: number, n: number) => Math.floor(noise(seed, k, 5) * n);
   const hatAt = look.hat ?? pick(1, HATS.length), extraAt = look.extra ?? pick(4, EXTRAS.length);
   const key = `${kind}|${seed}|${hatAt}|${extraAt}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
