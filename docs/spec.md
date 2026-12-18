@@ -2010,7 +2010,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - GitHub Actions runs the same gate on every pull request.
 - CI runs on macOS and Linux. Windows is not supported in v1.
 - CI is a check the agent does not control.
-- CI is not a required check: the dev sees a red check on the draft and decides.
+- CI is a required check: a ruleset on `main` requires the gate to pass on macOS and on Linux before a pull request merges. The repository is public so that GitHub allows the ruleset.
 
 ### Live suite
 
