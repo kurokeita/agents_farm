@@ -80,21 +80,21 @@ The project dialog adds and edits a project. See Farm view for its layout.
 | - | - |
 | Name | The project's name. |
 | Tracker | A dropdown with two values: Azure DevOps or GitHub. The factory does not detect the tracker from a URL. |
-| Board URL | The URL of the tracker scope the project reads. |
+| Tracker URL | The URL of the tracker scope the project reads. |
 | Clone path | The path to a clone the dev already has. The factory never clones. The factory reads the repo URL from the clone's `origin` remote. |
 | Area path | Azure DevOps only. Required. The scope includes the area path's children. |
 | Iteration | Azure DevOps only. One of three choices: the team's current iteration (default), a fixed iteration path with its children, or any iteration. |
 
 - A GitHub project has no query filter. Its scope is every issue in the repo, open and closed.
 - A project polls every kind. There is no kind setting.
-- The board and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
+- The tracker scope and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
 - A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run.
 
 ### The auth check at setup
 
-- Setup runs an auth check of two read calls: one against that board and one against that repo.
+- Setup runs an auth check of two read calls: one against that tracker scope and one against that repo.
 - Both calls use the CLI of the project's tracker.
-- A login alone does not pass. The check proves access to that board and that repo.
+- A login alone does not pass. The check proves access to that tracker scope and that repo.
 - A failed check does not block the save. The project is saved and the dialog shows the failure as a warning. The project's poll then raises its Notice. See Inbox.
 
 **Unverified:** the access-level read calls have not been run against a live project.
@@ -171,7 +171,7 @@ After removal:
 
 ### Adding a removed project again
 
-- Adding the same board and clone again makes a new project.
+- Adding the same tracker scope and clone again makes a new project.
 - Nothing of the removed project is remembered.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7806803372), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
@@ -180,7 +180,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `az rest`, `gh api`).
 
-The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository. Each fact that no source states is marked **Unverified** in place, and each one becomes a live-suite case. See Testing.
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with one exception: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
 
 ### What the factory reads and writes
 
@@ -342,7 +342,7 @@ Review threads and the clip:
 
 **Unverified:** the thread `status` field; it is from the documentation and was not tested live.
 
-**Unverified:** the size limit of a pull request attachment, and whether a video plays inline there or only downloads.
+**Unverified:** the size limit of a pull request attachment, and whether a clip plays inline there or only downloads.
 
 Side effects the factory must expect:
 
@@ -420,8 +420,8 @@ Draft state:
 Review threads and the clip:
 
 - Each review thread has `isResolved`, read with `gh api graphql`. This was checked against the live schema. See Rework.
-- `gh pr comment --attach` uploads a video to a pull request comment, and the video renders as a player. See Pipeline.
-- The web editor's video limits are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
+- `gh pr comment --attach` uploads a clip to a pull request comment, and the clip renders as a player. See Pipeline.
+- The web editor's upload limits for a clip are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
 
 **Unverified:** the size limit of `gh pr comment --attach`, assumed to match the web editor's.
 
@@ -506,7 +506,7 @@ There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, 
 - When a work item carries several triage tags, the furthest wins: `ready-for-human`, then `ready-for-agent`, then `needs-info`.
 - Only open linked pull requests count. A merged pull request on a still-open work item does not make it Done. The item falls back to its other evidence.
 - A work item whose pull requests are open stays Drafted or Ready-for-merge while a rework run works on it, because rows 2 and 3 come before row 4.
-- Only a run in a stage counts for rows 4 and 5. A run that is paused stays in its stage, so the work item keeps its local state (Triaging or Working). Nothing rolls back.
+- Only a run in a stage counts for rows 4 and 5. A run that is paused stays in its stage, so the work item keeps its local state: Triaging or Working, or Drafted or Ready-for-merge for a rework run. Nothing rolls back.
 - A work item whose run is waiting for a farmhand stays in the seed bag. See Run lifecycle.
 - A run that ended or was stopped no longer counts. The work item derives from what is left.
 - A triage run on a Needs-info item makes it Triaging by row 5 while the `needs-info` tag is still on it. A triage run that stops with no outcome leaves the item Needs-info.
@@ -555,7 +555,12 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A failed write returns the work item to where it was and shows the error.
 - The host makes every tracker write of a command itself. No agent is involved.
 - A work item owned by someone else is read-only and takes no command.
-- The dev gives commands in three places: Plant on a seed in the seed bag, the Move to menu in the detail pane, and the run actions, which include Start work. See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh.
+- The dev gives commands in these places:
+  - the seed bag: Plant on a seed, and a seed's Move to menu;
+  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Retry stage, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
+  - the project dialog: Remove.
+- See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
 
 ### Plant
 
@@ -785,7 +790,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host appends every stdout line verbatim to a per-agent stream log. See Backend for where the log lives and how long it stays.
 - The host also forwards a small normalized event to the farm view for each of these: message, tool call, tool result, question, stage boundary. See Backend for the channel.
-- Token-level streaming is on.
+- Token-level streaming is on. The host forwards the token-level text of the message in progress too, so the Transcript tab shows a message as it is written.
 - The dev's own feedback is echoed into the same stream, so each agent has one ordered transcript.
 
 ### Stage end
@@ -914,7 +919,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 **Unverified:** that the host can kill the agent after `init` and before the first model turn spends tokens.
 
-- The run then pauses as failed, with an inbox notice that names the missing skill. After the dev fixes it, Retry stage continues the run. See Run lifecycle and Inbox.
+- The run then pauses, with a Notice whose reason is "missing skill" and which names the skill. After the dev fixes it, Retry stage continues the run. See Run lifecycle and Inbox.
 
 **Unverified:** that the `init` field names hold across CLI versions. There is no version pin, so a rename would make every stage look like a miss.
 
@@ -945,9 +950,9 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 - The pipeline has two kinds of first run: a triage run with one stage, and a working run with ten stages in a straight line.
 - The host has no backward edge. A stage never sends the run back to an earlier stage.
-- Each stage is a fresh Claude process. Stages hand off only through the worktree and the outcome file. See Agent runner.
+- Each stage is a fresh Claude process. Stages hand off only through the worktree, the outcome file and queued feedback. See Agent runner.
 - A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
-- The rework run reuses the stages below in its own order. See Rework.
+- The rework run reuses some of the stages below in its own order, and adds a second Fix and a Push stage. See Rework.
 - What a blocked or failed stage leads to is in Run lifecycle.
 
 ### Triage stage
@@ -1082,7 +1087,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The output must go to a file. Otherwise the app holds the pipe of whoever started it and dies when that pipe closes.
 - The project picks the log file's place. The factory ships no detach helper.
 - Setup must be safe to run twice.
-- The app runs from setup until teardown. Teardown stops the app.
+- The app runs from setup until teardown. The project's teardown script or skill stops the app. Plain teardown stops nothing.
 - A stopped run's kept worktree keeps its app until the dev tears it down.
 - Every worktree whose setup started an app keeps it live until its teardown. v1 has no cap on live apps.
 - The factory never supervises or restarts an app.
@@ -1260,12 +1265,12 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **Blocked** means the agent cannot go on until something changes that a typed answer cannot supply, such as missing access or a broken main branch. Anything a typed answer can supply is a Question instead.
 - The run pauses at that stage and the inbox gets a Notice with the outcome's summary. See Inbox.
 - There is no automatic retry.
-- The work item keeps its local state (Triaging or Working) and shows the "waiting on you" flag.
+- The work item keeps its local state and shows the "waiting on you" flag. See Work items and local state.
 - The claim holds.
 - The dev's choices are Retry stage or Stop.
 - Review is done if at least one reviewer is done. The Judge gets the findings that exist, and the summary says how many reviewers failed.
 - Review fails, and the run pauses, only when every reviewer fails.
-- A stage whose skill is missing pauses the run as failed. See Agent runner.
+- A stage whose skill is missing pauses the run with the reason "missing skill". See Agent runner.
 - A browser stage ends blocked when nothing answers on the run's port. See Pipeline.
 
 ### Stall
@@ -1363,7 +1368,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
 - The rules of this section cover the worktree of a working run. A triage worktree is removed by the host when its run ends and never raises a teardown Notice.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
-- Teardown stops the app.
+- A project's teardown script or skill stops the app. Plain teardown stops nothing, which is why the port check below exists.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
 - The factory never deletes a remote branch.
@@ -1428,7 +1433,7 @@ A Proposed reply adds:
   - Stop and Pause cancel an open question.
   - A factory restart closes an open question as lost.
   - What the run does after a canceled or lost question: see Run lifecycle.
-- **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the teardown is done. A Notice that just informs closes on Dismiss.
+- **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
 - **Proposed reply:** closes on Post or Skip. What Post sends: see Commands and consent.
 - **Project removal** closes every entry of the project, beside each kind's own rule. Proposed replies are dropped unsent. See Projects.
 
@@ -1885,8 +1890,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 ### Seed bag
 
-- The seed bag is a board that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
-- It has four columns: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
+- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
+- It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each column.
 - Every Plant that starts a run opens the run settings dialog first.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. It can be un-planted there. It gets no plot until a farmhand fetches it.
@@ -1961,7 +1966,7 @@ One dialog adds a project and edits one. It holds these fields:
 | - | - |
 | Name | every project |
 | Tracker | every project |
-| Board URL | every project |
+| Tracker URL | every project |
 | Clone path | every project |
 | Quality gate commands | every project |
 | Branch name template | every project |
@@ -2043,7 +2048,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - A small opt-in suite runs against the real CLIs on the dev's logins.
 - It refreshes fixtures and catches drift after a CLI upgrade. This matters because the factory pins no CLI version.
 - It is outside the gate, because it needs logins and costs tokens.
-- **Unverified facts become live cases.** Each fact this spec marks unverified becomes a live-suite case, written when the code that leans on it is built. See Unverified facts for the full list.
+- **Unverified facts become live cases.** Each fact this spec marks unverified that the live suite can reach becomes a live-suite case, written when the code that leans on it is built. See Unverified facts for the full list.
 - **All live cases must pass once before v1 is released.**
 - A fact that is not about a real CLI goes to the level that can test it: a git fact to the real-git tests, a frontend fact to the browser suite.
 - The live suite holds the real CLI's side of app survival: that a background process left by a Bash tool call of the real CLI outlives the agent on Linux, after a terminal hangup and after a graceful exit, and that the CLI still runs each Bash tool call in its own process group.
@@ -2052,7 +2057,6 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 
 - The spec fixes the levels, the fakes, the gate and CI.
 - The build tickets pick the test runner, the component test library and the browser driver against current docs.
-- Only Rust's built-in test harness and GitHub Actions are named here.
 
 Sources: [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [How the factory itself is tested, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/24#issuecomment-7829004655), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828786746), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825)
 
@@ -2079,7 +2083,7 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | `az repos pr show` prints `isDraft`. | Trackers, Work items and local state |
 | A published pull request goes back to a draft with `az repos pr update --draft true`. | Trackers, Commands and consent |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
-| The size limit of a pull request attachment, and whether a video plays inline there. | Trackers, Pipeline |
+| The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
 | The access-level read calls of the setup auth check, on either tracker. | Projects |
 
@@ -2157,6 +2161,6 @@ The tracker research lists four more untested items that no rule in this spec re
 - A backend image proxy for tracker images. v1 shows placeholder links. See Frontend stack.
 - Windows support. The gate runs on macOS and Linux only. See Testing.
 - A security scan stage. v1 has no such stage and no setting for one.
-- A project whose board and repo sit on different hosts, for example Azure DevOps work items with a GitHub repo. See Projects.
+- A project whose tracker scope and repo sit on different hosts, for example Azure DevOps work items with a GitHub repo. See Projects.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Map: agents_farm v1 spec](https://github.com/kurokeita/agents_farm/issues/1), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)

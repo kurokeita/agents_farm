@@ -82,6 +82,9 @@ One step of the pipeline, such as triage or implement. A stage is never a local 
 One Claude process working one stage of a run. A stage may have several agents at once.
 _Avoid_: Session, worker
 
+**Stream log**:
+The file that holds every raw line one agent printed. A transcript is read from it.
+
 **Transcript**:
 The ordered record of one agent's messages, tool calls and your feedback, as you read it in the detail pane. Each agent has one transcript.
 _Avoid_: Log, history
