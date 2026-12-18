@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PROTOTYPE: hats that tell farmhands apart</title>
+    <style>
+      body { margin: 0; padding: 16px 24px 64px; background: #5d8c38; color: #fff; font: 12px/1.35 ui-monospace, monospace; }
+      body.soil { background: #c2a35a; color: #2b1d0e; }
+      h2 { margin: 28px 0 4px; } p { margin: 0 0 10px; max-width: 110ch; }
+      .row { display: flex; flex-wrap: wrap; gap: 10px 8px; align-items: flex-end; }
+      figure { margin: 0; padding: 4px; text-align: center; width: 200px; cursor: pointer; border: 1px solid transparent; }
+      figure.pair, figure.extra { cursor: default; } figure.pair { width: 300px; }
+      figure.dropped { opacity: 0.3; border-color: currentColor; text-decoration: line-through; }
+      figcaption small { display: block; opacity: 0.75; }
+      canvas { image-rendering: pixelated; vertical-align: bottom; }
+      textarea { width: 100%; max-width: 110ch; height: 110px; font: inherit; }
+      .bar { position: sticky; top: 0; background: inherit; padding: 6px 0; z-index: 1; }
+    </style>
+  </head>
+  <body>
+    <h1>PROTOTYPE: hats that tell farmhands apart</h1>
+    <p>Throwaway sheet for the hat art pass. Every hat is drawn at scene size (3 screen pixels per art pixel) on all four looks. Hats without a fixed color all take the same color, so only the shape tells them apart. Click a hat to drop it; the closest pairs and the lists below follow.</p>
+    <div class="bar">
+      <label>Shared hat color <select id="color"></select></label>
+      <label>Ground <select id="ground"><option value="">grass</option><option value="soil">straw yard</option></select></label>
+      <span id="count"></span>
+    </div>
+    <div id="sheet"></div>
+    <script type="module" src="/src/hatsheet.ts"></script>
+  </body>
+</html>

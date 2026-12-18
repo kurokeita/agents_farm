@@ -288,13 +288,13 @@ function critterGrid(c: Critter, { legs = 0, arms = 0, blink = false, sleep = fa
 const HAND = new URLSearchParams(location.search).get('hand');
 const KINDS = Object.keys(CRITTERS);
 const sprites = new Map<string, HTMLCanvasElement>();
-export function sprite(seed: number, pose: Pose, kind = HAND ?? KINDS[Math.floor(noise(seed, 6, 5) * KINDS.length)], look: { hat?: number; extra?: number } = {}) {
+export function sprite(seed: number, pose: Pose, kind = HAND ?? KINDS[Math.floor(noise(seed, 6, 5) * KINDS.length)], look: { hat?: number; extra?: number; color?: number; trim?: number } = {}) {
   const pick = (k: number, n: number) => Math.floor(noise(seed, k, 5) * n);
   const hatAt = look.hat ?? pick(1, HATS.length), extraAt = look.extra ?? pick(4, EXTRAS.length);
-  const key = `${kind}|${seed}|${hatAt}|${extraAt}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
+  const key = `${kind}|${seed}|${hatAt}|${extraAt}|${look.color}|${look.trim}|${pose.legs ?? 0}${pose.arms ?? 0}${+!!pose.blink}${+!!pose.sleep}${+!!pose.wait}`;
   if (sprites.has(key)) return sprites.get(key)!;
   const c = Object.assign(document.createElement('canvas'), { width: 16, height: 18 }), g = c.getContext('2d')!;
-  const hat = HATS[hatAt], color = COLORS[pick(2, 8)], trim = COLORS[pick(3, 8)], hc = hat.base ?? color;
+  const hat = HATS[hatAt], color = COLORS[look.color ?? pick(2, 8)], trim = COLORS[look.trim ?? pick(3, 8)], hc = hat.base ?? color;
   const tones = (base: string) => ({ ...FIXED, c: base, d: shade(base, -0.18), l: shade(base, 0.2) });
   const own = CRITTERS[kind];
   if (own) paint(g, critterGrid(own, pose), own.pal, 6); else paint(g, clawdGrid(pose), CLAY, 6);
