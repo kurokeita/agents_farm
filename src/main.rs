@@ -81,7 +81,7 @@ async fn bundle_file(uri: Uri) -> Response {
             .into_response(),
         None => (
             StatusCode::NOT_FOUND,
-            "frontend bundle missing: run `npm run build`",
+            "frontend bundle missing: run `pnpm build`",
         )
             .into_response(),
     }
