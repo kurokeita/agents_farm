@@ -107,6 +107,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. | |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
+| Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
 | Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
 
 - A run of a project with no browser skill cannot have browser checks on. See Pipeline.
@@ -115,7 +116,8 @@ The project dialog adds and edits a project. See Farm view for its layout.
 
 ### What is not a project setting
 
-- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, the default run settings (reviewer count, browser checks, security scan, model tier and effort for the judging and doing groups), and the list of instruction files offered at every Plant. See Farm view and Pipeline.
+- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). See Farm view and Pipeline.
+- Security scan has no default setting anywhere. It is off unless the dev turns it on for one run. See Pipeline.
 - The review thresholds of 50 and 80 are fixed, not settings. See Pipeline.
 - The poll interval is not a project setting. See Backend.
 
@@ -610,7 +612,7 @@ The detail pane has a Move to menu. It carries three actions, and each asks for 
 
 ### Setting a triage tag
 
-- The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags.
+- The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags. None of the three asks for a confirm.
 - The farm has no drag and drop.
 - Setting a ready tag on a work item removes the other triage tags, `needs-info` included.
 - Setting a ready tag starts no run.
@@ -971,7 +973,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 - **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it.
 - **Browser check** walks the acceptance criteria in the running app. On a failing criterion the same agent fixes it in place and rechecks, with one commit per break.
 - **Simplify** invokes `/simplify`.
-- **Security scan** runs only when the dev turned it on for this run.
+- **Security scan** runs only when the dev turned it on for this run. It is off in every new run and has no default setting.
 - **Review, Judge and Fix** are described under Review.
 - **Final browser check** repeats the walk on the fixed code and records the clip.
 - **Draft PR** pushes the run's branch and opens the pull request as a draft. See The clip for when the host posts the clip.
@@ -1036,7 +1038,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 | Judging group effort | low, medium, high, xhigh, max, or unset | unset, so the CLI decides |
 | Doing group model tier | fable, opus, sonnet, haiku | sonnet |
 | Doing group effort | low, medium, high, xhigh, max, or unset | unset, so the CLI decides |
-| Instruction files | a tick per file in the Farmhands pane's list | none ticked |
+| Instruction files | a tick per file in the project's list | none ticked |
 
 - The judging group is Triage, Verify, Review, Judge and Security scan.
 - The doing group is Implement, Simplify, Fix, both browser checks, Draft PR and Summary.
@@ -1098,7 +1100,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 - The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
 - The host posts the clip. No agent uploads it.
 - In a first run the host posts the clip when Draft PR ends, because Final browser check runs before the pull request exists.
-- In a rework run the host posts the clip when Final browser check ends, because the pull request exists.
+- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks.
 - GitHub: `gh pr comment --attach`. `gh` 2.106.1 uploads the clip with `--attach`, and it renders as a player.
 - **Unverified:** the size limit of `gh --attach`, assumed to match the web editor's 10 MB in a free-plan owner's repo and 100 MB in a paid-plan owner's repo.
 - Azure DevOps: a pull request attachment, linked from a thread comment.
@@ -1165,7 +1167,7 @@ A rework run goes through these stages in order:
 - The Review pass uses the reviewer count of this run.
 - See Pipeline for how Review and Judge work.
 - The push adds the new commits to the same branch. A rework run opens no pull request.
-- In a rework run, the host posts the clip on the pull request when Final browser check ends. See Pipeline.
+- In a rework run, the host posts the clip on the pull request after the push. See Pipeline.
 
 ### What the Fix agent gets
 
@@ -1868,7 +1870,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The dialog shows the run's reviewer count, browser checks on or off, security scan on or off, and the model and effort for the judging group and for the doing group, as two rows. See Pipeline.
 - Each value is filled from the defaults in the Farmhands pane.
-- The dialog lists the instruction files from the Farmhands pane, all unticked. The dev ticks the ones that fit the work item.
+- The dialog lists the project's instruction files, all unticked. The dev ticks the ones that fit the work item.
 - The browser checks toggle is disabled, with a hint, until the project has a browser skill.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
 
@@ -1909,10 +1911,8 @@ The Farmhands toolbar button opens the Farmhands pane. Its settings are one set 
 | Hide others' items | On or off |
 | Default reviewer count | Fills the run settings dialog |
 | Default browser checks | On or off |
-| Default security scan | On or off |
 | Default model and effort, judging group | One model and one effort |
 | Default model and effort, doing group | One model and one effort |
-| Instruction files | The list offered at every Plant, with add and remove |
 
 ### Project dialog
 
@@ -1926,6 +1926,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Clone path | every project |
 | Quality gate commands | every project |
 | Branch name template | every project |
+| Instruction files, with add and remove | every project |
 | Worktree setup, with a script or skill selector | every project |
 | Worktree teardown, with a script or skill selector | every project |
 | Area path | Azure DevOps projects |
