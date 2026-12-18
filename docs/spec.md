@@ -85,7 +85,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 | Area path | Azure DevOps only. Required. The scope includes the area path's children. |
 | Iteration | Azure DevOps only. One of three choices: the team's current iteration (default), a fixed iteration path with its children, or any iteration. |
 
-- A GitHub project has no query filter. Its scope is every open issue in the repo.
+- A GitHub project has no query filter. Its scope is every issue in the repo, open and closed.
 - A project polls every kind. There is no kind setting.
 - The board and the repo may sit on different hosts. Such a project uses both CLIs, `az` and `gh`, and needs both logins.
 
@@ -610,6 +610,8 @@ The detail pane has a Move to menu. It carries three actions, and each asks for 
 
 ### Setting a triage tag
 
+- The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags.
+- The farm has no drag and drop.
 - Setting a ready tag on a work item removes the other triage tags, `needs-info` included.
 - Setting a ready tag starts no run.
 
@@ -629,10 +631,10 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 
 | Actor | Writes the run start authorizes |
 | - | - |
-| Host | The claim, ready-tag removal, the Azure DevOps move to In Progress, claim release |
+| Host | The claim, ready-tag removal, the Azure DevOps move to In Progress, claim release, one pull request comment with the clip |
 | Triage agent | The triage tag, comments on the work item |
-| Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link, one pull request comment with the clip |
-| Rework agents | More commits pushed to the same branch, one pull request comment with the clip |
+| Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
+| Rework agents | More commits pushed to the same branch |
 
 - The Plant or Fix click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
 - Anything sent in the dev's name to another person waits for a click.
@@ -645,7 +647,8 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 
 ### Review threads
 
-- An agent never writes to a pull request review thread.
+- No agent writes a pull request comment, a reply or anything else on a pull request thread.
+- The host posts the clip, as it posts a reply the dev approved. See Pipeline for the clip.
 - A rework run proposes one reply per review thread it fixed. Each becomes a Proposed reply. See Rework and Inbox.
 - Post is a host call that sends the text as it stands under the dev's login, with no agent.
 - Nobody in the factory resolves a review thread.
@@ -774,7 +777,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 ### Stage end
 
-- A stage is over when its turn emits `result` with no question pending.
+- A `result` ends the stage only when no question is pending and the host sent no feedback or interrupt since the previous `result`. Otherwise the host waits for the next `result`.
 - The host then closes stdin and the process exits.
 - Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits.
 
@@ -867,7 +870,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host kills the process only if it has not exited after a short grace period.
 - A pending question is canceled and its inbox entry is closed.
 - The worktree and the transcripts stay.
-- Pause interrupts the agent and cancels an open question as Stop does. See Run lifecycle for what Pause and Stop leave behind.
+- Pause uses the same sequence as Stop: it interrupts the agent, closes stdin, and kills only after a missed grace period. It cancels an open question as Stop does. See Run lifecycle for what Pause and Stop leave behind.
 
 ### Resume
 
@@ -890,7 +893,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A plugin skill is listed as `plugin:skill`, for example `mattpocock-skills:triage` and `mattpocock-skills:implement`.
 - The host does not use `claude plugin list`, because it reports what is installed and enabled for the user while a clone can still have the plugin disabled.
 - Binaries are not checked. The poll and the agent spawn already fail loudly without them.
-- On a miss the host kills that agent before it works.
+- On a miss the host kills that agent at once, with no grace period, before it works.
 
 **Unverified:** that the host can kill the agent after `init` and before the first model turn spends tokens.
 
@@ -904,7 +907,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host starts each agent and each script in its own process group.
 - The host records each process id together with the process's start time.
-- The host kills only on Stop, on Pause, on a missed grace period and at orphan cleanup at startup. The skill check's kill on a miss is the one other case.
+- The host kills on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup.
 - The host kills nothing when an agent or script exits by itself.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - Before a kill the host compares the recorded start time, so a reused process id is never killed.
@@ -971,7 +974,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 - **Security scan** runs only when the dev turned it on for this run.
 - **Review, Judge and Fix** are described under Review.
 - **Final browser check** repeats the walk on the fixed code and records the clip.
-- **Draft PR** pushes the run's branch and opens the pull request as a draft. In a first run it also posts the clip. See The clip.
+- **Draft PR** pushes the run's branch and opens the pull request as a draft. See The clip for when the host posts the clip.
 - **Summary** writes only inside the factory: the run page and an inbox notice. See Inbox. It writes no comment on the work item or the pull request.
 
 ### How a stage invokes its skill
@@ -1001,7 +1004,8 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 | Review | findings |
 | Judge | scored findings, each with a verdict |
 | Fix | result per finding |
-| Browser check, Final browser check | result per criterion, clip path |
+| Browser check | result per criterion |
+| Final browser check | result per criterion, clip path |
 | Draft PR | pull request link |
 
 ### Review
@@ -1037,7 +1041,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 - The judging group is Triage, Verify, Review, Judge and Security scan.
 - The doing group is Implement, Simplify, Fix, both browser checks, Draft PR and Summary.
 - Each group has one tier and one effort. There is no per-stage row.
-- Browser checks cannot be turned on for a run until the project has a browser skill. The toggle is disabled with a hint.
+- The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
 - Nothing else about the pipeline is switchable.
 
@@ -1052,7 +1056,7 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 
 ### The port and the running app
 
-- The host picks one free port when it cuts the worktree and stores it with the run.
+- The host picks one free port when it cuts the worktree and stores it with the worktree, beside its path and branch. A later run on a kept worktree uses the same port.
 - The host passes the port to setup, to every stage and to teardown. The port is the only thing the host hands to setup.
 - One port per worktree. An app that needs several ports derives the others inside its own setup.
 - Worktree setup, script or skill, starts the app. The host does not start the app, and the browser stages do not start it.
@@ -1092,8 +1096,9 @@ Sources: [Claude control channel for a Rust host](https://github.com/kurokeita/a
 - Final browser check records the clip.
 - The clip is always kept as a run file. It plays in the detail pane.
 - The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
-- In a first run Draft PR posts the clip, because Final browser check runs before the pull request exists.
-- In a rework run Final browser check posts the clip, because the pull request exists.
+- The host posts the clip. No agent uploads it.
+- In a first run the host posts the clip when Draft PR ends, because Final browser check runs before the pull request exists.
+- In a rework run the host posts the clip when Final browser check ends, because the pull request exists.
 - GitHub: `gh pr comment --attach`. `gh` 2.106.1 uploads the clip with `--attach`, and it renders as a player.
 - **Unverified:** the size limit of `gh --attach`, assumed to match the web editor's 10 MB in a free-plan owner's repo and 100 MB in a paid-plan owner's repo.
 - Azure DevOps: a pull request attachment, linked from a thread comment.
@@ -1160,7 +1165,7 @@ A rework run goes through these stages in order:
 - The Review pass uses the reviewer count of this run.
 - See Pipeline for how Review and Judge work.
 - The push adds the new commits to the same branch. A rework run opens no pull request.
-- In a rework run, Final browser check posts the clip on the pull request. See Pipeline.
+- In a rework run, the host posts the clip on the pull request when Final browser check ends. See Pipeline.
 
 ### What the Fix agent gets
 
@@ -1215,14 +1220,15 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The factory has one waiting line for all farms.
 - When a farmhand frees up, the oldest request starts first, across every farm.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
-- Every agent takes a farmhand: the stage agents of triage, working and rework runs, a Retry stage agent, and the agent of a setup or teardown skill.
+- Every agent takes a farmhand: the stage agents of triage, working and rework runs, a Retry stage agent, which reuses the farmhand its paused run holds, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
 - A rework run or a teardown skill's agent started at the limit waits in the same line.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
-- A paused run, and a run that waits on the dev, still count against the farmhand limit.
+- A paused run and a run with an open Question keep their farmhand and count against the farmhand limit.
+- Retry stage reuses the farmhand its paused run holds. It never waits in the line.
 - The line is stored with each entry's request time and run settings. See Backend.
 
 ### A stage that ends failed or blocked
@@ -1267,7 +1273,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Stop keeps the worktree, the local branch and the transcripts.
 - Stop raises no Notice.
 - Continuing after Stop means a new run.
-- An outside edit of the work item also stops its run. The run stops, keeps its worktree and posts a Notice when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
+- An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
+- When the work item becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a Notice of their own.
 - An edit of the title, the description or a comment does not touch the run.
 - See Agent runner for how Stop interrupts the agent, closes stdin and waits a grace period before a kill.
 
@@ -1292,7 +1299,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Worktree setup
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage.
-- The host picks one free port when it cuts the worktree, stores it with the run, and passes it to setup, every stage and teardown.
+- The host picks one free port when it cuts the worktree, stores it with the worktree, and passes it to setup, every stage and teardown.
 - With no setup entry in the project, the host cuts a plain worktree.
 - The host runs a setup script itself, with no agent.
 - For a setup skill, the host starts a short agent before Verify.
@@ -1385,7 +1392,7 @@ A Proposed reply adds:
 ### How an entry closes
 
 - There is no manual dismiss.
-- There is no history list. A closed entry is gone from the inbox, and the run log keeps the record.
+- There is no history list. A closed entry is gone from the inbox, and the transcript keeps the record.
 - The count is always what waits on the dev.
 - **Question:** closes on the answer, or when the question is canceled or lost.
   - Stop and Pause cancel an open question.
@@ -1411,7 +1418,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A project's poll fails | auth failed | | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | not decided | | not decided | not decided |
 | The clip upload fails or the clip is oversized | not decided | the reason | not decided | not decided |
-| The factory stops a run because its work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human` | not decided | | not decided | not decided |
+| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. A stop because the item became Done or Hidden shows only in the teardown Notice above. | not decided | | not decided | not decided |
 | The Summary stage ends | not decided | | not decided | not decided |
 
 - The restart Notice offers Retry stage when the stage was in flight, and Continue when the stage finished while the factory was down.
@@ -1529,7 +1536,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The interval is 60 seconds. The frontend offers no interval setting.
 - A poll reads the project's work items with their tracker facts, linked pull requests included. See Trackers.
 - After a poll the host derives local state again and sends the changes on the event stream.
-- No work item shows after startup until the project's first poll returns.
+- After startup, stored plots, runs and inbox entries show at once, with the stale mark, until the project's first poll returns. The seed bag and the warehouse fill when that poll returns.
 - Two factory instances may poll the same project. Each keeps its own runs, so nothing collides unless the dev starts a run on the same work item from both.
 - Removing a project stops its polling.
 
@@ -1623,6 +1630,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 | Build tool and dev server | Vite | Builds the bundle and serves the frontend in development. |
 | Package manager | npm | Installs and runs the frontend toolchain. |
 | Client state | Zustand | Holds the state the event stream delivers. |
+| Drag and drop | none | The farm has no drag and drop, so the frontend has no drag and drop library. |
 | Event stream client | Native `EventSource` | Receives the server-sent event stream. |
 | Markdown | `marked` | Turns Markdown into HTML. It does not sanitize. |
 | Sanitizer | DOMPurify | Sanitizes all tracker HTML before it is shown. |
@@ -1730,7 +1738,7 @@ The farm is the v1 view of a project.
 - The scene never scrolls by itself to follow a walk.
 - A project's tab carries a mark while that project has an auth-failed Notice. See Inbox.
 - A project whose poll fails has its data marked as stale on its farm. See Backend.
-- After startup a farm shows no work items until the project's first poll returns.
+- After startup a farm shows its stored plots and runs at once, marked stale, until the project's first poll returns. See Backend.
 - The open project and the open work item are in the URL.
 - When the last project is removed, the screen shows the add-project dialog of a first start.
 
@@ -1748,7 +1756,7 @@ The farm is the v1 view of a project.
 
 - A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
 - The crop grows with the stage. There are fourteen growth steps, from a sprout to a crate ready to ship: triage, the eleven working stages, Drafted and Ready-for-merge.
-- A sign under each plot shows the title, the state and the status of its work item.
+- A sign under each plot shows the title, the local state and the flag of its work item.
 - A bubble with a `!` above a plot means the run waits on the dev.
 - A rework run that waits for a farmhand shows as waiting on its plot.
 - Clicking a plot's soil or its sign opens the detail pane for that work item.
@@ -1773,7 +1781,7 @@ The farm is the v1 view of a project.
 
 - A farmhand is an agent as the farm shows it. One farmhand per running agent works around and inside its plot.
 - The farmhand limit is one number for the whole factory, not one per farm.
-- A paused or waiting agent still counts against the limit.
+- The farmhand of a paused run, or of a run with an open Question, still counts against the limit. See Run lifecycle.
 - The farmhand that fetches a seed counts against the limit from the moment of the Plant.
 - See Run lifecycle for which agents take a farmhand and for the waiting line.
 - A farmhand whose run is paused or waits on the dev stays on its plot and stands still.
@@ -1782,14 +1790,14 @@ The farm is the v1 view of a project.
 - When a stage needs more agents than the stage before it, the extra farmhands walk in from the rest bed.
 - The scene never shows more farmhands than the limit.
 
-### Farmhand characters
+### Farmhand looks
 
-- Farmhands are a mix of four characters: turnip, duckling, bee and mole. None is human.
-- Each farmhand keeps one character for good. The character is picked at random from the four, not dealt in turn.
+- Farmhands are a mix of four looks: turnip, duckling, bee and mole. None is human.
+- Each farmhand keeps one look for good. The look is picked at random from the four, not dealt in turn.
 - The same farmhand looks the same in the rest bed, on a plot, on every farm and after a restart.
 - The duckling is round and yellow, with an orange beak and feet, pink cheeks and small wings.
-- Every character is drawn on the same body of 16 by 12 pixels, with the head in the same place, so every hat and extra fits every character.
-- Each hat is drawn on a grid of 16 by 8 pixels above the body.
+- Every look is drawn on the same body of 16 by 12 pixels, with the head in the same place, so every hat and extra fits every look.
+- Each hat is drawn on a grid of 16 by 8 pixels above the body. A farmhand is 16 by 20 pixels in all.
 - An agent draws the art as pixel grids in code, like the rest of the scene.
 - Nothing ported from another project ships: no body, hat, extra or color. The farmhand needs no third-party notice.
 - The art is code and carries the repository's license. See Overview.
@@ -1868,7 +1876,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The detail pane opens as an overlay on the right. It does not move the farm.
 - Clicking the background closes it.
-- It has four tabs: Overview, Log, Inbox and Threads.
+- It has four tabs: Overview, Transcript, Inbox and Threads.
 - It has a run bar with one chip per stage.
 - It has a Move to menu. Publishing, un-publishing and sending a work item back to the seed bag go through that menu, each with a confirm. See Commands and consent.
 
@@ -1878,7 +1886,7 @@ The pane shows:
 - **Refresh:** a button that rereads this one work item from the tracker. See Backend.
 - **Threads tab:** the work item's comments as threads, and the comment threads of its linked pull requests. The tab is read-only. Comment bodies render the same way as the work item content. **Unverified:** how each tracker reports threading is not checked; GitHub issue comments are flat, so a work item on GitHub may show one flat list.
 - **Inbox tab:** the inbox entries of this work item, oldest first, with the same controls as the toolbar inbox. See Inbox.
-- **Log tab:** the transcript of each agent of the run. A transcript opened late loads from its stream log, then follows the live stream. Where the stream was deleted or is missing, the pane shows "transcript deleted". The run stays listed with its stages and results.
+- **Transcript tab:** the transcript of each agent of the run. A transcript opened late loads from its stream log, then follows the live stream. Where the stream was deleted or is missing, the pane shows "transcript deleted". The run stays listed with its stages and results.
 - **Time since the agent's last event.**
 - A feedback box with two actions, send and interrupt now. See Agent runner.
 - **Run actions:** Pause, Stop, Retry stage with an optional note, and Continue. See Run lifecycle.

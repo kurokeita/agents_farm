@@ -52,7 +52,7 @@ A work item whose triage tag says a human must do it.
 A work item with a run in its triage stage.
 
 **Working**:
-A work item being implemented: it has a run past triage, or the tracker reports it in progress and no triage tag readies it.
+A work item being implemented: it has a run past triage, or the tracker reports it in progress and it carries no ready tag and no `needs-info` tag.
 
 **Drafted**:
 A work item with an open pull request that is still a draft.
