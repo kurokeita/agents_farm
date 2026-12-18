@@ -88,6 +88,10 @@ The factory assigning a work item to you when a run starts. The run remembers a 
 **Paused**:
 A run that has stopped at a stage and waits for you to retry or stop it. A paused run keeps its claim.
 
+**Waiting**:
+A run you started that has not begun because no farmhand is free. Waiting runs start oldest first.
+_Avoid_: Queued, pending
+
 **Rework run**:
 A short run on a work item that already has a pull request, started by you to fix chosen findings or review threads, or to follow your instructions alone, on the same branch.
 
