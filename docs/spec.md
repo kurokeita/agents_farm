@@ -1907,7 +1907,7 @@ The Farmhands toolbar button opens the Farmhands pane. Its settings are one set 
 
 | Setting | Detail |
 | - | - |
-| Farmhand limit | The most agents dispatched at once |
+| Farmhand limit | The most agents dispatched at once. Starts at 12. |
 | Hide others' items | On or off |
 | Default reviewer count | Fills the run settings dialog |
 | Default browser checks | On or off |
