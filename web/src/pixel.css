@@ -46,3 +46,141 @@ body {
 	outline: 4px dashed var(--ink);
 	outline-offset: 2px;
 }
+
+.top-bar {
+	position: fixed;
+	inset: 0 0 auto;
+	z-index: 1;
+	display: flex;
+	gap: 8px;
+	padding: 8px 16px;
+	background: var(--paper);
+	border-bottom: 4px solid var(--ink);
+}
+
+.tab[aria-selected="true"] {
+	background: var(--ink);
+}
+
+.farm {
+	padding-top: 72px;
+}
+
+.dialog-backdrop {
+	position: fixed;
+	inset: 0;
+	background: rgb(0 0 0 / 40%);
+}
+
+.dialog {
+	position: fixed;
+	top: 50%;
+	left: 50%;
+	width: min(480px, 90vw);
+	padding: 16px;
+	background: var(--paper);
+	border: 4px solid var(--ink);
+	box-shadow: 4px 4px 0 var(--ink);
+	transform: translate(-50%, -50%);
+}
+
+.project-form {
+	display: grid;
+	gap: 12px;
+}
+
+.field {
+	display: grid;
+	gap: 4px;
+}
+
+.pixel-input {
+	font: inherit;
+	padding: 4px 8px;
+	color: var(--ink);
+	background: #fff8e4;
+	border: 4px solid var(--ink);
+	border-radius: 0;
+}
+
+.pixel-input:focus-visible,
+.pixel-option[data-highlighted] {
+	outline: 4px dashed var(--ink);
+	outline-offset: 2px;
+}
+
+.pixel-popup {
+	padding: 4px;
+	background: var(--paper);
+	border: 4px solid var(--ink);
+	box-shadow: 4px 4px 0 var(--ink);
+}
+
+.pixel-option {
+	padding: 4px 8px;
+	cursor: pointer;
+}
+
+.form-error,
+.form-warning {
+	margin: 0;
+	padding: 4px 8px;
+	border: 4px solid var(--ink);
+}
+
+.form-error {
+	color: var(--paper);
+	background: var(--warn);
+}
+
+.form-warning {
+	background: #f2c14e;
+}
+
+.form-actions {
+	display: flex;
+	gap: 8px;
+	justify-content: flex-end;
+}
+
+.path-row {
+	display: flex;
+	gap: 8px;
+}
+
+.path-row .pixel-input {
+	flex: 1;
+}
+
+.folder-list {
+	display: grid;
+	gap: 12px;
+}
+
+.folder-list ul {
+	max-height: 40vh;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.folder-path {
+	margin: 0;
+	word-break: break-all;
+}
+
+.pixel-option {
+	display: block;
+	width: 100%;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	background: none;
+	border: 0;
+}
+
+.pixel-option:focus-visible {
+	outline: 4px dashed var(--ink);
+	outline-offset: 2px;
+}

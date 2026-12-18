@@ -1,5 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
-import { watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
+
+// The backend child inherits these. Variables already set in the shell are kept.
+if (existsSync(".env")) process.loadEnvFile(".env");
 
 const SETTLE_MS = 500;
 const binary = "target/debug/agents_farm";

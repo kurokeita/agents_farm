@@ -1,16 +1,21 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post, put};
 use rust_embed::RustEmbed;
 use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
-use tokio_stream::wrappers::IntervalStream;
+use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
+
+mod folders;
+mod projects;
+use projects::AppState;
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -55,15 +60,20 @@ fn open_db(config: &Config) -> rusqlite::Connection {
         .expect("open SQLite file")
 }
 
-async fn events(heartbeat: Duration) -> impl IntoResponse {
-    let snapshot = Event::default()
-        .event("snapshot")
-        .data(r#"{"farm":{"projects":[]},"inbox":[]}"#);
+fn snapshot_event(state: &AppState) -> Event {
+    Event::default().event("snapshot").data(state.snapshot())
+}
+
+async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse {
+    let changes = BroadcastStream::new(state.subscribe()).map({
+        let state = state.clone();
+        move |_| snapshot_event(&state)
+    });
     // A named event, not a comment: EventSource never shows comments to the page's watchdog.
     let heartbeats = IntervalStream::new(interval_at(Instant::now() + heartbeat, heartbeat))
         .map(|_| Event::default().event("heartbeat").data(""));
-    let stream = tokio_stream::once(snapshot)
-        .chain(heartbeats)
+    let stream = tokio_stream::once(snapshot_event(&state))
+        .chain(changes.merge(heartbeats))
         .map(Ok::<_, Infallible>);
     ([("x-accel-buffering", "no")], Sse::new(stream))
 }
@@ -90,11 +100,19 @@ async fn bundle_file(uri: Uri) -> Response {
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
-    let _db = open_db(&config);
+    let state = AppState::new(open_db(&config));
     let heartbeat = config.heartbeat;
+    let events_state = state.clone();
     let app = Router::new()
-        .route("/api/events", get(move || events(heartbeat)))
-        .fallback(bundle_file);
+        .route(
+            "/api/events",
+            get(move || events(events_state.clone(), heartbeat)),
+        )
+        .route("/api/folders", get(folders::list))
+        .route("/api/projects", post(projects::add))
+        .route("/api/projects/{id}", put(projects::edit))
+        .fallback(bundle_file)
+        .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
         .await

@@ -10,6 +10,10 @@ const stream = openStream({
 	onLive: (live) => useFarm.setState({ live }),
 });
 
+addEventListener("popstate", () =>
+	useFarm.setState({ path: location.pathname }),
+);
+
 createRoot(document.getElementById("root") as HTMLElement).render(
 	<StrictMode>
 		<App reconnect={stream.reconnect} />
