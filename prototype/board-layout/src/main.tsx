@@ -7,6 +7,7 @@ import { AlmanacFarm, OpenField, PixelZones } from './farmfirst';
 import { FarmProvider, useFarm } from './store';
 import { Overlays } from './pieces';
 import { VariantA, VariantB, VariantC } from './variants';
+import { WidgetControls } from './widgets';
 
 const plain = createTheme();
 const VARIANTS = [
@@ -24,6 +25,7 @@ const VARIANTS = [
   { key: 'L', name: 'Your combination, K font', Component: CombinedFarm, theme: null },
   { key: 'M', name: 'Your combination, J font', Component: CombinedFarmJFont, theme: null },
   { key: 'N', name: 'Farm scene', Component: SceneFarm, theme: null },
+  { key: 'O', name: 'Simple controls: native or widget', Component: WidgetControls, theme: null },
 ];
 
 function Switcher({ index }: { index: number }) {

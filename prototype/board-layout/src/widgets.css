@@ -1,0 +1,11 @@
+/* THROWAWAY PROTOTYPE: one set of classes styles both the native column and the Base UI column. */
+.wc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px; }
+.wc-col { display: flex; flex-direction: column; gap: 8px; }
+.wc-form { display: flex; flex-direction: column; gap: 12px; margin: 10px 0; }
+.wc-row { display: flex; align-items: center; gap: 10px; }
+.wc-code { margin: 0; padding: 8px; overflow: auto; font: 15px/1.2 'VT323', monospace; color: #b6f08a; background: #1b2b12; border: 3px solid var(--ink); }
+.wc :focus-visible { outline: 4px solid #2f6fa8; outline-offset: 2px; }
+
+.px .wc-check { appearance: none; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: 0; padding: 0; background: #fffbe6; border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); cursor: pointer; }
+.px .wc-check:disabled, .px .wc-check[data-disabled] { opacity: 0.4; cursor: default; }
+.px input.wc-check:checked::before, .wc-tick[data-checked] { content: ''; display: block; width: 10px; height: 10px; background: #3f8f2f; }
