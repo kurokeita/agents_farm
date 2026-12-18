@@ -306,7 +306,7 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
   while (planted.length > 1 && planted[planted.length - 1] === null) planted.pop();
   const count = planted.length;
   const cells = planted.map((id) => view.allPlots.find((plot) => plot.id === id));
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null), overRef = useRef<HTMLCanvasElement>(null);
   const box = (r: { x: number; y: number; w: number; h: number }) => ({ left: r.x * S, top: r.y * S, width: r.w * S, height: r.h * S });
   const world = useRef<World>(null!);
   world.current = {
@@ -333,7 +333,7 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let frame = 0, last = -1;
     const loop = (now: number) => {
-      if (now - last > 90) { last = now; drawWorld(canvasRef.current!, world.current, calm ? 0 : now / 1000); }
+      if (now - last > 90) { last = now; drawWorld(canvasRef.current!, overRef.current!, world.current, calm ? 0 : now / 1000); }
       frame = requestAnimationFrame(loop);
     };
     frame = requestAnimationFrame(loop);
@@ -367,6 +367,7 @@ function Scene({ onDoor }: { onDoor: (door: 'bag' | 'warehouse') => void }) {
               </div>
             );
           })}
+          <canvas ref={overRef} className="over" />
         </div>
       </div>
       <div data-shot="toolbar" className="sc-bar">

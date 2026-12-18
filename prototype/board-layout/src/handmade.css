@@ -130,6 +130,7 @@
 .sc-scroll { flex: 1; min-width: 0; overflow: auto; background: #2f6b27; }
 .sc-world { position: relative; margin: 0 auto; }
 .sc-world canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.sc-world canvas.over { position: absolute; left: 0; top: 0; pointer-events: none; }
 .sc-hit { position: absolute; padding: 0; font: inherit; background: none; border: 0; cursor: pointer; }
 .sc-hit.through { pointer-events: none; }
 .sc-hit[data-shot=plot] > * { pointer-events: auto; cursor: pointer; }

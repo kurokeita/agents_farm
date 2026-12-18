@@ -328,12 +328,12 @@ function crop(g: G, x: number, y: number, stage: number, of: number, t: number) 
   if (tall > 6) { rect(g, tx - 1, y - tall - 1, 3, 2, '#e0513c'); }
 }
 
-function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan) {
+function plot(g: G, p: PlotView, t: number, walkers: ((g: G) => void)[], plan: Plan) {
   const { x, y, w, h } = slot(p.slot);
   const live = 'bare' in p ? null : p;
   if (plan) {
     const [px, py] = plan.at, seed = idOf(`${p.slot}:0`), holding = plan.step === 'back' || plan.step === 'plant';
-    walkers.push(() => { hand(g, px, py, t, seed, false, plan.walking); if (holding) { const sx = Math.round(px), sy = Math.round(py) - 18; rect(g, sx, sy, 8, 7, '#5c3a1c'); rect(g, sx + 1, sy + 1, 6, 5, '#e9c34a'); rect(g, sx + 2, sy + 2, 2, 1, '#fff2a8'); rect(g, sx + 5, sy + 4, 1, 1, '#b5803f'); } });
+    walkers.push((g: G) => { hand(g, px, py, t, seed, false, plan.walking); if (holding) { const sx = Math.round(px), sy = Math.round(py) - 18; rect(g, sx, sy, 8, 7, '#5c3a1c'); rect(g, sx + 1, sy + 1, 6, 5, '#e9c34a'); rect(g, sx + 2, sy + 2, 2, 1, '#fff2a8'); rect(g, sx + 5, sy + 4, 1, 1, '#b5803f'); } });
     if (live!.planting!.fresh && plan.step !== 'build' && plan.step !== 'plant') return;
   }
   const age = live?.leaving ? t - (leave.get(p.slot) ?? t) - walkIn(live, p.slot) : -1;
@@ -358,12 +358,12 @@ function plot(g: G, p: PlotView, t: number, walkers: (() => void)[], plan: Plan)
         if (trips.has(key) || age >= CLEAN) { away.add(key); goHome(key, [hx, hy], t); continue; }
         const seed = idOf(key);
         returning++;
-        if (age < 0) { const on = at(fromBed([hx, hy]), age + walkIn(live, p.slot)); walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); }
+        if (age < 0) { const on = at(fromBed([hx, hy]), age + walkIn(live, p.slot)); walkers.push((g: G) => hand(g, on[0], on[1], t, seed, false, true)); }
         else hand(g, hx, hy, t, seed);
         continue;
       }
       const trip = trips.get(key), seed = idOf(key), since = arrived.get(key);
-      if (trip && t - trip.t0 < secs(trip.r)) { const on = at(trip.r, t - trip.t0); walkers.push(() => hand(g, on[0], on[1], t, seed, false, true)); continue; }
+      if (trip && t - trip.t0 < secs(trip.r)) { const on = at(trip.r, t - trip.t0); walkers.push((g: G) => hand(g, on[0], on[1], t, seed, false, true)); continue; }
       if (trips.delete(key)) arrived.set(key, t);
       if (live.warn || t === 0) { hand(g, hx, hy, 0, seed); continue; }
       const spot = (k: number) => (k <= 0 && since !== undefined ? [hx, hy] : [x - 14 + noise(seed, k, 1) * (w + 16), y - 6 + noise(seed, k, 2) * (h - 4)]);
@@ -397,7 +397,7 @@ function still(count: number, fenced: number): [HTMLCanvasElement, HTMLCanvasEle
   return [ground, trees];
 }
 
-export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
+export function drawWorld(canvas: HTMLCanvasElement, over: HTMLCanvasElement, world: World, t: number) {
   const slots = world.plots.length, h = worldH(slots);
   // Opening or switching to a farm shows its current state at once: record the hands already there, play no walk (#25).
   const opening = world.farm !== shownFarm;
@@ -428,7 +428,7 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
   const g = canvas.getContext('2d')!;
   g.imageSmoothingEnabled = false;
   g.drawImage(ground, 0, 0);
-  const walkers: (() => void)[] = [];
+  const walkers: ((g: G) => void)[] = [];
   frames.forEach(({ p, plan }) => {
     const live = 'bare' in p ? null : p, hands = live ? live.hands : 0, prev = seen.get(p.slot) ?? 0;
     if (!opening && t > 0 && live && !live.leaving && !live.planting) {
@@ -446,9 +446,13 @@ export function drawWorld(canvas: HTMLCanvasElement, world: World, t: number) {
     if (t - t0 >= secs(r)) { freeIds.push(id); homeward.splice(i, 1); continue; }
     returning++;
     const on = at(r, t - t0);
-    walkers.push(() => hand(g, on[0], on[1], t, id, false, true));
+    walkers.push((g: G) => hand(g, on[0], on[1], t, id, false, true));
   }
-  walkers.forEach((draw) => draw());
+  // Walking farmhands go on a canvas above the plot signs: they are nearer to the viewer than a sign.
+  if (over.height !== h) { over.width = W; over.height = h; }
+  const top = over.getContext('2d')!;
+  top.clearRect(0, 0, W, h);
+  walkers.forEach((draw) => draw(top));
   const beds = Math.max(0, world.resting - returning);
   while (freeIds.length < beds) freeIds.push(nextId++);
   for (let i = 0; i < beds; i++) hand(g, YARD.x + 8 + (i % 6) * 18, YARD.y + 10 + Math.floor(i / 6) * 20, t, freeIds[i], true);
