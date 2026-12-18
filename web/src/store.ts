@@ -9,8 +9,32 @@ export type Project = {
 	repoUrl: string;
 };
 
+export type WorkItem = {
+	number: number;
+	title: string;
+	url: string;
+	labels: string[];
+	assignees: string[];
+	state:
+		| "new"
+		| "needs-info"
+		| "ready-for-agent"
+		| "ready-for-human"
+		| "working"
+		| "drafted"
+		| "ready-for-merge"
+		| "done";
+	owner: "mine" | "unassigned" | "other";
+	noAgent: boolean;
+};
+
+export type Poll = {
+	status: "waiting" | "failed" | "ok";
+	workItems: WorkItem[] | null;
+};
+
 export type Snapshot = {
-	farm: { projects: Project[] };
+	farm: { projects: Project[]; polls: Record<string, Poll> };
 	inbox: unknown[];
 };
 
@@ -20,7 +44,7 @@ type FarmState = Snapshot & {
 };
 
 export const useFarm = create<FarmState>(() => ({
-	farm: { projects: [] },
+	farm: { projects: [], polls: {} },
 	inbox: [],
 	live: false,
 	path: location.pathname,

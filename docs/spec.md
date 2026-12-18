@@ -409,7 +409,7 @@ Links:
 - `gh issue view N --json closedByPullRequestsReferences` reads the linked pull requests of an issue. `gh pr view P --json closingIssuesReferences` reads the reverse direction.
 - `gh pr list --head <branch> --state all --json number,isDraft,state` finds pull requests by branch with no link. It does not support the `owner:branch` form.
 
-**Unverified:** whether `closedByPullRequestsReferences` includes merged or closed pull requests; the GraphQL description says open pull requests only. Reading a pull request by number or by head branch does not depend on this field.
+- `closedByPullRequestsReferences` lists open pull requests only by default. With `includeClosedPrs: true` it also lists merged and closed ones, each with `state` `OPEN`, `CLOSED` or `MERGED`. This was checked against this repository on 2026-12-18.
 
 Draft state:
 
@@ -497,8 +497,6 @@ There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, 
 **Unverified:** the API spelling of the Azure DevOps Removed category is not confirmed (row 0).
 
 **Unverified:** that `az repos pr show` prints the `isDraft` field, and the shape of pull request relations on an Azure DevOps work item, are not confirmed (rows 2 and 3).
-
-**Unverified:** whether GitHub lists merged or closed pull requests among an issue's linked ones is not confirmed (rows 2 and 3).
 
 **Unverified:** that the Azure DevOps Task kind has an In Progress state in the In Progress category is not confirmed (row 9).
 
@@ -1566,6 +1564,10 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - After startup, stored plots, runs and inbox entries show at once, with the stale mark, until the project's first poll returns. The seed bag and the warehouse fill when that poll returns.
 - Two factory instances may poll the same project. Each keeps its own runs, so nothing collides unless the dev starts a run on the same work item from both.
 - Removing a project stops its polling.
+- On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
+- A poll that exits non-zero or prints output the host cannot parse is a failed poll.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, and the derived work items, Hidden ones left out. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped.
+- The host sends a fresh snapshot only when a poll changes the work items or the status.
 
 ### Refresh of one work item
 
@@ -1766,6 +1768,7 @@ The farm is the v1 view of a project.
 - The scene never scrolls by itself to follow a walk.
 - A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. See Inbox.
 - A project whose poll fails has its data marked as stale on its farm. See Backend for the stale mark, after startup too.
+- The stale mark is a status banner on the farm: "Tracker data is stale: the last poll failed.", or "Waiting for the first poll…" before the first poll returns.
 - The open project and the open work item are in the URL.
 - See Projects for what the screen shows after a project is removed.
 
@@ -1885,6 +1888,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 ### Warehouse
 
 - The warehouse is the list of the project's Done work items. It opens from the Warehouse toolbar button and from the barn.
+- Each row shows the work item number, linked to the tracker, and its title. Rows are sorted by number, highest first.
 
 ### Filters
 
@@ -2069,7 +2073,6 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 
 | Fact | Relied on in |
 | - | - |
-| Whether `closedByPullRequestsReferences` includes merged or closed pull requests. | Trackers, Work items and local state |
 | What happens when a label that does not exist is added. | Trackers |
 | Whether `gh issue edit` with several flags is one API call. | Trackers |
 | Which API (REST, GraphQL or Search) each `gh` subcommand uses. | Trackers |

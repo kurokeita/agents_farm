@@ -14,7 +14,9 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod folders;
+mod poll;
 mod projects;
+mod work_items;
 use projects::AppState;
 
 #[derive(RustEmbed)]
@@ -100,7 +102,7 @@ async fn bundle_file(uri: Uri) -> Response {
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
-    let state = AppState::new(open_db(&config));
+    let state = AppState::new(open_db(&config), config.poll_interval);
     let heartbeat = config.heartbeat;
     let events_state = state.clone();
     let app = Router::new()
