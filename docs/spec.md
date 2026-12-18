@@ -114,7 +114,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 
 - A run of a project with no browser skill cannot have browser checks on. See Pipeline.
 - See Pipeline for what worktree setup must do. See Run lifecycle for when setup and teardown run and how a failure is handled.
-- The factory also stores each farm's plot places with the project. See Farm view.
+- The factory also stores each farm's plot places with the project. See Backend.
 
 ### What is not a project setting
 
@@ -124,7 +124,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 
 ### The auth check at startup
 
-- See Backend for the auth check at startup.
+- There is no separate auth check at startup. See Backend.
 
 ### Removing a project
 
@@ -521,10 +521,10 @@ Which tags the factory removes or sets, and when, is in Commands and consent.
 A flag says who is acting on a work item. It sits on top of the local state and is never a state. There are three flags.
 
 - **agent active:** the work item has an unfinished run, whether the run is Waiting, Running or Paused. See Run lifecycle for the run states.
-- **waiting on you:** the work item has an open inbox entry of any type: a Question, a Notice or a Proposed reply. See Inbox.
+- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox.
 - **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run.
 
-The marker for unresolved review threads on Drafted and Ready-for-merge items is not a flag. See Farm view.
+The marker for unresolved review threads on Drafted and Ready-for-merge items is not a flag.
 
 ### Ownership
 
@@ -532,7 +532,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
 - A GitHub issue with several assignees is mine when I am one of them.
 - An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
-- A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view.
+- A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
 - A work item owned by another person is read-only: it takes no command. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
@@ -551,8 +551,8 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The host makes every tracker write of a command itself. No agent is involved.
 - See Work items and local state for the work items that take no command.
 - The dev gives commands in these places:
-  - the seed bag: Plant on a seed, and a seed's Move to menu;
-  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Retry stage, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
+  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
   - the project dialog: Remove.
 - See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
@@ -596,13 +596,13 @@ Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
 
   **Unverified:** the error an API caller receives when an Azure DevOps rule blocks a state transition.
 
-See Pipeline for the stage a working run starts at and for worktree creation.
+See Pipeline for the stage a working run starts at, and Run lifecycle for worktree creation.
 
 **Triage does not continue.** A triage run that ends with `ready-for-agent` leaves the work item in Ready-for-agent. A working run always needs its own Plant.
 
 ### Move to menu
 
-The detail pane has a Move to menu. It carries three actions, and each asks for a confirm.
+The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
 
 | Action | From | What the host does |
 | - | - | - |
@@ -650,7 +650,7 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 | Rework agents | More commits pushed to the same branch |
 
 - The Plant or Fix click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
-- Anything sent in the dev's name to another person waits for a click.
+- Two things wait for a click of their own: a reply to a review thread, and publishing a pull request. The run start covers the clip comment and the triage agent's work item comments.
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
 
@@ -755,7 +755,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
 - A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
 - The host sets each variable of the project's environment variable list on every agent's process. See Projects.
-- There is no CLI version pin and no CLI version check. This is the dev's choice.
+- There is no CLI version pin and no CLI version check.
 
 **Unverified:** the control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification, so they can change between CLI versions.
 
@@ -954,7 +954,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The host cuts a plain worktree for a triage run: no worktree setup, no port and no app. The run gets a plot, and its farmhand walks there.
 - The host removes that worktree when the triage run ends, with no confirm and no Notice. A later working run cuts a fresh worktree.
 - The agent gathers context, verifies the work item's claim, and asks the dev through the inbox.
-- It then writes the triage tag and the brief. Its comments go on the work item.
+- It then writes the triage tag and posts its brief as a comment on the work item. The brief is the triage skill's summary of what the work item asks for.
 - The stage invokes the `triage` skill of the `mattpocock-skills` plugin. The triage tag strings are the ones that skill writes.
 - The triage agent uses the judging group's model tier and effort.
 - A triage run ends when its stage ends. It never continues into the working pipeline. See Commands and consent.
@@ -964,7 +964,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - See Run lifecycle for how the host cuts the worktree and runs worktree setup before the first stage, and for worktree reuse, a failed setup and teardown.
 - See Projects for the branch name template.
 - The host picks one free port when it cuts the worktree. See The port and the running app.
-- The agent of a setup skill uses the doing group's model tier and effort.
+- The agent of a setup skill or a teardown skill uses the doing group's model tier and effort.
 - A working run then starts at Verify.
 
 ### Working stages
@@ -1051,7 +1051,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Instruction files | a tick per file in the project's list | none ticked |
 
 - The judging group is Triage, Verify, Review and Judge.
-- The doing group is Implement, Simplify, Fix, both browser checks, Draft PR and Summary.
+- The doing group is Implement, Simplify, Fix, both browser checks, Draft PR, Summary and the Push stage of a rework run.
 - Each group has one tier and one effort. There is no per-stage row.
 - The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
@@ -1099,7 +1099,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - **Unverified:** that a later CLI version groups Bash tool processes the same way.
 - A contract cannot ask a project to call `setsid`, because macOS has no such command.
 - Stop or Pause of a later stage does not reach the app, because the app was re-parented long before.
-- A setup stopped in flight, or in flight at a factory restart, may take the app down with it. The run is paused, and Retry stage reruns setup.
+- A setup paused in flight, or in flight at a factory restart, may take the app down with it. The run is paused, and Retry stage reruns setup.
 - A setup script runs outside the host's process group. Ctrl-C on the host and the development backend's restart after a good build do not reach the app.
 - Any agent can leave a background process behind, and the factory does not detect it. For the app, the port check after teardown is the only detection.
 - The kill rule itself is in Agent runner.
@@ -1202,14 +1202,14 @@ A rework run goes through these stages in order:
 - A failed row does not pause the run. The run goes on with the rows it fixed, the failed row stays in the Fix dialog list, and the Summary names it. The run pauses only when the Fix stage itself fails.
 - The Fix agent records a reply text for each review thread it fixed. A skipped thread gets no proposed reply.
 - The reply text goes only into the outcome file. See Commands and consent.
-- The host turns each reply text into one Proposed reply inbox entry. See Inbox for its fields and closing rules, and Commands and consent for Post and Skip.
+- The host turns each reply text into one Proposed reply inbox entry. See Inbox for its fields, its closing rules and Skip, and Commands and consent for Post.
 - The host creates the Proposed reply entries only after the run pushes, so a posted reply never points at a commit the reviewer cannot see.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803274308), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
 
 ## Run lifecycle
 
-A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below. These rules hold for every stage of triage, working and rework runs.
+A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
 
 ### Run states
 
@@ -1292,7 +1292,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A Stop by the dev raises no Notice.
 - Continuing after Stop means a new run.
 - An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
-- When the work item becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a Notice of their own, which the dev dismisses. See Inbox.
+- When the work item of a working or rework run becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a "stopped outside" Notice, which the dev dismisses. See Inbox.
+- A triage run has no teardown Notice, so any outside edit that stops it, Done and Hidden included, posts the "stopped outside" Notice.
 - A run stopped by an outside edit keeps its claim. See Commands and consent.
 - See Farm view for the plot of a work item that goes to another assignee.
 - An edit of the title, the description or a comment does not touch the run.
@@ -1318,7 +1319,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Worktree setup
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
-- A triage run gets a plain worktree with no setup and no port. The host removes it when the triage run ends. See Pipeline.
+- See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
 - The host runs a setup script itself, with no agent.
 - For a setup skill, the host starts a short agent before Verify.
@@ -1351,7 +1352,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work.
 - Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
-- The rules of this section cover the worktree of a working run. A triage worktree is removed by the host when its run ends and never raises a teardown Notice.
+- The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
@@ -1418,8 +1419,8 @@ A Proposed reply adds:
   - A factory restart closes an open question as lost.
   - What the run does after a canceled or lost question: see Run lifecycle.
 - **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
-- **Proposed reply:** closes on Post or Skip. What Post sends: see Commands and consent.
-- **Project removal** closes every entry of the project, beside each kind's own rule. Proposed replies are dropped unsent. See Projects.
+- **Proposed reply:** closes on Post or Skip. Skip sends nothing and stores nothing. What Post sends: see Commands and consent.
+- **Project removal** closes every entry of the project, beside each kind's own rule. Proposed replies are dropped unsent. See Backend.
 
 ### Notice conditions
 
@@ -1433,18 +1434,18 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request of a work item is merged and its factory worktree is not clean | teardown due | | Tear down | the worktree is gone |
-| A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | | Tear down | the worktree is gone |
+| A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
 | The clip upload fails or the clip is oversized | clip failed | the reason | Dismiss | the dev dismisses it |
-| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. A stop because the item became Done or Hidden shows only in the teardown Notice above. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
+| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
 - **Unverified:** that the host can tell a login error from any other poll failure in the output of `az` and `gh`.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
 - The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand.
-- A Stop by the dev raises no Notice. Neither does a Pause by the dev.
+- A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
 - After a restart, a Question that was open is closed as lost, and the restart Notice takes its place with Retry stage. See Run lifecycle.
 - See Pipeline for the Summary stage, the clip and the port check after teardown.
 
@@ -1854,7 +1855,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - A Plant walk has two legs: from the rest bed to the seed bag, where the farmhand takes the seed, then by the lanes to the plot. The farmhand plants the seed there, and creates the new plot first when the farm has no empty one.
 - The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
 - A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
-- A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking.
+- A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. The farmhand of a paused run, or of a run with an open Question, is the exception. See Run lifecycle.
 - Farmhands may overlap each other in a lane.
 - A walking farmhand is drawn in front of the plot signs, since it is nearer to the viewer.
 - Every farmhand walks at the same speed, but no walk leg lasts longer than three seconds. On a longer leg the farmhand speeds up.
@@ -1867,7 +1868,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
 - It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
-- Each seed has a Plant button. See Commands and consent for what Plant does in each column.
+- Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. It can be un-planted there. It gets no plot until a farmhand fetches it.
 
@@ -1881,7 +1882,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The tag filter is multi-select, with a switch between "or" and "and" matching. The default is "or".
 - The id filter matches any part of the work item id.
 - Filters are saved per project and per panel, in the factory's SQLite file. They do not reset when the panel closes, and they survive a reload and a restart.
-- Work items owned by others show read-only, in the seed bag and the warehouse only. The Hide others' items setting in the Farmhands pane hides them. Plots never hold them. See Plots and crops.
+- Work items owned by others show read-only, in the seed bag and the warehouse only. The Hide others' items setting in the Farmhands pane hides them. Plots never hold them, with the one exception in Plots and crops.
 
 ### Run settings dialog
 
@@ -2025,7 +2026,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - The spec fixes the levels, the fakes, the gate and CI.
 - The build tickets pick the test runner, the component test library and the browser driver against current docs.
 
-Sources: [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [How the factory itself is tested, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/24#issuecomment-7829004655), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828786746), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825)
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [How the factory itself is tested, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/24#issuecomment-7829004655), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828786746), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825)
 
 ## Unverified facts
 
