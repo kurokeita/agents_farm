@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -48,5 +48,9 @@ test("the stream recovers through the Vite proxy after a backend restart", async
 	} finally {
 		await stop(backend.child);
 		await stop(vite);
+		rmSync(join("node_modules/.vite", vitePort), {
+			recursive: true,
+			force: true,
+		});
 	}
 });
