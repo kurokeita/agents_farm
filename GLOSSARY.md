@@ -113,6 +113,14 @@ _Avoid_: Issue, comment
 **Parked**:
 A finding the run did not fix, left for you with its score and reason.
 
+**Browser skill**:
+The skill a project names for its browser checks. An agent uses it to reach the running app and sign in.
+_Avoid_: Login skill
+
+**Clip**:
+The video an agent records of the final browser check, kept with the run and posted on the pull request.
+_Avoid_: Video, recording
+
 ### Farm
 
 **Farm**:
