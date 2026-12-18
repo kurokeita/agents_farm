@@ -1,0 +1,2134 @@
+# agents_farm v1 spec
+
+The locked spec for agents_farm v1. Build tickets are sliced from this file and cite its sections.
+
+## Contents
+
+1. [Overview](#overview)
+2. [Projects](#projects)
+3. [Trackers](#trackers)
+4. [Work items and local state](#work-items-and-local-state)
+5. [Commands and consent](#commands-and-consent)
+6. [Agent runner](#agent-runner)
+7. [Pipeline](#pipeline)
+8. [Rework](#rework)
+9. [Run lifecycle](#run-lifecycle)
+10. [Inbox](#inbox)
+11. [Backend](#backend)
+12. [Frontend stack](#frontend-stack)
+13. [Farm view](#farm-view)
+14. [Testing](#testing)
+15. [Unverified facts](#unverified-facts)
+16. [Out of scope](#out-of-scope)
+
+## Overview
+
+### What agents_farm is
+
+agents_farm is a factory for one dev on one machine. It polls the work items of Azure DevOps and GitHub projects, shows each project as a farm, and runs Claude agents on a work item through a staged delivery pipeline. The dev reads live transcripts, answers agent questions in an inbox, and gives feedback while a run is in progress.
+
+- **Single user, localhost.** The factory serves one dev from their own machine. It has no accounts and no hosted mode.
+- **Claude only.** Every agent is a Claude process.
+- **Trackers through the CLIs.** The factory reaches Azure DevOps through `az` and GitHub through `gh`, with the dev's existing logins. It stores no tracker credentials.
+- **The factory builds itself.** After the first release, this repository is the first project set up in the factory. Every rule in this spec must hold when the factory's agents edit the factory's own code.
+
+### How to read this spec
+
+- This file is the locked spec for v1. It wins over every ticket of the map it came from. A change to the spec is a normal commit to this file.
+- Each section states the rule that stands. The Sources line at the end of a section links the tickets and change comments the rules came from. The tickets are history only.
+- The spec uses the terms of `GLOSSARY.md`.
+- A rule marked **Unverified:** rests on a fact that no test has confirmed. The Unverified facts section lists every one.
+- Build tickets cite sections of this file, not map tickets.
+
+### Build approach
+
+- agents_farm is a fresh Rust codebase. Rust is a firm requirement.
+- No existing orchestrator is adopted, trialed or forked.
+- No code is copied from Vibe Kanban and none of its crates is a dependency. Its Claude executor and worktree crates are a reference only.
+- The factory writes its own small Claude-only stream-json client. See Agent runner.
+- The factory manages worktrees with plain `git worktree` commands. See Run lifecycle.
+- Two designs serve as references for ideas only: Kandev's step-as-column workflow model, and the Symphony spec for polling, reconciliation, retry and concurrency.
+
+### License
+
+- agents_farm carries **AGPL-3.0-only**: the GNU Affero General Public License, version 3 only, not "or later".
+- The repository marks it with one `LICENSE` file at the root and the SPDX id `AGPL-3.0-only` in the `license` field of `Cargo.toml` and `package.json`.
+- Files carry no license header, so an agent that adds a file has nothing to add and the gate has nothing to check.
+- The farmhand art is code and carries the same license.
+- v1 has no dependency license check.
+- The farm toolbar shows a Source link to the repository. See Farm view.
+- Code that the factory's agents write in this repository falls under the same license, with no extra step per run.
+
+Sources: [Existing agent orchestrators versus the must-haves](https://github.com/kurokeita/agents_farm/issues/3), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5), [Repository license](https://github.com/kurokeita/agents_farm/issues/31), [Form of the final spec and how it is assembled](https://github.com/kurokeita/agents_farm/issues/30)
+
+## Projects
+
+### What a project is
+
+- A project is one tracker scope paired with one local clone of a repo, plus its own settings.
+- Every project has its own farm. See Farm view.
+- One project covers a whole monorepo.
+- The factory keeps every project in its own store. See Backend.
+- The project dialog is the only editor of a project. The factory writes nothing about a project into the project's repo.
+- The factory can hold zero projects, both at first start and after the last project is removed.
+
+### What setup asks for
+
+The project dialog adds and edits a project. See Farm view for its layout.
+
+| Field | Rule |
+| - | - |
+| Name | The project's name. |
+| Tracker | A dropdown with two values: Azure DevOps or GitHub. The factory does not detect the tracker from a URL. |
+| Tracker URL | The URL of the tracker scope the project reads. |
+| Clone path | The path to a clone the dev already has. The factory never clones. The factory reads the repo URL from the clone's `origin` remote. |
+| Area path | Azure DevOps only. Required. The scope includes the area path's children. |
+| Iteration | Azure DevOps only. One of three choices: the team's current iteration (default), a fixed iteration path with its children, or any iteration. |
+
+- A GitHub project has no query filter. Its scope is every issue in the repo, open and closed.
+- A project polls every kind. There is no kind setting.
+- The tracker scope and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
+- A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run.
+
+### The auth check at setup
+
+- Setup runs an auth check of two read calls: one against that tracker scope and one against that repo.
+- Both calls use the CLI of the project's tracker.
+- A login alone does not pass. The check proves access to that tracker scope and that repo.
+- A failed check does not block the save. The project is saved and the dialog shows the failure as a warning. The project's poll then raises its Notice. See Inbox.
+
+**Unverified:** the access-level read calls have not been run against a live project.
+
+### Per-project settings
+
+| Setting | Meaning | Default |
+| - | - | - |
+| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | |
+| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
+| Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. | None: the host cuts a plain worktree |
+| Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
+| Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. | |
+| Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
+| Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
+| Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
+
+- A run of a project with no browser skill cannot have browser checks on. See Pipeline.
+- See Pipeline for what worktree setup must do. See Run lifecycle for when setup and teardown run and how a failure is handled.
+- The factory also stores each farm's plot places with the project. See Backend.
+
+### What is not a project setting
+
+- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). See Farm view and Pipeline.
+- The review thresholds of 50 and 80 are fixed, not settings. See Pipeline.
+- The poll interval is not a project setting. See Backend.
+
+### The auth check at startup
+
+- There is no separate auth check at startup. See Backend.
+
+### Removing a project
+
+- The project dialog has a **Remove** action.
+- Removal has no kill path and never touches git.
+
+Two things block removal. While either holds, Remove is disabled and names what blocks it.
+
+| Blocker | How the dev clears it |
+| - | - |
+| An unfinished run of the project: Waiting, Running or Paused | The Stop action. See Run lifecycle. |
+| A factory worktree of the project that still exists on disk | The Tear down action, which also stops its app when the project has a teardown entry. See Run lifecycle. |
+
+- A work item in Drafted or Ready-for-merge blocks removal for as long as its worktree exists.
+- A worktree counts only while its folder exists. If teardown keeps failing, the dev deletes the folder by hand and removal is unblocked.
+
+### Removal confirmation
+
+- Remove opens a plain dialog with two buttons: Remove and Cancel.
+- The dialog names the project.
+- The dialog shows the transcript size, the run count and the number of unsent Proposed replies.
+
+### What removal deletes
+
+See Backend for what removal deletes.
+
+After removal:
+
+- Polling of the project stops.
+- The factory shows another project's farm.
+- When the last project is removed, the factory shows the add-project dialog of a first start, so the factory has one empty screen.
+- The farmhand limit and the other factory-wide settings stay, since they belong to no project.
+
+### What removal leaves alone
+
+- **The tracker.** Removal makes no tracker write of any kind. Assignments, tags, draft pull requests and comments stay as they are. Removal needs no tracker access, so it works on a project whose auth check fails.
+- **The clone** and its local branches.
+- **The Claude CLI's own session store.**
+
+### Adding a removed project again
+
+- Adding the same tracker scope and clone again makes a new project.
+- Nothing of the removed project is remembered.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7806803372), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
+
+## Trackers
+
+The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `az rest`, `gh api`).
+
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with one exception: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
+
+### What the factory reads and writes
+
+| Operation | Azure DevOps | GitHub |
+| --- | --- | --- |
+| List work items | `az boards query --wiql` | `gh issue list`, or the REST issues endpoint through `gh api` |
+| Read one work item | `az boards work-item show --id N --expand relations` | `gh issue view N --json ...` |
+| Read states | REST work item type states endpoint | Not needed: `open` or `closed`, plus `state_reason` |
+| Claim (assign to the dev) | `az boards work-item update --id N --assigned-to me` | `gh issue edit N --add-assignee "@me"` |
+| Release a claim | `az boards work-item update --id N --assigned-to ""` | `gh issue edit N --remove-assignee "@me"` |
+| Set state | `az boards work-item update --id N --state "<state name>"` | No state write besides open and closed, which the factory never writes |
+| Add a tag or label | `az boards work-item update --id N --fields "System.Tags=<tag>"` | `gh issue edit N --add-label "<label>"` |
+| Remove a tag or label | REST JSON Patch `replace` on `System.Tags` | `gh issue edit N --remove-label "<label>"` |
+| Find linked pull requests | `ArtifactLink` relations of the work item | `closedByPullRequestsReferences` of the issue, or `gh pr list --head <branch>` |
+| Read draft state | `az repos pr show --id P`, field `isDraft` | `gh pr view P --json isDraft,state,mergedAt` |
+| Publish a draft | `az repos pr update --id P --draft false` | `gh pr ready P` |
+| Return to draft | `az repos pr update --id P --draft true` | `gh pr ready P --undo` |
+| Open a linked draft pull request | `az repos pr create --draft true --work-items N` | `gh pr create --draft` with `Fixes #N` in the body |
+| Read review threads | REST pull request threads endpoint through `az devops invoke`, field `status` | `gh api graphql`, field `isResolved` |
+| Post the clip | Pull request attachment endpoint, linked from a thread comment | `gh pr comment --attach` |
+
+Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline and Rework.
+
+### Azure DevOps: states and state categories
+
+- States are customizable per organization, so the factory never hard-codes a state name. It maps states by state category.
+- The factory reads the states of each kind at startup, with their categories.
+- The route is `GET {org}/{project}/_apis/wit/workitemtypes/{type}/states?api-version=7.1`, which returns `name`, `color` and `category` per state. The extension has no dedicated command for it.
+- `GET {org}/{project}/_apis/wit/workitemtypes/{type}?api-version=7.1` returns the states plus a `transitions` map from each source state to its allowed target states.
+- The five categories are Proposed, In Progress, Resolved, Completed and Removed. The REST API spells them without spaces: `Proposed`, `InProgress`, `Resolved`, `Completed`.
+
+**Unverified:** the API spelling of the Removed category.
+
+Default states of the Scrum process, which a project may have changed:
+
+| Kind | Proposed | In Progress | Resolved | Completed | Removed |
+| --- | --- | --- | --- | --- | --- |
+| Product Backlog Item | New, Approved | Committed | none | Done | Removed |
+| Bug | New, Approved | Committed | none | Done | Removed |
+| Task | To Do | In Progress | none | Done | Removed |
+
+**Unverified:** that Task has an In Progress state and that it sits in the In Progress category; the documentation shows the Task workflow only as an image.
+
+What an organization can change, and what follows for the factory:
+
+- A kind can gain up to 32 custom states, each mapped to a category, and inherited states can be hidden.
+- Only one state can sit in the Completed category. A custom Completed state hides the inherited one, so `Done` may not exist in a project.
+- A category can hold several states (Proposed holds two by default), and Resolved holds none by default.
+- A work item left in a hidden or removed state must be moved to a valid state before any other edit succeeds.
+- Moving into an In Progress state sets Activated By and Activated Date, and moving backward clears them. The factory never writes these system fields.
+
+### Azure DevOps: state transitions
+
+- An inherited process normally allows any state to any state. This is an inference from the documentation, not a quoted guarantee.
+- A process rule can still block a move, and required-field rules can block a save. Rules apply to REST callers, so they apply to `az`.
+- A rule can restrict a transition by group membership, so a move that works for one user can fail for another.
+- `validateOnly=true` on the REST update checks a change without saving it.
+- `bypassRules=true` needs a special project permission. The factory does not use it.
+
+**Unverified:** the error text an API caller receives when a rule blocks a transition.
+
+**Unverified:** that a work item can return from an In Progress state to a Proposed category state.
+
+### Azure DevOps: querying work items
+
+- `az boards query --wiql` runs a flat WIQL query and returns the SELECT columns for each work item. It fetches the field values itself, in batches of 200.
+- The command sends the query to the organization, not the project. The query must name the project as a literal in `[System.TeamProject] = '<project name>'`.
+- The command returns at most the first 1,000 work items and drops the rest with only an info-level log line.
+- The command never sets `timePrecision`, so a `[System.ChangedDate] >= '<date>'` filter has day precision through the CLI. A filter finer than a day needs the REST WIQL endpoint with `timePrecision=true`, or a client-side filter on `System.ChangedDate`.
+- The REST WIQL endpoint returns only ids and URLs. Field values need a second call: `POST {org}/{project}/_apis/wit/workitemsbatch?api-version=7.1` with `ids`, `fields`, `$expand` and `errorPolicy`, at most 200 ids per call.
+- WIQL supports `IN`, `@Me`, `ORDER BY`, ISO 8601 date literals, and `CONTAINS` and `NOT CONTAINS` on tags, one clause per tag.
+- A tag that starts with `@` cannot be queried.
+
+**Unverified:** that `@project` fails in `az boards query --wiql`; this is inferred from the extension's code.
+
+**Unverified:** how the server treats a `ChangedDate` literal that carries a time of day when `timePrecision` is not set.
+
+Query limits:
+
+| Limit | Value |
+| --- | --- |
+| `az boards query` row cap | 1,000 work items |
+| Server query results | 20,000 work items, truncated with no error |
+| Query execution time | 30 seconds, then error VS402335 |
+| WIQL length | 32,000 characters |
+| Tag clauses per query | Under 25, or the query likely times out |
+| Batch read | 200 ids per call |
+
+### Azure DevOps: REST route
+
+- `az devops invoke` is a generic REST caller. Its `--api-version` defaults to 5.0, so every call passes the version.
+- `az rest` also reaches Azure DevOps URLs. It needs `--resource 499b84ac-1321-427f-aa17-267ca6975798`.
+- A work item update through REST is a JSON Patch with content type `application/json-patch+json`.
+
+**Unverified:** the `--area` and `--resource` names that `az devops invoke` needs for the states, work item update and WIQL endpoints; looking them up needs a live call.
+
+**Unverified:** that `az rest` works against Azure DevOps with that resource id; the id is the one the extension requests a token for.
+
+### Azure DevOps: assignee, state and tag writes
+
+- The factory claims a work item with `az boards work-item update --id N --assigned-to me`. The extension resolves the literal `me`, in any case, to the signed-in identity.
+- An empty string in `--assigned-to` unassigns.
+- `az boards work-item update` takes `--id` only, with no project flag.
+- Every flag of the command becomes a JSON Patch `add` on the field. The command never sends `replace`, `remove` or `test`.
+- One update can carry assignee, state and fields together. Each update creates a revision, single-field updates are the leading cause of rate limiting, and REST updates stop at 10,000 revisions per work item.
+- There is no atomic claim through the CLI. The REST update accepts a `{"op":"test","path":"/rev","value":N}` step that fails the update when the work item changed since revision N.
+
+**Unverified:** that `--assigned-to me` assigns the signed-in user and that an empty string unassigns; both are read from the extension source and were not run.
+
+Tags:
+
+- `System.Tags` is one string field, with tags separated by a semicolon and a space, for example `"Tag1; Tag2"`.
+- The CLI has no per-tag add or remove flag. `--fields "System.Tags=<tag>"` sends `add`, which the documentation's sample suggests merges with the existing tags.
+- If `add` merges, the CLI can add a tag but cannot remove one. Removal is a REST `replace` on `/fields/System.Tags` with the full remaining list, which works either way.
+- A tag holds 400 characters or fewer and no comma or semicolon. A work item holds at most 100 tags. Tags are case-sensitive.
+- Creating a tag that does not exist yet needs the project-level "Create tag definition" permission.
+
+**Unverified:** whether `add` on `System.Tags` merges with the existing tags or overwrites them. This is the first tracker fact to test.
+
+### Azure DevOps: text fields and comments
+
+- Large text fields (Description, Acceptance Criteria, Repro Steps) default to HTML, including for work items created through the API.
+- Markdown is opted into per work item and per field. Through REST this is an extra patch operation that sets `/multilineFieldsFormat/<field reference name>` to `Markdown`.
+- A field saved as Markdown cannot go back to HTML.
+- `az boards work-item update --description` sends no format operation, so Markdown written through the CLI lands in an HTML field. Writing Markdown needs the REST patch.
+- `az boards work-item update --discussion` writes a comment to `System.History`.
+- Long text fields hold up to 1 million characters.
+
+**Unverified:** the `multilineFieldsFormat` patch, its one-way nature, and the format of comments; these come from a search summary of a blog post, not from a page read in full.
+
+**Unverified:** how Azure DevOps reports threading in work item comments.
+
+### Azure DevOps: pull requests
+
+Links:
+
+- `az repos pr create --work-items N` links at creation. `az repos pr work-item add --id P --work-items N` links later.
+- The link is stored on the work item as an `ArtifactLink` relation with the URI `vstfs:///Git/PullRequestId/{projectId}/{repositoryId}/{pullRequestId}`.
+- The factory finds a work item's pull requests by reading its relations, keeping each `ArtifactLink` whose URL contains `/Git/PullRequestId/`, and taking the last URL segment as the pull request id.
+- `az repos pr work-item list --id P` reads the reverse direction.
+- `az repos pr list --source-branch <branch> --status all` finds pull requests by branch with no link.
+
+**Unverified:** the exact shape of a pull request relation in `az boards work-item show` output, and whether the separators in the URI arrive URL-encoded.
+
+Draft state and status:
+
+- `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
+- `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
+- `az repos pr list` has no draft filter, so draft state is read per pull request.
+
+**Unverified:** that `az repos pr show` prints `isDraft` as the REST API does.
+
+**Unverified:** that a published pull request goes back to draft through the CLI; the command is read from help output and was not run.
+
+Review threads and the clip:
+
+- Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke`. The factory reads it to tell resolved from unresolved review threads. See Rework.
+- The clip is uploaded through the pull request attachment endpoint and linked from a thread comment. See Pipeline.
+
+**Unverified:** the thread `status` field; it is from the documentation and was not tested live.
+
+**Unverified:** the size limit of a pull request attachment, and whether a clip plays inline there or only downloads.
+
+Side effects the factory must expect:
+
+- Completing a pull request can move its linked work items, through the option "Complete linked work items after merging" (`--transition-work-items` in the CLI). It skips work items already Resolved or Completed and work items blocked by rules.
+- A state keyword before `#ID` in a pull request description, such as `Fixes #456`, also moves the work item.
+- The tracker state can therefore change with no write by the factory.
+
+### Azure DevOps: rate limits
+
+- There is no fixed request quota. The limit is 200 throughput units (TSTUs) per user in any sliding five-minute window, where one unit is the average load of a typical user over five minutes.
+- Over the limit, requests are delayed by up to 30 seconds, then blocked with HTTP 429 and error TF400733.
+- The response headers are `Retry-After`, `X-RateLimit-Resource`, `X-RateLimit-Delay`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `X-RateLimit-Cost`.
+- The cost of a call cannot be computed in advance. One narrow query plus one batch read per poll is far below an interactive user's load; this is an estimate, not a documented figure.
+
+**Unverified:** whether any `az` command surfaces the rate limit headers.
+
+### GitHub: issue states
+
+- `state` is `open` or `closed`.
+- `state_reason` is `completed`, `not_planned`, `duplicate`, `reopened` or null.
+- There is no in-progress state. The factory derives in progress from the assignee. See Work items and local state.
+
+### GitHub: listing issues
+
+- `gh issue list` defaults to open issues and to a limit of 30. `--limit` raises it and `--state {open|closed|all}` widens it.
+- Its filters are `--label` (repeatable, all must match), `--assignee`, `--author`, `--milestone`, `--type` and `--search`.
+- Its JSON fields include `number`, `title`, `state`, `stateReason`, `labels`, `assignees`, `updatedAt`, `closedByPullRequestsReferences` and `issueType`.
+- The REST endpoint `repos/{owner}/{repo}/issues` takes `state`, `labels`, `assignee` (a login, `none` or `*`), `sort`, `since` and `per_page`.
+- `since` returns only items updated after the given ISO 8601 time.
+- `per_page` defaults to 30 and has a maximum of 100.
+- The REST endpoint also returns pull requests. An entry with a `pull_request` key is a pull request, not an issue.
+- `gh api` sends fields as a POST body unless `--method GET` is given.
+- A conditional GET with `If-None-Match` and the last `etag` returns 304 when nothing changed, and a 304 does not count against the primary rate limit. `gh api -i` prints the status line and headers, including `etag`.
+
+**Unverified:** how `gh api` reports a 304 response (exit code and output).
+
+### GitHub: assignee and label writes
+
+- `gh issue edit N --add-assignee "@me"` assigns the dev, and `--remove-assignee "@me"` unassigns.
+- An issue holds up to 10 assignees. Adding one does not replace the others.
+- Labels are separate objects, added and removed one by one with `--add-label` and `--remove-label`.
+- `gh label create "<name>" --force` creates a label, or updates it when it exists.
+- The factory creates a triage label the repo lacks the first time a command sets it, then sets it. Nobody creates the labels ahead of time.
+- There is no atomic claim. GitHub has no compare-and-set for assignees or labels, and conditional requests are not supported for writes.
+- GitHub asks for at least one second between mutating requests.
+
+**Unverified:** whether adding a label that does not exist in the repo creates it or fails.
+
+**Unverified:** whether `gh issue edit` with several flags is one API call or several. If several, a failure can leave a half-applied write.
+
+### GitHub: pull requests
+
+Links:
+
+- A closing keyword in the pull request description links the pull request to the issue: `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` or `resolved`, in any case, followed by `#N`.
+- Keywords count only when the pull request targets the default branch.
+- Merging a linked pull request into the default branch closes the issue.
+- A keyword in a commit message closes the issue on merge but does not list the pull request as linked.
+- A manual link from the Development sidebar and a pull request from a branch created for the issue also count as links.
+- `gh issue view N --json closedByPullRequestsReferences` reads the linked pull requests of an issue. `gh pr view P --json closingIssuesReferences` reads the reverse direction.
+- `gh pr list --head <branch> --state all --json number,isDraft,state` finds pull requests by branch with no link. It does not support the `owner:branch` form.
+
+**Unverified:** whether `closedByPullRequestsReferences` includes merged or closed pull requests; the GraphQL description says open pull requests only. Reading a pull request by number or by head branch does not depend on this field.
+
+Draft state:
+
+- `gh pr view P --json isDraft,state,mergedAt` reads the draft state and tells merged from closed.
+- In REST, `draft` is a boolean, `state` is `open` or `closed`, and `merged_at` is set on a merged pull request.
+- `gh pr create --draft` opens a draft. `gh pr ready P` publishes it, and `gh pr ready P --undo` returns it to draft.
+- Draft pull requests depend on the plan: public repos on Free, public and private repos on Team and Enterprise Cloud.
+- A draft pull request cannot be merged.
+
+**Unverified:** that a published pull request goes back to draft through the CLI; the command is read from help output and was not run.
+
+Review threads and the clip:
+
+- Each review thread has `isResolved`, read with `gh api graphql`. This was checked against the live schema. See Rework.
+- `gh pr comment --attach` uploads a clip to a pull request comment, and the clip renders as a player. See Pipeline.
+- The web editor's upload limits for a clip are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
+
+**Unverified:** the size limit of `gh pr comment --attach`, assumed to match the web editor's.
+
+**Unverified:** how GitHub reports threading in comments. Issue comments are flat, so a work item on GitHub may show one flat list.
+
+### GitHub: rate limits
+
+| Limit | Value |
+| --- | --- |
+| REST, authenticated user | 5,000 requests per hour |
+| REST secondary | 100 concurrent requests; 900 points per minute (a GET costs 1, a mutation 5); 80 content-creating requests per minute and 500 per hour |
+| GraphQL | 5,000 points per hour; 2,000 points per minute secondary; a query costs at least 1 point, a mutation 5 |
+| Search API | 30 requests per minute; 1,000 results per search |
+
+- Over the limit, REST answers 403 or 429 with `x-ratelimit-remaining: 0`, and the caller honors `retry-after`. GraphQL answers 200 with an error body.
+- The headers are `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-used`, `x-ratelimit-reset` and `x-ratelimit-resource`.
+- Each REST call made on every poll at the 60 second interval costs 60 requests per hour, 1.2 percent of the hourly budget, before any saving from 304 responses.
+
+**Unverified:** which API (REST, GraphQL or Search) each `gh` subcommand uses. If `gh issue list --search` uses the Search API, the limit of 30 per minute applies to it.
+
+### Polling, not push
+
+- The factory polls both trackers. See Backend for the interval and the loop.
+- It uses no webhooks and no service hooks, because both need an endpoint the tracker can reach and a localhost factory has none.
+- Polling is cheap on both trackers for one user, and on GitHub an idle poll with a conditional request is free.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)
+
+## Work items and local state
+
+### Work item model
+
+- A work item is one unit of work owned by a tracker. The factory never owns a work item. It only reads and updates it.
+- Product Backlog Item, Bug, Task and Issue are one work item model. The kind is a display attribute only.
+- Every kind follows the same rules.
+- The factory reads four tracker facts for each work item: its state, its tags or labels, its assignee and its linked pull requests.
+- The rules read these triage tags: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. The strings are the same on both trackers (an Azure DevOps tag, a GitHub label), exactly as the triage skill writes them.
+- The factory reads no comments to derive a state.
+
+### Local state is derived, never stored
+
+- A work item's local state is a pure function of its tracker facts plus the factory's runs.
+- The factory recomputes it on every poll and on every refresh of one work item. See Backend.
+- The factory stores only what a tracker cannot know: its runs. A restart or a manual edit in the tracker therefore leaves nothing to reconcile.
+- Every local state must be provable from tracker facts and runs. A state the trackers cannot express needs a new tracker fact, for example a tag, not a local column.
+- No command sets a local state. See Commands and consent.
+- A plot's place on the farm is not local state. See Farm view.
+
+### The rule list
+
+One rule list covers every work item of every kind on both trackers. The rules are checked in order and the first match wins.
+
+| # | Result | Evidence |
+| - | ------ | -------- |
+| 0 | Hidden | Azure DevOps state in the Removed category; GitHub closed as not planned or as a duplicate; tag `wontfix` |
+| 1 | Done | Azure DevOps state in the Completed category; GitHub closed as completed or with no reason |
+| 2 | Ready-for-merge | The work item has linked open pull requests and none of them is a draft |
+| 3 | Drafted | Any linked open pull request is a draft |
+| 4 | Working | The work item has a run past the triage stage |
+| 5 | Triaging | The work item has a run in the triage stage |
+| 6 | Ready-for-human | Tag `ready-for-human` |
+| 7 | Ready-for-agent | Tag `ready-for-agent` |
+| 8 | Needs-info | Tag `needs-info` |
+| 9 | Working, with the "no agent" flag | The tracker reports the item in progress and it has no run: Azure DevOps state in the In Progress or Resolved category; GitHub open and assigned to anyone |
+| 10 | New | Everything else, including tag `needs-triage` and no triage tag |
+
+There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, Triaging, Working, Drafted, Ready-for-merge and Done. Hidden is not a local state.
+
+**Unverified:** the API spelling of the Azure DevOps Removed category is not confirmed (row 0).
+
+**Unverified:** that `az repos pr show` prints the `isDraft` field, and the shape of pull request relations on an Azure DevOps work item, are not confirmed (rows 2 and 3).
+
+**Unverified:** whether GitHub lists merged or closed pull requests among an issue's linked ones is not confirmed (rows 2 and 3).
+
+**Unverified:** that the Azure DevOps Task kind has an In Progress state in the In Progress category is not confirmed (row 9).
+
+### Precedence
+
+- The furthest progress wins, so a stale tag never pulls a work item backward.
+- Hard evidence (a closed state, a pull request, a run) beats a triage tag.
+- A triage tag beats the bare tracker state. A sprint-committed or pre-assigned item tagged `ready-for-agent` is Ready-for-agent. An in-progress item tagged `needs-info` is Needs-info.
+- When a work item carries several triage tags, the furthest wins: `ready-for-human`, then `ready-for-agent`, then `needs-info`.
+- Only open linked pull requests count. A merged pull request on a still-open work item does not make it Done. The item falls back to its other evidence.
+- A work item whose pull requests are open stays Drafted or Ready-for-merge while a rework run works on it, because rows 2 and 3 come before row 4.
+- Only a run in a stage counts for rows 4 and 5. A run that is paused stays in its stage, so the work item keeps its local state: Triaging or Working, or Drafted or Ready-for-merge for a rework run. Nothing rolls back.
+- A work item whose run is waiting for a farmhand stays in the seed bag. See Run lifecycle.
+- A run that ended or was stopped no longer counts. The work item derives from what is left.
+- A triage run on a Needs-info item makes it Triaging by row 5 while the `needs-info` tag is still on it. A triage run that stops with no outcome leaves the item Needs-info.
+- `needs-triage` gets no state of its own. `needs-triage` asks for evaluation and `needs-info` means waiting on the reporter. Needs-info exists because it is the only thing in the seed bag that tells a never-triaged item from one that waits on the reporter.
+- The factory does not detect or flag that the reporter replied, and it re-triages nothing unasked.
+
+Which tags the factory removes or sets, and when, is in Commands and consent.
+
+### Hidden
+
+- A Hidden work item has no local state and does not appear on the farm.
+- Hidden outranks every other rule, including Done, a pull request and a run.
+- What happens to a run whose work item becomes Hidden or Done is in Run lifecycle.
+
+### Flags
+
+A flag says who is acting on a work item. It sits on top of the local state and is never a state. There are three flags.
+
+- **agent active:** the work item has an unfinished run, whether the run is Waiting, Running or Paused. See Run lifecycle for the run states.
+- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox.
+- **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run.
+
+The marker for unresolved review threads on Drafted and Ready-for-merge items is not a flag.
+
+### Ownership
+
+- Ownership comes from the assignee. It is one of mine, unassigned or other.
+- "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
+- A GitHub issue with several assignees is mine when I am one of them.
+- An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
+- A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
+- Ownership never changes the local state. Work items owned by others derive by the same rules.
+- Ownership decides whether the factory may act on the work item.
+- A work item owned by another person is read-only: it takes no command. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
+- The Hide others' items filter removes work items owned by others from view. See Farm view.
+- The claim the factory makes on a work item when a run starts is in Commands and consent.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Local state model and its derivation, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/6#issuecomment-7814612871), [Needs-info derivation](https://github.com/kurokeita/agents_farm/issues/18), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7814613412), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
+
+## Commands and consent
+
+### How a command works
+
+- A command never sets a local state. It issues a tracker write or a run start, and the work item settles where the next derivation puts it.
+- The work item shows as pending in the target state until that derivation.
+- A failed write returns the work item to where it was and shows the error.
+- The host makes every tracker write of a command itself. No agent is involved.
+- See Work items and local state for the work items that take no command.
+- The dev gives commands in these places:
+  - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
+  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
+  - the project dialog: Remove.
+- See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
+
+### Plant
+
+Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
+
+| Seed state | What Plant starts |
+| - | - |
+| Ready-for-agent | A working run, with no question. |
+| Needs-info | A triage run, with no question. |
+| New | The dev chooses: run triage or start work. |
+| Ready-for-human | The dev chooses: run triage or start work. |
+
+- Every Plant that starts a run opens the run settings first. See Pipeline.
+- See Run lifecycle for when Plant is refused and for the waiting line at the farmhand limit.
+- See Farm view for what the dev sees after a Plant at the farmhand limit.
+- A Plant at the farmhand limit writes nothing to the tracker. The run-start writes below happen when a farmhand starts the run.
+- The dev can undo a Plant while the seed waits in the seed bag. The undo is Stop on the waiting run: it takes the run out of the waiting line and undoes nothing on the tracker.
+
+**Start work.** A Working item with the "no agent" flag sits on a plot and has no Plant button. Its detail pane offers Start work. Start work opens the same run settings as Plant and starts a working run, which reuses a kept worktree if one exists.
+
+**A triage run start** makes these writes:
+
+- The host claims the work item.
+- The host removes any ready tag (`ready-for-agent`, `ready-for-human`).
+- The host does not remove `needs-info`. The run makes the item Triaging by precedence, and the triage skill replaces the tag with its outcome.
+- The host writes no tracker state.
+
+**A working run start** makes these writes, before the first stage and with no agent:
+
+- The host claims the work item.
+
+  **Unverified:** that `az boards work-item update --assigned-to me` assigns the signed-in user; this was read from the extension source and never run.
+- The host removes any ready tag.
+
+  **Unverified:** how a tag is removed on Azure DevOps; the CLI has no remove flag, so removal likely needs a REST `replace` of the whole tag field.
+- The host moves an Azure DevOps work item to its In Progress category state. GitHub has no such state, so the claim is the only write there besides the tag removal.
+- If a transition rule blocks the move, no run starts.
+
+  **Unverified:** the error an API caller receives when an Azure DevOps rule blocks a state transition.
+
+See Pipeline for the stage a working run starts at, and Run lifecycle for worktree creation.
+
+**Triage does not continue.** A triage run that ends with `ready-for-agent` leaves the work item in Ready-for-agent. A working run always needs its own Plant.
+
+### Move to menu
+
+The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
+
+| Action | From | What the host does |
+| - | - | - |
+| Publish | Drafted | Publishes every draft pull request of the work item. The confirm exists because publishing notifies reviewers and that cannot be taken back. |
+| Un-publish | Ready-for-merge | Turns every open pull request of the work item back into a draft. |
+| Send back to the bag | A Working item, or a Needs-info item the tracker reports in progress, with no open pull request | Removes the ready tags. For an item the tracker reports in progress it also moves an Azure DevOps item to its first Proposed category state, or unassigns the item on GitHub. |
+
+- If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed.
+- A work item with an unfinished run refuses these actions, a paused or waiting run included.
+- An item with an open pull request is not sent back. The dev first closes the pull request on the tracker.
+- No agent ever publishes or un-publishes.
+- Sending an item back removes only the ready tags. An item that still carries `needs-info` then derives to Needs-info.
+
+**Unverified:** that both trackers let a published pull request go back to a draft through their CLI; `az repos pr update --draft true` and `gh pr ready --undo` are known from help text only and were never run.
+
+**Unverified:** that Azure DevOps lets a work item return to a Proposed category state.
+
+### Setting a triage tag
+
+- The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags. None of the three asks for a confirm.
+- The farm has no drag and drop.
+- Setting a ready tag on a work item removes the other triage tags, `needs-info` included.
+- Setting a ready tag starts no run.
+
+### Claims
+
+- A claim is the host assigning the work item to the dev when a run starts.
+- The run remembers a claim it made, so the factory can release exactly that claim.
+- An assignment made by hand before the run is never released.
+- A paused run keeps its claim.
+- The factory releases the run's claim in two cases:
+  - A triage run ends without a ready tag. The item then derives to New, or to Needs-info when the run ended with the `needs-info` tag.
+  - The dev stops the run. See Run lifecycle.
+- A run stopped by an outside edit of its work item never releases its claim. The factory writes nothing back to the tracker in that case.
+
+### What a run start consents to
+
+Starting a run is the dev's consent for that run's writes. No further prompt appears for any of them. All of them can be undone.
+
+| Actor | Writes the run start authorizes |
+| - | - |
+| Host | The claim, ready-tag removal, the Azure DevOps move to In Progress, claim release, one pull request comment with the clip, creation of a triage label a GitHub repo lacks |
+| Triage agent | The triage tag, comments on the work item |
+| Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
+| Rework agents | More commits pushed to the same branch |
+
+- The Plant or Fix click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
+- Two things wait for a click of their own: a reply to a review thread, and publishing a pull request. The run start covers the clip comment and the triage agent's work item comments.
+- Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
+- A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
+
+  **Unverified:** that a headless agent loads user and project instruction files, hooks and skills; this is from the documentation and was not tested.
+- The factory does not use the flag that skips those files, because that flag also drops skills and needs an API key.
+- See Projects for the environment variables that switch such a hook off.
+
+### Review threads
+
+- No agent writes a pull request comment, a reply or anything else on a pull request thread.
+- The host posts the clip, as it posts a reply the dev approved. See Pipeline for the clip.
+- A rework run proposes one reply per review thread it fixed. Each becomes a Proposed reply. See Rework and Inbox.
+- Post is a host call that sends the text as it stands under the dev's login, with no agent.
+- Nobody in the factory resolves a review thread.
+
+### What the factory never does
+
+Neither the host nor any agent ever does any of these:
+
+- Merge a pull request.
+- Close a work item or a pull request.
+- Force push.
+- Push to a branch other than the run's own.
+- Delete a remote branch.
+- Resolve a review thread.
+
+The dev merges and closes in the tracker. The farm view has no control for either. Done is reached only by a merge or a manual close in the tracker.
+
+### Permission mode
+
+- Every agent runs in `bypassPermissions`: every stage agent, and the agent of a setup or teardown skill.
+- No permission prompt reaches the inbox. The host denies a permission request for any tool other than `AskUserQuestion` at once, with a reason the agent can read, and the run goes on. See Agent runner.
+- Read-only agents (triage, reviewers, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
+- There is no sandbox in v1.
+
+### Built-in deny list
+
+- The host passes one built-in list of deny rules to every agent.
+- The rules are `gh`, `az` and `git` command patterns.
+- The list has one entry per action:
+
+| # | Denied action |
+| - | - |
+| 1 | Merge a pull request |
+| 2 | Close a work item or a pull request |
+| 3 | Force push |
+| 4 | Push to a branch other than the run's own |
+| 5 | Delete a remote branch |
+| 6 | Resolve a review thread |
+| 7 | Publish a pull request |
+
+- Every stage prompt states the same rules.
+- The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
+
+**Unverified:** the exact command patterns of the deny list on each tracker.
+
+**Unverified:** that deny rules apply in every permission mode, `bypassPermissions` included, and match each part of a compound command; this is from the documentation and was not tested.
+
+### Teardown that runs unasked
+
+- The merge of every pull request of a work item is the dev's decision, and it is the consent for teardown of a clean worktree.
+- Clean teardown is an exception to the rule that nothing starts unasked.
+
+See Run lifecycle for when teardown is due, the clean check, how teardown runs, what it deletes and what happens when it fails.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7803245804), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7806802053), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7814613412), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Needs-info derivation](https://github.com/kurokeita/agents_farm/issues/18), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
+
+## Agent runner
+
+The Rust host is the pipeline state machine. It starts one fresh Claude process per stage of a run, talks to it as newline-delimited JSON on stdin and stdout, and learns each stage's result from an outcome file. The host never parses prose.
+
+### One process per stage
+
+- Each stage of a run gets a new `claude -p` process with its own session. This process is the agent.
+- The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event.
+- The agent's working directory is the run's worktree.
+- Nothing carries over between stages except the worktree, the outcome file and queued feedback.
+- Every stage therefore starts with a clean context, every agent streams live and can ask questions, and a failed stage can be redone on its own.
+- The host needs no Node or Python sidecar. It writes its own small Claude-only stream-json client. See Overview for the build-from-scratch decision.
+- The agent of a setup or teardown skill is spawned the same way. See Run lifecycle.
+
+### Spawn command
+
+The host spawns each agent with this command:
+
+```
+claude -p --input-format stream-json --output-format stream-json --verbose \
+  --include-partial-messages --replay-user-messages \
+  --permission-prompt-tool stdio --session-id <uuid chosen by the host>
+```
+
+| Flag | Why |
+| - | - |
+| `-p` | Runs Claude Code without the terminal interface. |
+| `--input-format stream-json` | The host writes one JSON message per line to stdin at any time. |
+| `--output-format stream-json` | The agent emits one JSON object per line on stdout. |
+| `--verbose` with `--include-partial-messages` | Turns on token-level `stream_event` objects. |
+| `--replay-user-messages` | Echoes each stdin user message on stdout, with `isReplay: true`, so each agent has one ordered stream. |
+| `--permission-prompt-tool stdio` | Sends questions to the host as control requests. |
+| `--session-id` | Carries the host-chosen session id. |
+
+- The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
+- A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
+- The host sets each variable of the project's environment variable list on every agent's process. See Projects.
+- There is no CLI version pin and no CLI version check.
+
+**Unverified:** the control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification, so they can change between CLI versions.
+
+### Model tier and effort
+
+- At spawn the host gives the process the model tier and the effort of the stage's group, as the run stores them. See Pipeline for the groups, the values offered and the defaults.
+- `--model` is the CLI's documented flag for the model.
+- Effort is unset by default. With effort unset the host passes no effort, so the CLI decides.
+
+### Stream format
+
+- Every line on stdout is one JSON object with a `type`.
+- The first event is `system` with subtype `init`. It carries the session id, the model, the tools, `plugins`, `skills`, `slash_commands` and `capabilities`.
+- `system/init` is emitted again at the start of each turn.
+- `assistant` events carry one content block each: text, thinking or `tool_use`.
+- `user` events carry tool results and the replays of host input.
+- `stream_event` events carry token-level output.
+- A `result` event ends each turn. It carries a `subtype`, cost, usage and `session_id`.
+- Other events arrive too, such as API retries, compaction boundaries, hook lifecycle events, task notifications and rate-limit events.
+- The parser ignores unknown message types.
+- A message can follow a `result` and start another turn, so one process can emit several `result` events.
+- A feedback message sent with priority now yields extra `result` events, one of them with empty text.
+- A crash can end with no `result`, or with one whose cost fields are zero.
+
+### Transcript
+
+- The host appends every stdout line verbatim to a per-agent stream log. See Backend for where the log lives and how long it stays.
+- The host also forwards a small normalized event to the farm view for each of these: message, tool call, tool result, question, stage boundary. See Backend for the channel.
+- Token-level streaming is on. The host forwards the token-level text of the message in progress too, so the Transcript tab shows a message as it is written.
+- The dev's own feedback is echoed into the same stream, so each agent has one ordered transcript.
+
+### Stage end
+
+- A `result` ends the stage only when no question is pending and the host sent no feedback or interrupt since the previous `result`. Otherwise the host waits for the next `result`.
+- The host then closes stdin and the process exits.
+- Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits.
+
+**Unverified:** this was tested with one run on a small model. Other models were not tested, and a graceful CLI exit was not followed to the end: the CLI was still alive 4 seconds after stdin closed.
+
+### Outcome file
+
+- The stage prompt tells the agent to write an outcome file at a host-given path outside the worktree.
+- A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output in its final message, and the host writes the outcome file from that.
+
+  **Unverified:** that a read-only agent's final message reliably carries a complete outcome the host can parse.
+- Each agent has its own outcome file. See Backend for where it lives.
+- Every outcome file holds a status and a summary. The summary is for the next stage.
+- Some stages add structured extras that the host or a later stage reads. See Pipeline and Rework.
+
+| Status | Meaning |
+| - | - |
+| done | The stage finished its work. |
+| blocked | The agent cannot go on until something changes that a typed answer cannot supply, such as missing access or a broken main branch. Anything a typed answer can supply is a question instead. |
+| failed | The agent reports that the stage failed. |
+
+- The host treats a stage as failed when the turn ends with an error result, when the outcome file is missing or invalid, or when the outcome file says failed.
+- See Run lifecycle for what a blocked or failed stage leads to.
+
+### Stage prompt
+
+- The host writes each stage's prompt.
+- The prompt carries the outcome file path and the previous stage's summary.
+- Queued feedback goes at the top of the prompt. See Feedback.
+
+**Unverified:** whether a slash command still expands when host text, such as queued feedback or the outcome file path, comes before it in the prompt.
+
+- See Pipeline for how the prompt invokes the stage's skill, and Commands and consent for the fixed lines every prompt carries.
+
+### Parallel agents
+
+- A stage may own several agents at once. Each has its own session, its own transcript and its own outcome file.
+- The stage ends when all of its agents have ended.
+- Agents that run in parallel share the run's worktree, so they must be read-only. No two agents write to one worktree.
+- See Commands and consent for how read-only is enforced, Pipeline for which stages fan out, and Run lifecycle for fan-out at the farmhand limit and for a stage where some parallel agents fail.
+
+### Questions
+
+- A question arrives on stdout as a control request for the `AskUserQuestion` tool:
+
+```json
+{"type":"control_request","request_id":"<id>","request":{"subtype":"can_use_tool",
+ "tool_name":"AskUserQuestion","input":{"questions":[...]},
+ "tool_use_id":"toolu_...","requires_user_interaction":true}}
+```
+
+- One request holds 1 to 4 questions, each with 2 to 4 options.
+- The host posts the question to the inbox. See Inbox.
+- The process stays alive, with no timeout, until the answer goes back.
+- The host answers with one control response line on stdin that echoes the `request_id`:
+
+```json
+{"type":"control_response","response":{"subtype":"success","request_id":"<same id>",
+ "response":{"behavior":"allow","updatedInput":{...}}}}
+```
+
+- `updatedInput` carries the original `questions` plus `answers`, a map from each question text to the chosen label or the free text.
+- `AskUserQuestion` is not available in subagents, and a forked skill delivers its messages only after it finishes. This is why each stage is its own process. See Pipeline for how a stage invokes its skill.
+- The host answers a `can_use_tool` request for any tool other than `AskUserQuestion` with a deny and a reason the agent can read. See Commands and consent.
+- An open question is lost if the factory dies, because the factory's death closes the agent's stdin and Claude Code cancels the prompt when its input ends. See Run lifecycle for the recovery.
+
+### Feedback
+
+- Feedback belongs to the run.
+- When a stage has several agents, feedback goes only to the agent whose transcript the dev is viewing. See Farm view.
+- With a live agent, feedback is one user message line on stdin:
+
+```json
+{"type":"user","message":{"role":"user","content":"<text>"},"parent_tool_use_id":null}
+```
+
+- The agent reads the message at the next tool boundary, in the same turn.
+- A message that arrives when the turn has no tool call left is not merged. The turn ends and the message runs as a new turn.
+- A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`, a `uuid` and `"origin":{"kind":"human"}`.
+- With priority now, running work moves to the background and the agent reads the message within seconds. On a CLI older than 2.1.286 the turn is interrupted instead and the message is read next.
+- With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Retry stage on a paused run.
+- A finished run refuses feedback.
+
+### Stop sequence
+
+- On Stop the host sends the interrupt control request, so the turn ends cleanly instead of being cut off:
+
+```json
+{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}
+```
+
+- The interrupted turn ends with an `error_during_execution` result.
+- The host then closes stdin.
+- The host kills the process only if it has not exited after a short grace period.
+- A pending question is canceled and its inbox entry is closed.
+- Pause uses the same sequence as Stop: it interrupts the agent, closes stdin, and kills only after a missed grace period. It cancels an open question as Stop does. See Run lifecycle for what Pause and Stop leave behind.
+
+### Resume
+
+- To resume an agent's session, the host starts `claude -p` with `--resume <session id>` in place of `--session-id`, and sends a short "continue" message.
+- Resume by session id works headless and keeps the earlier conversation. The agent sees a cut-off tool call as "outcome unknown".
+- A question that was pending when the session ended comes back as a new request with a new id, and its wording may differ.
+
+**Unverified:** that a resumed agent asks a typed question again. Only a permission prompt was tested, with one run on a small model.
+
+- A resume does not restore the stored permission mode, so the host passes the permission mode again.
+- Resume is the one exception to the fresh-agent rule. See Run lifecycle for when the host resumes.
+
+**Unverified:** `--session-id` combined with `--resume` was not tested, so the host never passes both.
+
+### Skill check
+
+- There is no startup check. The factory always starts, and the farm view works with a skill missing.
+- The check runs per stage, from the agent's first `init` event. That event lists the skills the process actually loaded.
+- The host compares that list with every skill the stage's prompt names. This covers plugin skills, `/simplify`, review skills, and a project's setup or teardown skill.
+- A plugin skill is listed as `plugin:skill`, for example `mattpocock-skills:triage` and `mattpocock-skills:implement`.
+- The host does not use `claude plugin list`, because it reports what is installed and enabled for the user while a clone can still have the plugin disabled.
+- Binaries are not checked. The poll and the agent spawn already fail loudly without them.
+- On a miss the host kills that agent at once, with no grace period, before it works.
+
+**Unverified:** that the host can kill the agent after `init` and before the first model turn spends tokens.
+
+- The run then pauses, with a Notice whose reason is "missing skill" and which names the skill. After the dev fixes it, Retry stage continues the run. See Run lifecycle and Inbox.
+
+**Unverified:** that the `init` field names hold across CLI versions. There is no version pin, so a rename would make every stage look like a miss.
+
+**Unverified:** that a plugin-namespaced skill runs headless with arguments. A presence check does not close this gap.
+
+### Process groups and kills
+
+- The host starts each agent and each script in its own process group.
+- The host records each process id together with the process's start time.
+- The host kills on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup.
+- The host kills nothing when an agent or script exits by itself.
+- A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
+- Before a kill the host compares the recorded start time, so a reused process id is never killed.
+- At startup the host kills any agent left from before a restart, by the same rule and with the same start time check. The host cannot reattach to an orphan's output, so an orphan is work nobody can watch, steer or answer. The orphan's transcript up to the kill stays. See Run lifecycle for how its run comes up.
+- A background process left by a finished Bash tool call is re-parented to process 1, and no kill of the agent reaches it. Accepted cost: any agent can leave a background process behind, and the factory does not detect it. See Pipeline for the running app, which relies on this.
+
+**Unverified:** the kill behavior was tested on macOS with CLI 2.1.352 only. Linux was not tested.
+
+**Unverified:** that a later CLI version still runs each Bash tool call in its own process group.
+
+**Unverified:** only a shell `&` inside one Bash tool call was tested, not the CLI's own background task feature. A terminal hangup was not tested.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Claude control channel for a Rust host](https://github.com/kurokeita/agents_farm/issues/2), [Claude control channel research findings](https://github.com/kurokeita/agents_farm/blob/research/claude-control-channel/research/claude-control-channel.md), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Agent runner design, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/8#issuecomment-7829003962), [ADR 0002](https://github.com/kurokeita/agents_farm/blob/main/docs/adr/0002-host-drives-pipeline-one-process-per-stage.md), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7829003598), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7806803372), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20)
+
+## Pipeline
+
+### Shape
+
+- The pipeline has two kinds of first run: a triage run with one stage, and a working run with ten stages in a straight line.
+- The host has no backward edge. A stage never sends the run back to an earlier stage.
+- Each stage is a fresh Claude process. See Agent runner.
+- A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
+- The rework run reuses some of the stages below in its own order, and adds a second Fix and a Push stage. See Rework.
+- What a blocked or failed stage leads to is in Run lifecycle.
+
+### Triage stage
+
+- A triage run is one stage with one agent.
+- The host cuts a plain worktree for a triage run: no worktree setup, no port and no app. The run gets a plot, and its farmhand walks there.
+- The host removes that worktree when the triage run ends, with no confirm and no Notice. A later working run cuts a fresh worktree.
+- The agent gathers context, verifies the work item's claim, and asks the dev through the inbox.
+- It then writes the triage tag and posts its brief as a comment on the work item. The brief is the triage skill's summary of what the work item asks for.
+- The stage invokes the `triage` skill of the `mattpocock-skills` plugin. The triage tag strings are the ones that skill writes.
+- The triage agent uses the judging group's model tier and effort.
+- A triage run ends when its stage ends. It never continues into the working pipeline. See Commands and consent.
+
+### Before the first working stage
+
+- See Run lifecycle for how the host cuts the worktree and runs worktree setup before the first stage, and for worktree reuse, a failed setup and teardown.
+- See Projects for the branch name template.
+- The host picks one free port when it cuts the worktree. See The port and the running app.
+- The agent of a setup skill or a teardown skill uses the doing group's model tier and effort.
+- A working run then starts at Verify.
+
+### Working stages
+
+| # | Stage | Agents | Runs when |
+| - | - | - | - |
+| 1 | Verify | 1 | always |
+| 2 | Implement | 1 | always |
+| 3 | Browser check | 1 | browser checks on for this run |
+| 4 | Simplify | 1 | always |
+| 5 | Review | N in parallel, read-only | reviewer count above 0 |
+| 6 | Judge | 1, read-only | reviewer count above 0 |
+| 7 | Fix | 1 | reviewer count above 0 |
+| 8 | Final browser check | 1 | browser checks on for this run |
+| 9 | Draft PR | 1 | always |
+| 10 | Summary | 1 | always |
+
+- **Verify** checks the work item against the latest main branch. It asks every question up front, through the inbox.
+- **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it.
+- **Browser check** walks the acceptance criteria in the running app. On a failing criterion the same agent fixes it in place and rechecks, with one commit per break.
+- **Simplify** invokes `/simplify`.
+- There is no security scan stage in v1. See Out of scope.
+- **Review, Judge and Fix** are described under Review.
+- **Final browser check** repeats the walk on the fixed code and records the clip.
+- **Draft PR** pushes the run's branch and opens the pull request as a draft. See The clip for when the host posts the clip.
+- **Summary** writes only inside the factory: the run page and an inbox notice. See Inbox. It writes no comment on the work item or the pull request.
+
+### How a stage invokes its skill
+
+- See Agent runner for the stage prompt.
+- The prompt invokes the stage's skill inline, as a slash command, where the stage has one.
+- Forked skills are never used. A skill marked `context: fork` delivers all its events at the end and drops its intermediate text, so the transcript would not be live.
+- An inline slash skill streams its tool calls and text live in headless stream-json mode and receives its arguments. This was tested once on CLI 2.1.351 with a project skill.
+- **Unverified:** whether a slash command still expands when host text (queued feedback, the outcome file path) comes before it in the prompt.
+- **Unverified:** whether a plugin-namespaced skill runs headless with arguments.
+- **Unverified:** whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command.
+- See Projects for the quality gate commands.
+- Every stage of a run is told to read the run's ticked instruction files first.
+- **Unverified:** that a stage prompt reliably makes an agent read the ticked files.
+- Every stage prompt also carries the fixed approval line and the deny rules. See Commands and consent.
+- The host checks that every skill a stage names is loaded. See Agent runner.
+
+### Outcome files
+
+- See Agent runner for what every outcome file holds and Backend for the file's place.
+- Structured extras exist only where the host or a later stage reads them.
+
+| Stage | Extras |
+| - | - |
+| Review | findings |
+| Judge | scored findings, each with a verdict |
+| Fix | result per finding |
+| Browser check | result per criterion |
+| Final browser check | result per criterion, clip path |
+| Draft PR | pull request link |
+
+### Review
+
+- The reviewer count is the number of reviewers that run in parallel in one pass. There is no second pass after the fixes.
+- A reviewer count of 0 skips Review, Judge and Fix.
+- **Review:** each reviewer works alone and read-only. Its findings go into its own outcome file, which the host writes. See Agent runner.
+- Review at the farmhand limit: see Run lifecycle.
+- **Judge:** one read-only agent. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code.
+- **Fix:** one agent. It fixes each verified finding at 80 or higher, with one commit per finding.
+- Every other finding is parked for the summary, with its score and reason.
+- The thresholds 50 and 80 are fixed in the code. They are not settings.
+- Parked findings feed the Fix dialog. See Rework.
+
+### Run settings
+
+- The dev sets the run settings each time a run starts. Every Plant that starts a run opens the run settings first.
+- The defaults come from the Farmhands pane, which holds one set for the whole factory. No project holds a run default.
+- A run stores its settings. See Backend.
+- The Default column below holds the starting values of the Farmhands pane.
+
+| Setting | Values | Default |
+| - | - | - |
+| Reviewer count | 0 to 5 | 3 |
+| Browser checks | on, off (one switch for both browser stages) | off |
+| Judging group model tier | fable, opus, sonnet, haiku | opus |
+| Judging group effort | low, medium, high, xhigh, max, or unset | unset, so the CLI decides |
+| Doing group model tier | fable, opus, sonnet, haiku | sonnet |
+| Doing group effort | low, medium, high, xhigh, max, or unset | unset, so the CLI decides |
+| Instruction files | a tick per file in the project's list | none ticked |
+
+- The judging group is Triage, Verify, Review and Judge.
+- The doing group is Implement, Simplify, Fix, both browser checks, Draft PR, Summary and the Push stage of a rework run.
+- Each group has one tier and one effort. There is no per-stage row.
+- The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
+- A rework run fills the reviewer count with 1. See Rework.
+- Nothing else about the pipeline is switchable.
+
+### The browser skill
+
+- A project may name one browser skill. The setting is optional.
+- Each browser stage's agent invokes the browser skill first, in its own process, to reach the app on the run's port and sign in.
+- The skill fetches the test account from wherever the project already keeps it: an ignored env file in the clone, the OS keychain, or a password manager CLI.
+- The factory stores only the skill's name. It stores no secret and no path to one.
+- A project whose app needs a rebuild to pick up code changes handles that in its browser skill.
+- A browser skill that restarts the app follows the setup contract below.
+
+### The port and the running app
+
+- The host picks one free port when it cuts the worktree of a working run and stores it with the worktree, beside its path and branch. A later run on a kept worktree uses the same port. A triage worktree gets no port.
+- The host passes the port to setup, to every stage and to teardown. The port is the only thing the host hands to setup.
+- One port per worktree. An app that needs several ports derives the others inside its own setup.
+- Worktree setup, script or skill, starts the app. The host does not start the app, and the browser stages do not start it.
+- Setup starts the app in a mode that picks up code changes (watch or hot reload). The factory restarts nothing between stages.
+- Setup starts the app in the background with its output sent to a file (`cmd > file 2>&1 &`), then returns. The rule is the same for a script and a skill.
+- The output must go to a file. Otherwise the app holds the pipe of whoever started it and dies when that pipe closes.
+- The project picks the log file's place. The factory ships no detach helper.
+- Setup must be safe to run twice.
+- The app runs from setup until teardown. The project's teardown script or skill stops the app. Plain teardown stops nothing.
+- A stopped run's kept worktree keeps its app until the dev tears it down.
+- Every worktree whose setup started an app keeps it live until its teardown. v1 has no cap on live apps.
+- The factory never supervises or restarts an app.
+- In a project with a setup entry, a browser stage checks the port first. If nothing answers, the stage ends blocked with that reason.
+- Browser checks need only a browser skill, not a setup entry. In a project with no setup entry the port check is skipped, and the browser skill starts whatever it needs.
+- The dev recovers with **Run setup again** in the detail pane, then Retry stage. See Run lifecycle.
+- A setup that fails to start the app gets no check of its own. The first browser stage ends blocked on the port.
+- The host tracks no process id for the app. After teardown the host checks the stored port and raises a Notice if something still listens.
+- The same port check runs when a project has a setup entry and no teardown entry. Nobody stops the app in that case: the host kills nothing it did not start.
+
+### How the app survives
+
+- The app survives by default, so the host spares nothing by name.
+- A process left in the background by a finished Bash tool call is re-parented to process 1, and the Bash tool runs each command in its own process group. No kill of the agent reaches such a process. This was tested on macOS with Claude CLI 2.1.352 for three endings of the agent: stdin closed, the agent's process id killed, and the agent's process group killed.
+- **Unverified:** the same behavior on Linux.
+- **Unverified:** survival of a terminal hangup.
+- **Unverified:** survival of a graceful CLI exit to its end. The CLI was still alive 4 seconds after stdin closed.
+- **Unverified:** the CLI's own background task feature. Only a shell `&` inside one Bash tool call was tested.
+- **Unverified:** that a later CLI version groups Bash tool processes the same way.
+- A contract cannot ask a project to call `setsid`, because macOS has no such command.
+- Stop or Pause of a later stage does not reach the app, because the app was re-parented long before.
+- A setup paused in flight, or in flight at a factory restart, may take the app down with it. The run is paused, and Retry stage reruns setup.
+- A setup script runs outside the host's process group. Ctrl-C on the host and the development backend's restart after a good build do not reach the app.
+- Any agent can leave a background process behind, and the factory does not detect it. For the app, the port check after teardown is the only detection.
+- The kill rule itself is in Agent runner.
+
+### The clip
+
+- Final browser check records the clip.
+- The clip is kept as a run file until the dev deletes the work item's transcripts. It plays in the detail pane. See Backend.
+- The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
+- The host posts the clip. No agent uploads it.
+- In a first run the host posts the clip when Draft PR ends, because Final browser check runs before the pull request exists.
+- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks.
+- GitHub: `gh pr comment --attach`. `gh` 2.106.1 uploads the clip with `--attach`, and it renders as a player.
+- **Unverified:** the size limit of `gh --attach`, assumed to match the web editor's 10 MB in a free-plan owner's repo and 100 MB in a paid-plan owner's repo.
+- Azure DevOps: a pull request attachment, linked from a thread comment.
+- **Unverified:** the Azure DevOps pull request attachment size limit, and whether the clip plays inline there or only downloads.
+- Each run adds a new comment with its own clip. Earlier comments are never edited or deleted.
+- A failed or oversized upload raises a Notice with the reason, and the run goes on to Summary.
+- The factory does no re-encoding and uses no fallback host.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7829004316), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7803245804), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834)
+
+## Rework
+
+A rework run is a new, short run on a work item that already has a pull request. It fixes the parked findings and review threads the dev picks, or follows the dev's instructions alone. It works on the same work item, branch and worktree as the earlier runs.
+
+### Starting a rework run
+
+- A rework run starts only when the dev presses Fix in the Fix dialog. A new comment or review thread never starts an agent.
+- Review threads are watched on Drafted and Ready-for-merge work items.
+- The Fix button shows on a Drafted or Ready-for-merge work item that has a pull request a factory run opened. A work item whose pull request the dev opened by hand takes no rework run.
+- See Run lifecycle for when Fix is refused.
+- A rework run works only on the pull request the factory's own run opened on the run's branch. Threads, proposed replies and the clip use that one pull request. Other pull requests linked to the work item are left out of the Fix dialog.
+- A rework run started at the farmhand limit waits in the waiting line and shows as waiting on its plot. See Run lifecycle for the waiting line and Farm view for the plot.
+- A rework run follows the same failure, pause, stop and retry rules as any run. See Run lifecycle.
+
+### Fix dialog
+
+- A Fix button in the detail pane opens one dialog.
+- The Threads tab of the detail pane stays read-only. The dev picks review threads in the Fix dialog, not in that tab.
+- The dialog lists two sources of rows:
+  - every parked finding from all earlier runs on the work item that no rework run has fixed;
+  - the pull request review threads the tracker reports as unresolved.
+- Each row, finding or thread, has a tick, an instruction box for that row, and a Details checkbox.
+- One dialog-wide instructions box covers anything not tied to a row.
+- The Fix action is enabled when at least one row is ticked or the dialog-wide box is not empty. Free-text instructions alone can start a rework run.
+- The dialog shows the same run settings as Plant, with the project's instruction files all unticked. See Pipeline for the settings.
+- The run settings are filled from the factory-wide defaults in the Farmhands pane, except the reviewer count.
+- The reviewer count is filled with 1. The 1 is fixed in the code, not a setting. The dev can raise it for this run.
+
+### What stays listed
+
+- There is no dismiss action. The factory stores nothing about rows the dev does not want fixed.
+- A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
+- A parked finding stays listed until a rework run fixes it.
+- A review thread that an earlier rework run addressed, but nobody resolved, is still listed, with an "addressed" mark.
+- Findings parked by a rework run's own Review pass join the list.
+- Parked findings stay in the Fix dialog after the dev deletes the transcripts of a work item. See Backend.
+
+See Trackers for how the factory reads the resolved status of a review thread on each tracker.
+
+### Stages
+
+A rework run goes through these stages in order:
+
+| # | Stage | Runs when |
+| - | - | - |
+| 1 | Fix | always |
+| 2 | Review | the run made a commit and the reviewer count is above 0 |
+| 3 | Judge | the run made a commit and the reviewer count is above 0 |
+| 4 | Fix (second) | the run made a commit and the reviewer count is above 0 |
+| 5 | Final browser check | the run made a commit and browser checks are on for this run |
+| 6 | Push | the run made a commit |
+| 7 | Summary | always |
+
+- The Review and Judge pass covers only the new commits of this rework run.
+- There is one Review and Judge pass. The second Fix fixes what that pass confirms.
+- The Review pass uses the reviewer count of this run. The thresholds of 50 and 80 apply as in a first run, and findings it parks join the Fix dialog list.
+- See Pipeline for how Review and Judge work.
+- The push adds the new commits to the same branch. A rework run opens no pull request.
+- In a rework run, the host posts the clip on the pull request after the push. See Pipeline.
+
+### What the Fix agent gets
+
+- The picked rows with their per-row instructions.
+- The dialog-wide instructions.
+- The branch as it stands.
+- No summary of earlier runs. A later rework run sees only what the dev picks.
+
+### Details rows
+
+- A row with Details ticked is explained before it is fixed.
+- The rework run's Fix agent sends one inbox Question per Details row. The Question carries the explanation and the answers Fix and Skip, plus free text. See Inbox.
+- The Fix agent waits for the answers, then fixes what the dev kept.
+- When the run makes no commit (every Details row skipped and nothing else asked for), it goes straight to Summary. Review, Judge, the second Fix, Final browser check and the push are skipped, and no reply is proposed.
+
+### Outcome and proposed replies
+
+- The Fix agent records a result per picked row in its outcome file: fixed, skipped or failed, with the commit.
+- A failed row does not pause the run. The run goes on with the rows it fixed, the failed row stays in the Fix dialog list, and the Summary names it. The run pauses only when the Fix stage itself fails.
+- The Fix agent records a reply text for each review thread it fixed. A skipped thread gets no proposed reply.
+- The reply text goes only into the outcome file. See Commands and consent.
+- The host turns each reply text into one Proposed reply inbox entry. See Inbox for its fields, its closing rules and Skip, and Commands and consent for Post.
+- The host creates the Proposed reply entries only after the run pushes, so a posted reply never points at a commit the reviewer cannot see.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803274308), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
+
+## Run lifecycle
+
+A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
+
+### Run states
+
+| State | Meaning |
+| - | - |
+| Waiting | The dev started the run and it has not begun, because no farmhand is free. |
+| Running | The run has a farmhand and is in a stage. A run with an open Question is still Running, and its work item shows the "waiting on you" flag. |
+| Paused | The run has stopped at a stage, by the dev's Pause or by a failed or blocked stage, and waits for the dev to retry, continue or stop it. |
+| Stopped | The run was ended by Stop. A stopped run counts as finished. |
+| Finished | The run has ended. |
+
+- These five are the only run states. Stopped and Finished are final.
+- A run that is Waiting, Running or Paused is unfinished.
+- A paused run keeps its claim and its plot.
+- Local state is derived, so no run state change rolls a work item back.
+
+### One run per work item
+
+- A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it.
+- Runs on different work items run side by side, each in its own worktree.
+- No two agents write to one worktree. The parallel reviewers are read-only.
+
+### The waiting line
+
+- The factory has one waiting line for all farms.
+- When a farmhand frees up, the oldest request starts first, across every farm.
+- There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
+- Every agent takes a farmhand: the stage agents of triage, working and rework runs, a Retry stage agent, which reuses the farmhand its paused run holds, and the agent of a setup or teardown skill.
+- A script takes no farmhand, because the host runs it with no agent.
+- The run's first agent counts against the farmhand limit from the moment of the Plant.
+- The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
+- A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
+- A rework run or a teardown skill's agent started at the limit waits in the same line. The line serves the oldest request first, whatever its kind.
+- Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant. A Waiting run has no Pause.
+- A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
+- A paused run and a run with an open Question keep their farmhand and count against the farmhand limit.
+- Retry stage reuses the farmhand its paused run holds. It never waits in the line.
+- See Backend for how the line is stored.
+
+### A stage that ends failed or blocked
+
+- See Agent runner for when a stage counts as failed or blocked.
+- The run pauses at that stage and the inbox gets a Notice with the outcome's summary. See Inbox.
+- There is no automatic retry.
+- The work item keeps its local state and shows the "waiting on you" flag. See Work items and local state.
+- The claim holds.
+- The dev's choices are Retry stage or Stop.
+- Review is done if at least one reviewer is done. The Judge gets the findings that exist, and the summary says how many reviewers failed.
+- Review fails, and the run pauses, only when every reviewer fails.
+- A stage whose skill is missing pauses the run with the reason "missing skill". See Agent runner.
+- A browser stage ends blocked when nothing answers on the run's port. See Pipeline.
+
+### Stall
+
+- There is no timeout and no automatic action on a silent agent.
+- The host never kills a silent agent. The dev pauses, stops or interrupts with feedback.
+- The time since the agent's last event is shown to the dev. See Farm view.
+
+### Retry stage
+
+- Retry stage starts a fresh agent on the same worktree.
+- Its prompt carries the previous stage's summary, the failure or block summary, and the dev's optional note or new prompt.
+- See Agent runner for feedback sent to a paused run.
+- Uncommitted changes in the worktree stay for the new agent to judge.
+- One exception to the fresh agent: when the run paused with a Question open or lost, Retry stage resumes that agent's session with a short "continue" message, so the agent asks again with its context intact. The agent had not failed, it was only waiting.
+
+**Unverified:** that a resumed agent asks a typed question again; only a permission prompt was tested, and only on CLI 2.1.351 with a small model.
+
+**Unverified:** that the Claude CLI prunes its sessions after 30 days by default; if it does, Retry stage that resumes a session on a run paused longer than that fails.
+
+### Pause and Stop
+
+- Pause and Stop are separate actions.
+- **Pause** interrupts the agent and leaves the run paused. The dev resumes it through Retry stage.
+- The dev's own Pause raises no Notice. The plot shows the run as paused, and the detail pane offers Retry stage.
+- Pause with a Question open cancels the Question, as Stop does. Retry stage then resumes that agent's session.
+- **Stop** is final. The run ends, and a claim the run made is released.
+- Stop reverts no other tracker write. The work item derives its local state from what is left.
+- Stop keeps the worktree, the local branch and the transcripts. A triage run is the exception: its plain worktree is removed when the run ends, by Stop too.
+- A Stop by the dev raises no Notice.
+- Continuing after Stop means a new run.
+- An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
+- When the work item of a working or rework run becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a "stopped outside" Notice, which the dev dismisses. See Inbox.
+- A triage run has no teardown Notice, so any outside edit that stops it, Done and Hidden included, posts the "stopped outside" Notice.
+- A run stopped by an outside edit keeps its claim. See Commands and consent.
+- See Farm view for the plot of a work item that goes to another assignee.
+- An edit of the title, the description or a comment does not touch the run.
+- See Agent runner for how Stop interrupts the agent, closes stdin and waits a grace period before a kill.
+
+### What the host kills
+
+- See Agent runner for when the host kills, what a kill reaches, and the background processes no kill reaches.
+- See Pipeline for how the app survives a Stop or Pause, and for a setup stopped in flight.
+
+### Factory restart
+
+- Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
+- **Orphans:** at startup the host kills any agent left from before the restart, by the kill rule in Agent runner.
+- **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent.
+- **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: every other paused run resumes with Retry stage.
+- **A Question that was open:** its inbox entry is closed as lost and the run comes up paused. Retry stage resumes that agent's session, as above.
+- **Setup that was in flight:** the app may have died with it. The run comes up paused, and Retry stage reruns setup.
+- **The waiting line:** its entries start as farmhands free up, because the dev already asked for each of them. Runs that were in flight still come up paused.
+- **A merge first seen after a restart:** the clean teardown still runs unasked.
+- What the factory stores to make this possible is in Backend.
+
+### Worktree setup
+
+- For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
+- See Pipeline for the plain worktree of a triage run.
+- With no setup entry in the project, the host cuts a plain worktree.
+- The host runs a setup script itself, with no agent.
+- For a setup skill, the host starts a short agent before Verify.
+- See Pipeline for the port and the setup contract.
+- **Setup fails:** setup is treated as a stage. The run pauses with a Notice that carries the error, and the dev picks Retry stage or Stop.
+- The half-made worktree stays for inspection, and Retry stage runs setup again in it.
+- **Run setup again** is an action in the detail pane. It reruns the project's worktree setup, which restarts the app. The dev then uses Retry stage.
+
+### Worktree and branch reuse
+
+- **After Stop:** a new run on the same work item starts in the kept worktree on the kept branch.
+- Uncommitted changes stay for the agent to judge, as with Retry stage.
+- Setup does not run again.
+- An existing draft pull request stays the run's pull request.
+- **Worktree gone** (deleted by hand, or torn down): the host cuts a new worktree on the existing branch, the local one or else the remote one, and runs the project's setup again.
+**Unverified:** that git refuses to check out one branch in two worktrees; this is git's documented behavior and was not tested.
+
+- With no such branch, the host cuts a fresh branch from main, as for a first run.
+- There is no "start clean" choice in the factory. The dev who wants one tears the worktree down first.
+- A rework run uses the same branch and worktree. See Rework.
+
+### Teardown
+
+- Teardown is due when every pull request of a work item with a factory worktree is merged. See Backend for how the host detects it.
+- Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
+- **Clean:** teardown runs unasked. A teardown skill's agent may start unasked. The merge is the dev's decision.
+- **Not clean:** the inbox gets a teardown Notice with a Tear down action. Nothing is deleted until the dev clicks.
+- A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice.
+- A stopped run that never merges keeps its worktree and local branch until the dev removes them.
+- **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work.
+- Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
+- Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
+- The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
+- The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
+- **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
+- A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
+- See Commands and consent for what the factory never does.
+- **Port check:** Plain teardown stops nothing, which is why the port check exists. See Pipeline for the running app at teardown and the port check after it.
+- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself.
+- See Inbox for when the teardown Notice closes.
+- An unfinished run or an existing factory worktree blocks removal of the project. See Projects.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7806802712), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7827954304), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7829003598), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Agent runner design, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/8#issuecomment-7829003962), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29)
+
+## Inbox
+
+The inbox lists everything that waits on the dev. Each item in it is an inbox entry.
+
+### Entry kinds
+
+The inbox has exactly three entry kinds.
+
+| Kind | What it is |
+| - | - |
+| Question | An agent asks the dev something and waits for the answer. |
+| Notice | The factory reports a condition. |
+| Proposed reply | A rework run's reply to a review thread, for the dev to edit, then post or skip. |
+
+- No permission prompt ever reaches the inbox, because every agent runs in `bypassPermissions`. See Commands and consent.
+- The Fix or Skip question of a rework run is a Question with those two options. See Rework.
+
+### Fields
+
+Every entry carries:
+
+- kind
+- project
+- work item, if any
+- run, stage and agent, if any
+- created time
+- title
+- Markdown body
+
+A Question adds:
+
+- answer options, each with a label and a description
+- a multi-select flag
+- free text, which is always allowed
+
+A Notice adds:
+
+- a reason
+- the actions that reason allows, shown as buttons
+
+A Proposed reply adds:
+
+- the review thread's link and excerpt
+- the reply text, which the dev can edit
+
+### How an entry closes
+
+- Only a Notice that just informs has a Dismiss button. No other entry can be dismissed by hand.
+- There is no history list. A closed entry is gone from the inbox, and the transcript keeps the record.
+- The count is always what waits on the dev.
+- **Question:** closes on the answer, or when the question is canceled or lost.
+  - Stop and Pause cancel an open question.
+  - A factory restart closes an open question as lost.
+  - What the run does after a canceled or lost question: see Run lifecycle.
+- **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
+- **Proposed reply:** closes on Post or Skip. Skip sends nothing and stores nothing. What Post sends: see Commands and consent.
+- **Project removal** closes every entry of the project, beside each kind's own rule. Proposed replies are dropped unsent. See Backend.
+
+### Notice conditions
+
+Each row is one condition that raises a Notice. A Notice button does what the action of the same name does elsewhere; see Run lifecycle for Retry stage, Continue, Stop and Tear down.
+
+| Condition | Reason | Body carries | Buttons | Closes when |
+| - | - | - | - | - |
+| A stage ends failed: an error result, a missing or invalid outcome file, or an outcome file that says failed | failed | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
+| A stage ends blocked, including a browser stage that finds nothing answering on the run's port | blocked | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
+| A stage's agent did not load a skill the stage's prompt names | missing skill | the name of the missing skill | Retry stage, Stop | the run is retried or stopped |
+| Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
+| A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
+| Every pull request of a work item is merged and its factory worktree is not clean | teardown due | | Tear down | the worktree is gone |
+| A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
+| A project's poll fails with an error the CLI reports as a login problem | auth failed | | none | the project's next poll succeeds |
+| A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
+| Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
+| The clip upload fails or the clip is oversized | clip failed | the reason | Dismiss | the dev dismisses it |
+| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
+| The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
+
+- **Unverified:** that the host can tell a login error from any other poll failure in the output of `az` and `gh`.
+- The Run setup again action is in the detail pane, not on the blocked Notice.
+- The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand.
+- A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
+- After a restart, a Question that was open is closed as lost, and the restart Notice takes its place with Retry stage. See Run lifecycle.
+- See Pipeline for the Summary stage, the clip and the port check after teardown.
+
+### Order and where the dev acts
+
+- The toolbar inbox is one flat list across all projects, oldest entry first.
+- Each entry in the toolbar inbox shows its project and work item.
+- The detail pane's Inbox tab shows the same entries filtered to one work item, in the same order.
+- The dev answers and acts in both places with the same controls.
+- An Open link on a toolbar entry jumps to the work item.
+- Where the toolbar button and its count sit: see Farm view.
+
+### Project-level entry
+
+- The auth-failed Notice and the poll-failed Notice are the only entries with a project and no work item. The rules below hold for both.
+- A project has at most one of them at a time.
+- It sits in the toolbar inbox with the project's name and no Open link.
+- It marks that project's tab.
+- It appears in no detail pane.
+- It closes only on the project's next good poll. See Backend for polling and the stale mark.
+
+### Tab title
+
+- The browser tab title shows the count of open entries, for example `(3) agents_farm`.
+
+### Desktop notifications
+
+- Desktop notifications use the browser's Notification API.
+- Every new entry of any kind notifies, only while the tab is hidden.
+- Nothing arrives when the tab is closed.
+- A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
+- One on/off switch sits in the inbox panel header. It is off by default and remembered in the browser.
+- Turning the switch on asks for the browser permission.
+
+**Unverified:** the Notification API's behavior (a permission request needs a click, and localhost counts as a secure context) is from memory and is not checked against the docs.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7827954304), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29)
+
+## Backend
+
+The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer.
+
+### Factory data folder
+
+- The factory keeps everything it stores in one data folder.
+- The data folder defaults to a folder under the home directory.
+- The data folder holds the SQLite file and the run files.
+- Nothing the factory stores lands in a project's clone or in a worktree.
+
+### What the SQLite file stores
+
+The SQLite file holds:
+
+- Each project's setup and settings. See Projects.
+- Each project's saved filters for its seed bag and its warehouse. See Farm view.
+- Each farm's plot list: the position and the work item of every plot, empty plots included, so a plot keeps its place across a restart.
+- Each run, with its run settings: reviewer count, browser checks, model tiers and efforts.
+- The instruction files ticked when the run started.
+- Each run's current stage and its paused condition.
+- Each run's queued feedback.
+- Each agent's session id.
+- The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
+- The port the host picked for the worktree. See Pipeline.
+- For each work item, its factory worktree path and branch.
+- The waiting line, with the request time and the run settings of each entry.
+- Open inbox entries. See Inbox.
+- Raised teardown-due events.
+
+The SQLite file never holds:
+
+- Local state. The host derives it again on every poll.
+- Tracker facts. They live in memory, and the host fetches them again at startup.
+- Stream log content.
+- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill.
+
+A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
+
+### Run files
+
+- Run files are plain files in the data folder.
+- Each run has one folder.
+- Each agent has one stream log and one outcome file in its run's folder.
+- See Agent runner for what the host writes to the stream log.
+- The outcome file path that the host gives an agent points into the run's folder, outside the worktree.
+- The clip of a run is kept as a run file. The detail pane plays it from there.
+- Run files outlive the teardown of the worktree.
+
+### Event stream
+
+- One server-sent event stream carries farm updates, token-level transcript events and inbox entries to the frontend.
+- Every connect starts with a full snapshot of the farm and the inbox, then live events.
+- The backend keeps no event history and replays no missed event.
+- The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
+- A transcript opened late loads from its stream log first, then follows the stream.
+- When the stream log is gone, the transcript shows "transcript deleted" instead of loading.
+
+### Commands
+
+- Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
+- Each request returns its own success or error.
+- The backend passes tracker content to the frontend untouched. See Frontend stack for rendering and sanitizing.
+
+### Polling
+
+- Every project polls on its own timer, whether or not its farm is open.
+- The interval is 60 seconds. The frontend offers no interval setting.
+- A poll reads the project's work items with their tracker facts, linked pull requests included. See Trackers.
+- After a poll the host derives local state again and sends the changes on the event stream.
+- After startup, stored plots, runs and inbox entries show at once, with the stale mark, until the project's first poll returns. The seed bag and the warehouse fill when that poll returns.
+- Two factory instances may poll the same project. Each keeps its own runs, so nothing collides unless the dev starts a run on the same work item from both.
+- Removing a project stops its polling.
+
+### Refresh of one work item
+
+- The Refresh button in the detail pane triggers one tracker read for that work item, outside the polling loop.
+- The result replaces the work item's tracker facts in memory.
+- The host derives local state again and sends the change on the event stream like a poll result.
+- The project's timer is untouched.
+
+### Auth check
+
+- Every poll doubles as the auth check, including the first poll at startup. There is no separate check at startup. The one other check runs when the dev saves a project. See Projects.
+- A failed poll raises one Notice for the project and marks the project's data as stale. See Inbox and Farm view.
+- Polling continues after a failure.
+- The first successful poll clears the Notice and the stale mark, so logging in again is all the dev has to do.
+
+### Merge detection
+
+- The poll reads the linked pull requests of every work item.
+- When every pull request of a work item with a factory worktree is merged, the host raises a teardown-due event.
+- The host raises the event once and records it in the SQLite file, so a restart does not raise it again.
+- See Run lifecycle for what the event leads to.
+
+### Environment overrides
+
+| Override | Default | Reason |
+| - | - | - |
+| Data folder | A folder under the home directory | A development instance never opens another instance's SQLite file. |
+| Port | | Same as the data folder. |
+| Poll interval | 60 seconds | Tests poll in a fraction of a second. |
+
+- The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
+- In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
+
+### Single-binary release
+
+- The release is one binary with the frontend bundle embedded in it.
+- `rust-embed` embeds the bundle. See Frontend stack for the build steps.
+- The backend serves the bundled frontend files from the same port as the API and the event stream.
+- The released factory runs as an installed binary, never from the clone. After the first release this repo is the first project set up in the factory, and agents that edit it in their worktrees must not be able to change or restart the factory that runs them.
+- No crate is chosen for SQLite or for server-sent events.
+
+**Unverified:** no Rust crate was checked for SQLite or server-sent events, and `rust-embed` was checked in its registry and docs only, never run.
+
+### Development mode
+
+- A watcher waits for saves to settle, builds, and restarts the backend only when the build succeeds. Agents write this codebase and save in bursts, so a broken half-edit must never take the backend down.
+- A reload is a real restart: agents die and their runs come up paused. See Run lifecycle.
+- The frontend's event stream reconnects after the restart. See Frontend stack.
+- A development instance sets its own data folder and port through the environment overrides.
+
+### Transcript retention and deletion
+
+- The factory never deletes a transcript by itself: not by age, not by size, and not when the work item reaches Done.
+- One action in the work item detail pane deletes the stream logs of every finished run of that work item.
+- A stopped run counts as finished.
+- The action is refused while the work item has an unfinished run (running, paused or waiting), so resume and live transcripts never break.
+- A confirmation shows how many runs and how many MB will go.
+- The action works the same on a Done work item opened from the warehouse.
+- The action deletes stream logs and the runs' clip files. The copy of a clip on the pull request stays. Outcome files stay, the run stays listed with its stages and results, and parked findings stay in the Fix dialog.
+- Where the transcript was, the detail pane shows "transcript deleted". Stream logs removed by hand from the data folder show the same text.
+- The factory leaves the Claude CLI's own session store alone. A deleted transcript may still exist there until the CLI prunes it.
+- There is no factory-wide disk usage view in v1.
+
+**Unverified:** a size of 10 to 100 MB of stream logs per run is an estimate from local Claude session file sizes, not from a real factory run.
+
+**Unverified:** where parked findings are stored. Keeping outcome files covers both cases.
+
+### What project removal deletes
+
+- Removing a project deletes every row and file the factory holds for it: its setup, settings, saved filters and stored plot places, its inbox entries, and its run records, stream logs and outcome files.
+- The inbox entries are Notices, and Proposed replies, which are dropped unsent. No Question can exist, since a Question belongs to an unfinished run. See Inbox.
+- Removal is the only action that deletes outcome files and run records.
+- The factory-wide farmhand limit and the Farmhands pane settings belong to no project and stay.
+- See Projects for what blocks removal, its confirmation, what follows it and what it leaves alone.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7827954694), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828369933), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5)
+
+## Frontend stack
+
+The frontend is a TypeScript and React application, built with Vite and embedded in the Rust binary. One event stream feeds a Zustand store. There is no Rust (WASM) frontend.
+
+### Language and libraries
+
+| Piece | Choice | Job |
+| --- | --- | --- |
+| Language | TypeScript | All frontend code. |
+| Framework | React | The user interface. |
+| Controls | Base UI (`@base-ui/react`) | The behavior of every control: focus, menus, selects, dialogs. |
+| Styling | Hand-written pixel CSS | The look of every control. |
+| Build tool and dev server | Vite | Builds the bundle and serves the frontend in development. |
+| Package manager | npm | Installs and runs the frontend toolchain. |
+| Client state | Zustand | Holds the state the event stream delivers. |
+| Drag and drop | none | The farm has no drag and drop, so the frontend has no drag and drop library. |
+| Event stream client | Native `EventSource` | Receives the server-sent event stream. |
+| Markdown | `marked` | Turns Markdown into HTML. It does not sanitize. |
+| Sanitizer | DOMPurify | Sanitizes all tracker HTML before it is shown. |
+| Transcript list | `@tanstack/react-virtual` | Renders a long transcript as a virtual list. |
+| Embedding | `rust-embed` | Puts the built bundle into the Rust binary. |
+
+- The versions checked against registries and docs on 2026-12-17 are: Vite 8.4.4, `marked` 18.4.2, DOMPurify 3.5.1, `@tanstack/react-virtual` 3.15.3 and `rust-embed` 8.14.0.
+- The frontend uses no data-fetching library.
+
+### Controls and styling
+
+- Base UI is the one component layer. Every control is a Base UI component, simple ones included (Button, Input, Checkbox).
+- Every control is pixel-styled with the hand-written CSS. No control keeps its native look, so there is no native select list.
+- The reason for the select rule: Firefox restyles a native select list (`appearance: base-select`) only behind flags, per MDN compatibility data read on 2026-12-18.
+- Base UI is a headless library behind the project's own CSS, so it is cheap to swap.
+- See Farm view for the farm scene.
+
+### Build and embedding
+
+- Vite builds the bundle in an explicit step before the Rust release build.
+- `rust-embed` embeds the bundle in the binary.
+- The Rust build fails with a clear message when the bundle is missing.
+- Node is needed to build from source. It is never needed to run the released binary.
+- Nothing built is committed.
+- In a debug build, `rust-embed` reads the files from disk instead of embedding them.
+- The backend serves the embedded files. See Backend.
+
+### Development setup
+
+- In development the browser talks only to the Vite dev server.
+- The Vite dev server serves the frontend and reloads it when the code changes.
+- The Vite dev server proxies API calls and event stream calls to the backend, so there is no cross-origin setup.
+- **Unverified:** that the Vite proxy does not buffer events. A reported fix is a backend `X-Accel-Buffering: no` header.
+- One environment variable sets the Vite port.
+- The backend port environment variable is the proxy target. See Backend.
+- Because both ports come from environment variables, parallel worktrees never collide. The factory building itself requires this: agents run development instances of both halves in their worktrees.
+- See Backend for the backend's own reload in development.
+
+### Event stream client
+
+- The frontend opens one server-sent event stream with the native `EventSource`.
+- See Backend for what the stream carries, the snapshot on every connect and the heartbeat.
+- A reconnect gets a fresh snapshot.
+- The frontend runs a watchdog: it opens a fresh stream on a stream error, or after 30 seconds without any event or heartbeat.
+- The watchdog runs in development and in release alike.
+- The reason for the watchdog: `EventSource` does not reconnect by itself through the Vite proxy after a backend restart.
+- **Unverified:** that the watchdog recovers the stream through the Vite proxy in both failure modes: a stream left open forever, and a stream closed for good by the proxy's 502 response. Nothing was run in a browser.
+
+### State and commands
+
+- Client state lives in a Zustand store that the event stream feeds.
+- Every command is a plain `fetch` POST call. See Backend.
+
+### Transcript rendering
+
+- The transcript is a `@tanstack/react-virtual` list anchored to its end.
+- Incoming tokens are batched and applied once per animation frame.
+- **Unverified:** that the end-anchored list stays pinned to the end while its last item grows.
+
+### Work item content
+
+- Tracker content arrives as Markdown or as HTML, and the frontend renders both.
+- The backend passes tracker content through untouched.
+- There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
+- Comment bodies in threads go through the same path as the description.
+- Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
+
+### Tracker images
+
+- An image in tracker content shows as a placeholder that links to the work item in the tracker.
+- The reason: tracker images need a login that the browser on localhost does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
+- **Unverified:** that an image request without a cookie fails on either tracker. This is inferred from their docs.
+- v1 has no backend image proxy.
+
+### Accessibility
+
+- The accessibility bar is keyboard and focus only.
+- Every action is reachable by keyboard.
+- Dialogs trap focus while open and restore it when they close.
+- Escape closes a dialog.
+- The focus ring is visible.
+- There is no screen reader testing.
+- The farm canvas is mouse-first. The seed bag and the detail pane are the keyboard path.
+
+### Browser targets
+
+- The targets are current stable Firefox and current stable Chromium.
+- Safari is not tested.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Frontend stack, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/14#issuecomment-7828194401), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12)
+
+## Farm view
+
+The farm is the v1 view of a project.
+
+### Screen layout
+
+- Every project has its own farm. The screen shows one farm at a time.
+- A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, and a `+` that opens the project dialog to add a project.
+- A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
+- The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm. See Inbox.
+- The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public.
+- The scene sits between the top bar and the toolbar. It scrolls vertically under them.
+- The scene never scrolls by itself to follow a walk.
+- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. See Inbox.
+- A project whose poll fails has its data marked as stale on its farm. See Backend for the stale mark, after startup too.
+- The open project and the open work item are in the URL.
+- See Projects for what the screen shows after a project is removed.
+
+### The scene
+
+- The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
+- The scene holds a fenced field of plots, the rest bed, a barn and a shed.
+- Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
+- The field has four plots to a row and grows downward.
+- Plots are not grouped by local state.
+- Opening a farm or switching to it shows its current state at once, with each working farmhand already at its plot. Nothing is replayed.
+- A walk plays only for an event that happens while the dev watches that farm.
+
+### Plots and crops
+
+- A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
+- Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
+- One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
+- The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge.
+- A sign under each plot shows the title, the local state and the flag of its work item.
+- A bubble with a `!` above a plot means the run waits on the dev.
+- A rework run that waits for a farmhand shows as waiting on its plot.
+- Clicking a plot's soil or its sign opens the detail pane for that work item.
+
+### Plot lifecycle
+
+- A farm starts with one empty plot and always keeps at least one. No other plot is created ahead of time.
+- A plot keeps its place. Other plots never move when a plot is added, emptied or destroyed.
+- A planted seed goes on the first empty plot. With no empty plot, a new plot is created after the last plot and the seed goes there.
+- A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
+- On the first poll of a project, plots are placed in order of work item id.
+- A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag.
+- A paused run keeps its plot.
+- When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
+- An empty plot between two crops stays for reuse.
+- Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot is removed without one.
+- A plot is destroyed only after its leaving farmhand has stepped into the lane.
+- See Backend for how the plot list is stored.
+- A plot's place is not local state.
+
+### Farmhands
+
+- A farmhand is an agent as the farm shows it. One farmhand per running agent works around and inside its plot.
+- The farmhand limit is one number for the whole factory, not one per farm.
+- See Run lifecycle for which agents take a farmhand, what counts against the limit and the waiting line.
+- A farmhand whose run is paused or waits on the dev stays on its plot and stands still.
+- A farmhand stays on its plot through a stage change, when the run hands straight on to the next stage's agent. There is no walk at every stage.
+- A farmhand leaves its plot when its agent ends with no next agent to take its place: the run finishes or is stopped, or a parallel group such as the reviewers ends and fewer agents follow it.
+- When a stage needs more agents than the stage before it, the extra farmhands walk in from the rest bed.
+- The scene never shows more farmhands than the limit.
+
+### Farmhand looks
+
+- Farmhands are a mix of four looks: turnip, duckling, bee and mole. None is human.
+- Each farmhand keeps one look for good. The look is picked at random from the four, not dealt in turn.
+- The same farmhand looks the same in the rest bed, on a plot, on every farm and after a restart.
+- The duckling is round and yellow, with an orange beak and feet, pink cheeks and small wings.
+- Every look is drawn on the same body of 16 by 12 pixels, with the head in the same place, so every hat and extra fits every look.
+- Each hat is drawn on a grid of 16 by 8 pixels above the body. A farmhand is 16 by 20 pixels in all.
+- An agent draws the art as pixel grids in code, like the rest of the scene.
+- Nothing ported from another project ships: no body, hat, extra or color. The farmhand needs no third-party notice.
+- The art is code and carries the repository's license. See Overview.
+
+Each farmhand has four poses. The look column describes the duckling:
+
+| Pose | Frames | Look of the duckling |
+| - | - | - |
+| Resting | 1 | Eyes closed, no feet, with drifting Zs |
+| Walking | 2 | One foot lifted in each frame |
+| Working | 2 | Wings down and up, with a blink |
+| Waiting on the dev | 1 | Standing still with one wing raised high |
+
+Each farmhand differs by hat, hat color and extra. Each farmhand takes the three from its own seed value.
+
+- A hat alone must tell two farmhands apart. Every hat reads as distinct from every other hat at scene size.
+- Hats that read alike, and extras that cannot be read at scene size, are redrawn or dropped before the build. The lists below are the starting lists, and that art pass decides which entries stay.
+
+- **Hat colors:** a palette of eight colors. Some hats keep a fixed color, such as the straw hat and the pumpkin. The rest take the farmhand's color.
+- **Extras, 4:** nothing, neckerchief, satchel, daisy pin.
+- **Hats, 67,** bare head included:
+  - Everyday: straw hat, kerchief, knit cap, bucket hat, flat cap, ball cap, cowboy hat, sun hat, bonnet, beret, hard hat, top hat, bowler, rain hat, feather hat, sailor hat, fez, sombrero, cone hat, tricorn, ushanka, nightcap, graduation cap.
+  - Farm and garden: daisy, sprout, eggshell, leaf, mushroom, acorn cap, pumpkin, apple, strawberry, carrot, corn cob, sunflower, tulip, clover, cherries, nest, lily pad, wheat wreath, flower crown, flower pot.
+  - Playful: party hat, gnome cap, crown, tiara, halo, propeller cap, umbrella hat, cloud, fried egg, cupcake, cheese, teacup, cooking pot, horned helmet.
+  - Bands and ears: headband, bow, tied bandana, feather band, earmuffs, bunny ears, cat ears, antlers, boppers.
+  - Bare head.
+
+### Rest bed
+
+- Every farm's rest bed shows only the farmhands that are free right now. A farmhand busy on another farm is absent.
+- The rest bed grows with the farmhand limit so every farmhand fits. It wraps into more rows as the limit grows.
+
+### Lanes and walks
+
+- A lane is a gap between plots in the four-per-row grid. Farmhands walk only in the lanes and never cross a plot.
+- A walk to a plot goes along a row lane, then a column lane, to the edge of the plot. The way back is the same route reversed.
+- When a run starts, a farmhand walks from the rest bed to the plot.
+- A Plant walk has two legs: from the rest bed to the seed bag, where the farmhand takes the seed, then by the lanes to the plot. The farmhand plants the seed there, and creates the new plot first when the farm has no empty one.
+- The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
+- A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
+- A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. The farmhand of a paused run, or of a run with an open Question, is the exception. See Run lifecycle.
+- Farmhands may overlap each other in a lane.
+- A walking farmhand is drawn in front of the plot signs, since it is nearer to the viewer.
+- Every farmhand walks at the same speed, but no walk leg lasts longer than three seconds. On a longer leg the farmhand speeds up.
+- Each farmhand keeps its look from the rest bed to a plot and back.
+- Switching farms drops a walk in flight. Coming back shows the current state, with no replay.
+- A farmhand walking toward a plot that vanishes turns back to the rest bed from where it is.
+- A farmhand still walking back is used first. When a new run or a new agent needs a farmhand and the free ones are mid-walk, one turns around in its lane and heads for the new plot, through the seed bag for a Plant.
+
+### Seed bag
+
+- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
+- It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
+- Each seed has a Plant button. See Commands and consent for what Plant does in each group.
+- At the farmhand limit the run settings dialog says the run will wait.
+- A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. It can be un-planted there. It gets no plot until a farmhand fetches it.
+
+### Warehouse
+
+- The warehouse is the list of the project's Done work items. It opens from the Warehouse toolbar button and from the barn.
+
+### Filters
+
+- The seed bag and the warehouse each have two filters: by tag and by work item id.
+- The tag filter is multi-select, with a switch between "or" and "and" matching. The default is "or".
+- The id filter matches any part of the work item id.
+- Filters are saved per project and per panel, in the factory's SQLite file. They do not reset when the panel closes, and they survive a reload and a restart.
+- Work items owned by others show read-only, in the seed bag and the warehouse only. The Hide others' items setting in the Farmhands pane hides them. Plots never hold them, with the one exception in Plots and crops.
+
+### Run settings dialog
+
+- The dialog shows the run's reviewer count, browser checks on or off, and the model and effort for the judging group and for the doing group, as two rows. It also lists the project's instruction files. See Pipeline.
+- At the farmhand limit, the dialog says that the run waits for a free farmhand.
+
+### Detail pane
+
+- The detail pane opens as an overlay on the right. It does not move the farm.
+- Clicking the background closes it.
+- It has four tabs: Overview, Transcript, Inbox and Threads.
+- It has a run bar with one chip per stage.
+- It has a Move to menu. See Commands and consent.
+
+The pane shows:
+
+- **Work item content,** rendered from the tracker's Markdown or HTML. See Frontend stack.
+- **Refresh:** a button that rereads this one work item from the tracker. See Backend.
+- **Threads tab:** the work item's comments as threads, and the comment threads of its linked pull requests. The tab is read-only. Comment bodies render the same way as the work item content. **Unverified:** how each tracker reports threading is not checked; GitHub issue comments are flat, so a work item on GitHub may show one flat list.
+- **Inbox tab:** the inbox entries of this work item. See Inbox.
+- **Transcript tab:** the transcript of each agent of the run. See Backend for a transcript opened late and a deleted transcript.
+- **Time since the agent's last event.**
+- A feedback box with two actions, send and interrupt now. See Agent runner.
+- When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
+- A plot with the "no agent" flag offers Start work. See Commands and consent.
+- **Run actions:** Pause, Stop, Retry stage with an optional note, and Continue. See Run lifecycle.
+- **Fix:** a button that opens the Fix dialog. See Rework.
+- **Tear down:** an action on any work item that has a factory worktree. See Run lifecycle.
+- **Run setup again:** an action that reruns the project's worktree setup. See Run lifecycle.
+- A link to the running app on the run's port, so the dev can open it.
+- Playback of the clip from the run files.
+- One action that deletes the transcripts of every finished run of the work item. See Backend.
+
+### Farmhands pane
+
+The Farmhands toolbar button opens the Farmhands pane. Its settings are one set for the whole factory and belong to no project.
+
+| Setting | Detail |
+| - | - |
+| Farmhand limit | The most agents dispatched at once. Starts at 12. |
+| Hide others' items | On or off |
+| Default reviewer count | Fills the run settings dialog |
+| Default browser checks | On or off |
+| Default model and effort, judging group | One model and one effort |
+| Default model and effort, doing group | One model and one effort |
+
+### Project dialog
+
+One dialog adds a project and edits one. It holds these fields:
+
+| Field | Shown for |
+| - | - |
+| Name | every project |
+| Tracker | every project |
+| Tracker URL | every project |
+| Clone path | every project |
+| Quality gate commands | every project |
+| Branch name template | every project |
+| Instruction files, with add and remove | every project |
+| Browser skill | every project |
+| Environment variables, with add and remove | every project |
+| Worktree setup, with a script or skill selector | every project |
+| Worktree teardown, with a script or skill selector | every project |
+| Area path | Azure DevOps projects |
+| Iteration | Azure DevOps projects |
+
+- The dialog has a Remove action. See Projects.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
+
+## Testing
+
+The factory is tested mostly through its own API, against fake `claude`, `az` and `gh` executables and real git. One gate runs in the agent's worktree and again in CI. Only a live suite against the real CLIs stays outside the gate.
+
+### Seams and fakes
+
+- **`claude`, `az` and `gh` are fake executables.** Tests put small fake programs first on `PATH`, and the host spawns them exactly as it spawns the real ones.
+- The fakes exercise process spawning, stream parsing, feedback on stdin and process-tree kills.
+- No trait or other production seam is added for tests.
+- **Scripting a fake.** An environment variable names a scenario file, and the scenario file tells each fake what to replay.
+- **Git is the real binary.** Each test makes a throwaway repository with a local bare repository as its remote.
+- Worktree reuse, git's refusal to check out one branch in two worktrees, and the fully-pushed check run against git itself.
+- **Isolation.** Every test gets its own temp data folder and a free port, through the environment override, so a test host's orphan cleanup can never touch the released factory. See Backend.
+- **Poll interval.** Tests set the poll interval override to a fraction of a second. See Backend.
+
+**Unverified:** that fake executables on `PATH` are enough to redirect every CLI call the host makes; no host code exists yet.
+
+### Recorded fixtures
+
+- The fake `claude` replays stream-json recorded from real CLI runs.
+- The fake `az` and `gh` replay recorded JSON output.
+- Fixtures are committed.
+- **Scratch sources only.** Fixtures and the live suite use three sources: this repository's own GitHub issues, a scratch Azure DevOps project made for the purpose, and a throwaway git repository for Claude runs.
+- No other project is ever recorded.
+- Creating the scratch Azure DevOps project is a task for the build.
+- The live suite refreshes the fixtures. See Live suite.
+
+### Test levels
+
+| Level | How it runs | What it covers |
+| --- | --- | --- |
+| Backend, through the API | Starts the real host with the fakes and a temp repository, drives it by HTTP POST and reads the event stream, as the frontend does | Whole flows: Plant to draft, a failed stage and Retry stage, a restart with orphans, the waiting line at the farmhand limit |
+| Backend, unit | Unit tests | Pure logic only: local state derivation, waiting-line order, the stream parser, plot placement |
+| Frontend, component | A simulated DOM, fed fake snapshots and events | The seed bag, detail pane, inbox and dialogs, and the keyboard and focus rules |
+| Farm scene | Logic only | Which plot, which crop stage, which farmhand goes where |
+| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft |
+
+- Most tests are backend tests through the API.
+- The farm scene gets no pixel or screenshot comparison.
+- The browser suite is small.
+- **App survival.** One API-level test covers how the running app outlives the agent or script that started it. The fake `claude` and a real setup script each start one background child and one attached child. The test asserts which children are alive after a normal end, after Stop and after a factory restart. It runs on macOS and Linux. See Agent runner for the kill rule it checks.
+
+### The gate
+
+- The gate contains: format check, lint with warnings as errors, type check, backend tests, frontend tests, a release build, and the browser suite.
+- The app survival test is part of the gate.
+- **In the worktree.** When this repository is set up as a project, its quality gate commands are the factory's whole gate, as for any project. See Projects.
+- **A weakened gate.** No technical guard stops an agent from weakening the gate. The dev reviews every diff, and the pull request summary must list any deleted or relaxed test and any change to fixtures or the CI workflow.
+
+**Unverified:** that the gate, browser suite included, is fast enough for an agent to run in its worktree; this is not measured.
+
+### CI
+
+- GitHub Actions runs the same gate on every pull request.
+- CI runs on macOS and Linux. Windows is not supported in v1.
+- CI is a check the agent does not control.
+- CI is not a required check: the dev sees a red check on the draft and decides.
+
+### Live suite
+
+- A small opt-in suite runs against the real CLIs on the dev's logins.
+- It refreshes fixtures and catches drift after a CLI upgrade. This matters because the factory pins no CLI version.
+- It is outside the gate, because it needs logins and costs tokens.
+- **Unverified facts become live cases.** Each fact this spec marks unverified that the live suite can reach becomes a live-suite case, written when the code that leans on it is built. See Unverified facts for the full list.
+- **All live cases must pass once before v1 is released.**
+- A fact that is not about a real CLI goes to the level that can test it: a git fact to the real-git tests, a frontend fact to the browser suite.
+- The live suite holds the real CLI's side of app survival: that a background process left by a Bash tool call of the real CLI outlives the agent on Linux, after a terminal hangup and after a graceful exit, and that the CLI still runs each Bash tool call in its own process group.
+
+### Left to the build tickets
+
+- The spec fixes the levels, the fakes, the gate and CI.
+- The build tickets pick the test runner, the component test library and the browser driver against current docs.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [How the factory itself is tested, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/24#issuecomment-7829004655), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828786746), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825)
+
+## Unverified facts
+
+Each fact below is marked **Unverified:** in the section that relies on it. No test has confirmed it. The opt-in live suite holds a case for each one it can reach, and that suite must pass once before v1. See Testing.
+
+### Azure DevOps
+
+| Fact | Relied on in |
+| - | - |
+| The Task kind has an In Progress state in the In Progress category. | Trackers, Work items and local state |
+| The API spelling of the Removed state category. | Trackers, Work items and local state |
+| The error an API caller gets when a rule blocks a state transition. | Trackers, Commands and consent |
+| A work item can return from an In Progress state to a Proposed category state. | Trackers, Commands and consent |
+| The `az devops invoke` area and resource names for the states, work item update and WIQL endpoints, and `az rest` with the Azure DevOps resource id. | Trackers |
+| `@project` fails in `az boards query --wiql`. | Trackers |
+| How the server treats a `ChangedDate` literal with a time of day when `timePrecision` is not set. | Trackers |
+| `--assigned-to me` assigns the signed-in user, and an empty string unassigns. | Trackers, Commands and consent |
+| Whether `add` on `System.Tags` merges with the existing tags, and so how a tag is removed. | Trackers, Commands and consent |
+| The `multilineFieldsFormat` patch for Markdown, its one-way nature, and the format of comments. | Trackers |
+| How work item comments report threading. | Trackers, Farm view |
+| The shape and encoding of a pull request relation in `az boards work-item show` output. | Trackers, Work items and local state |
+| `az repos pr show` prints `isDraft`. | Trackers, Work items and local state |
+| A published pull request goes back to a draft with `az repos pr update --draft true`. | Trackers, Commands and consent |
+| The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
+| The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
+| Whether any `az` command surfaces the rate limit headers. | Trackers |
+| The access-level read calls of the setup auth check, on either tracker. | Projects |
+
+### GitHub
+
+| Fact | Relied on in |
+| - | - |
+| Whether `closedByPullRequestsReferences` includes merged or closed pull requests. | Trackers, Work items and local state |
+| What happens when a label that does not exist is added. | Trackers |
+| Whether `gh issue edit` with several flags is one API call. | Trackers |
+| Which API (REST, GraphQL or Search) each `gh` subcommand uses. | Trackers |
+| How `gh api` reports a 304 response. | Trackers |
+| A published pull request goes back to a draft with `gh pr ready --undo`. | Trackers, Commands and consent |
+| The size limit of `gh pr comment --attach`. | Trackers, Pipeline |
+| How comments report threading. | Trackers, Farm view |
+
+The tracker research lists four more untested items that no rule in this spec relies on: the `[System.AssignedTo] = ''` unassigned filter, Azure DevOps ETag support, reading service hook events from a queue, and `gh event listen` enablement.
+
+### Claude CLI
+
+| Fact | Relied on in |
+| - | - |
+| The control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification. | Agent runner |
+| Closing stdin never cuts a turn short, and a graceful CLI exit runs to its end. | Agent runner, Pipeline |
+| A slash command still expands when host text comes before it in the prompt. | Agent runner, Pipeline |
+| A plugin-namespaced skill runs headless with arguments. | Agent runner, Pipeline |
+| Whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command. | Pipeline |
+| A resumed agent asks a typed question again. | Agent runner, Run lifecycle |
+| `--session-id` combined with `--resume`. | Agent runner |
+| The host can kill an agent after `init` and before the first model turn spends tokens. | Agent runner |
+| The `init` field names hold across CLI versions. | Agent runner |
+| A read-only agent's final message reliably carries a complete outcome the host can parse. | Agent runner |
+| The host can tell a login error from any other poll failure in the output of `az` and `gh`. | Inbox |
+| A headless agent loads user and project instruction files, hooks and skills. | Commands and consent |
+| Deny rules apply in every permission mode and match each part of a compound command. | Commands and consent |
+| The exact command patterns of the deny list on each tracker. | Commands and consent |
+| A stage prompt reliably makes an agent read the ticked instruction files. | Pipeline |
+| The CLI prunes its sessions after 30 days by default. | Run lifecycle |
+
+### Processes and git
+
+| Fact | Relied on in |
+| - | - |
+| Process group, kill and re-parenting behavior on Linux. It was tested on macOS with CLI 2.1.352 only. | Agent runner, Pipeline |
+| A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline |
+| A background process survives a terminal hangup. | Agent runner, Pipeline |
+| The CLI's own background task feature behaves like a shell `&` inside one Bash tool call. | Agent runner, Pipeline |
+| Git refuses to check out one branch in two worktrees. | Run lifecycle |
+
+### Backend and frontend
+
+| Fact | Relied on in |
+| - | - |
+| No Rust crate was checked for SQLite or server-sent events, and `rust-embed` was never run. | Backend |
+| Stream logs take 10 to 100 MB per run. | Backend |
+| Where parked findings are stored. | Backend |
+| The Vite development proxy does not buffer server-sent events. | Frontend stack |
+| The heartbeat watchdog recovers the stream through the Vite proxy in both failure modes. | Frontend stack |
+| The end-anchored transcript list stays pinned while its last item grows. | Frontend stack |
+| An image request without a cookie fails on either tracker. | Frontend stack |
+| The Notification API needs a click for a permission request and treats localhost as a secure context. | Inbox |
+
+### Testing
+
+| Fact | Relied on in |
+| - | - |
+| Fake executables on `PATH` are enough to redirect every CLI call the host makes. | Testing |
+| The gate, browser suite included, is fast enough for an agent to run in its worktree. | Testing |
+
+## Out of scope
+
+- Agents other than Claude.
+- Multi-user or hosted deployment. The factory serves a single user on localhost.
+- Trackers beyond Azure DevOps and GitHub.
+- A backend image proxy for tracker images. v1 shows placeholder links. See Frontend stack.
+- Windows support. The gate runs on macOS and Linux only. See Testing.
+- A security scan stage. v1 has no such stage and no setting for one.
+- A project whose tracker scope and repo sit on different hosts, for example Azure DevOps work items with a GitHub repo. See Projects.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Map: agents_farm v1 spec](https://github.com/kurokeita/agents_farm/issues/1), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)

@@ -7,7 +7,7 @@ A single-user factory that watches tracker work items and runs Claude agents on 
 ### Work items
 
 **Project**:
-One tracker scope paired with one local clone of a repo, with the settings its runs start from. The board shows one project at a time.
+One tracker scope paired with one local clone of a repo, with the settings its runs start from. The farm view shows one project at a time.
 _Avoid_: Repo, workspace, board (the board is a view of a project)
 
 **Tracker**:
@@ -52,7 +52,7 @@ A work item whose triage tag says a human must do it.
 A work item with a run in its triage stage.
 
 **Working**:
-A work item being implemented: it has a run past triage, or the tracker reports it in progress and no triage tag readies it.
+A work item being implemented: it has a run past triage, or the tracker reports it in progress and it carries no ready tag and no `needs-info` tag.
 
 **Drafted**:
 A work item with an open pull request that is still a draft.
@@ -64,7 +64,7 @@ A work item whose open pull requests are all published.
 A work item the tracker reports as completed.
 
 **Hidden**:
-A work item the tracker reports as removed or not planned, or whose triage tag is `wontfix`. It has no local state and does not appear on the board.
+A work item the tracker reports as removed, not planned or a duplicate, or whose triage tag is `wontfix`. It has no local state and does not appear on the farm.
 
 **Flag**:
 A fact about who is acting on a work item, shown on top of its local state: agent active, waiting on you, or no agent.
@@ -82,6 +82,9 @@ One step of the pipeline, such as triage or implement. A stage is never a local 
 One Claude process working one stage of a run. A stage may have several agents at once.
 _Avoid_: Session, worker
 
+**Stream log**:
+The file that holds every raw line one agent printed. A transcript is read from it.
+
 **Transcript**:
 The ordered record of one agent's messages, tool calls and your feedback, as you read it in the detail pane. Each agent has one transcript.
 _Avoid_: Log, history
@@ -90,7 +93,7 @@ _Avoid_: Log, history
 The factory assigning a work item to you when a run starts. The run remembers a claim it made, so the factory can release it.
 
 **Paused**:
-A run that has stopped at a stage and waits for you to retry or stop it. A paused run keeps its claim.
+A run that has stopped at a stage and waits for you to retry or stop it, or to continue it after a restart. A paused run keeps its claim.
 
 **Waiting**:
 A run you started that has not begun because no farmhand is free. Waiting runs start oldest first.
@@ -143,7 +146,7 @@ A gap between plots on a farm. Farmhands walk only in the lanes and never across
 _Avoid_: Path, road
 
 **Seed bag**:
-The board of work items that are not yet in progress: New, Needs-info, Ready-for-human and Ready-for-agent.
+The panel of work items that are not yet in progress: New, Needs-info, Ready-for-human and Ready-for-agent.
 _Avoid_: Backlog
 
 **Warehouse**:
@@ -156,14 +159,14 @@ _Avoid_: Drag, start
 ### Inbox
 
 **Inbox entry**:
-One thing that waits on you: a question, a notice or a proposed reply. An entry closes by its kind's own rule; you never dismiss one.
+One thing that waits on you: a question, a notice or a proposed reply. An entry closes by its kind's own rule. You dismiss only a notice that just informs.
 _Avoid_: Message, notification, alert
 
 **Question**:
 An inbox entry in which an agent asks you something and waits for the answer.
 
 **Notice**:
-An inbox entry in which the factory reports a condition, such as a paused run or a failed tracker login. A notice closes when the condition ends.
+An inbox entry in which the factory reports a condition, such as a paused run or a failed tracker login. A notice closes when the condition ends. A notice that just informs, such as a finished run, closes when you dismiss it.
 _Avoid_: Warning
 
 **Proposed reply**:
