@@ -9,41 +9,6 @@
 					}
 				]
 			}
-		],
-		"PreToolUse": [
-			{
-				"matcher": "AskUserQuestion|Bash",
-				"hooks": [
-					{
-						"type": "command",
-						"command": "test -f ~/.claude/hooks/commit-gate.py || python3 \"$CLAUDE_PROJECT_DIR\"/.agents/skills/git-commit/hooks/commit-gate.py",
-						"timeout": 10
-					}
-				]
-			}
-		],
-		"Stop": [
-			{
-				"hooks": [
-					{
-						"type": "command",
-						"command": "test -f ~/.claude/hooks/commit-gate.py || python3 \"$CLAUDE_PROJECT_DIR\"/.agents/skills/git-commit/hooks/commit-gate.py",
-						"timeout": 10
-					}
-				]
-			}
-		],
-		"PostToolUse": [
-			{
-				"matcher": "AskUserQuestion",
-				"hooks": [
-					{
-						"type": "command",
-						"command": "test -f ~/.claude/hooks/commit-gate.py || python3 \"$CLAUDE_PROJECT_DIR\"/.agents/skills/git-commit/hooks/commit-gate.py",
-						"timeout": 10
-					}
-				]
-			}
 		]
 	}
 }
