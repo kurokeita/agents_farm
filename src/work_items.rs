@@ -1,0 +1,343 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Issue {
+    number: u64,
+    title: String,
+    url: String,
+    state: String,
+    state_reason: Option<String>,
+    labels: Nodes<Label>,
+    assignees: Nodes<Account>,
+    closed_by_pull_requests_references: Nodes<PullRequest>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    data: PageData,
+}
+
+#[derive(Deserialize)]
+struct PageData {
+    viewer: Account,
+    repository: Repository,
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    issues: Nodes<Issue>,
+}
+
+/// Parses the `--slurp` output of the poll query, an array of pages, into work items.
+pub fn from_pages(json: &str) -> Result<Vec<WorkItem>, serde_json::Error> {
+    let pages: Vec<Page> = serde_json::from_str(json)?;
+    let me = pages
+        .first()
+        .map(|p| p.data.viewer.login.clone())
+        .unwrap_or_default();
+    Ok(pages
+        .into_iter()
+        .flat_map(|p| p.data.repository.issues.nodes)
+        .filter_map(|issue| derive(issue, &me))
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    login: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequest {
+    is_draft: bool,
+    state: String,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    New,
+    NeedsInfo,
+    ReadyForAgent,
+    ReadyForHuman,
+    Working,
+    Drafted,
+    ReadyForMerge,
+    Done,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    Mine,
+    Unassigned,
+    Other,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkItem {
+    number: u64,
+    title: String,
+    url: String,
+    labels: Vec<String>,
+    assignees: Vec<String>,
+    state: State,
+    owner: Owner,
+    no_agent: bool,
+}
+
+/// The rule list for GitHub, rows 0 to 3 and 6 to 10. Rows 4 and 5 need runs.
+/// `None` is Hidden: the work item appears nowhere.
+fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
+    let labels: Vec<String> = issue.labels.nodes.into_iter().map(|l| l.name).collect();
+    let assignees: Vec<String> = issue.assignees.nodes.into_iter().map(|a| a.login).collect();
+    let tagged = |tag: &str| labels.iter().any(|l| l == tag);
+    let closed = issue.state == "CLOSED";
+    let open_prs: Vec<&PullRequest> = issue
+        .closed_by_pull_requests_references
+        .nodes
+        .iter()
+        .filter(|pr| pr.state == "OPEN")
+        .collect();
+    let hidden = tagged("wontfix")
+        || (closed
+            && matches!(
+                issue.state_reason.as_deref(),
+                Some("NOT_PLANNED" | "DUPLICATE")
+            ));
+    if hidden {
+        return None;
+    }
+    let state = if closed {
+        State::Done
+    } else if open_prs.iter().any(|pr| pr.is_draft) {
+        State::Drafted
+    } else if !open_prs.is_empty() {
+        State::ReadyForMerge
+    } else if tagged("ready-for-human") {
+        State::ReadyForHuman
+    } else if tagged("ready-for-agent") {
+        State::ReadyForAgent
+    } else if tagged("needs-info") {
+        State::NeedsInfo
+    } else if !assignees.is_empty() {
+        State::Working
+    } else {
+        State::New
+    };
+    let owner = if assignees.iter().any(|a| a == me) {
+        Owner::Mine
+    } else if assignees.is_empty() {
+        Owner::Unassigned
+    } else {
+        Owner::Other
+    };
+    Some(WorkItem {
+        number: issue.number,
+        title: issue.title,
+        url: issue.url,
+        no_agent: state == State::Working,
+        labels,
+        assignees,
+        state,
+        owner,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn issue(
+        state: &str,
+        reason: Option<&str>,
+        labels: &[&str],
+        assignees: &[&str],
+        prs: &[(bool, &str)],
+    ) -> Issue {
+        serde_json::from_value(json!({
+            "number": 7, "title": "T", "url": "https://github.com/o/r/issues/7",
+            "state": state, "stateReason": reason,
+            "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
+            "assignees": {"nodes": assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
+            "closedByPullRequestsReferences": {"nodes": prs.iter()
+                .map(|(draft, state)| json!({"number": 1, "isDraft": draft, "state": state}))
+                .collect::<Vec<_>>()},
+        }))
+        .unwrap()
+    }
+
+    fn open(labels: &[&str], assignees: &[&str], prs: &[(bool, &str)]) -> Issue {
+        issue("OPEN", None, labels, assignees, prs)
+    }
+
+    fn state(issue: Issue) -> Option<State> {
+        derive(issue, "me").map(|w| w.state)
+    }
+
+    #[test]
+    fn row_0_closed_as_not_planned_or_duplicate_or_wontfix_is_hidden() {
+        assert_eq!(
+            state(issue("CLOSED", Some("NOT_PLANNED"), &[], &[], &[])),
+            None
+        );
+        assert_eq!(
+            state(issue("CLOSED", Some("DUPLICATE"), &[], &[], &[])),
+            None
+        );
+        assert_eq!(state(open(&["wontfix"], &[], &[])), None);
+    }
+
+    #[test]
+    fn row_1_closed_as_completed_or_with_no_reason_is_done() {
+        assert_eq!(
+            state(issue("CLOSED", Some("COMPLETED"), &[], &[], &[])),
+            Some(State::Done)
+        );
+        assert_eq!(
+            state(issue("CLOSED", None, &[], &[], &[])),
+            Some(State::Done)
+        );
+    }
+
+    #[test]
+    fn row_2_open_pull_requests_none_a_draft_is_ready_for_merge() {
+        assert_eq!(
+            state(open(&[], &[], &[(false, "OPEN")])),
+            Some(State::ReadyForMerge)
+        );
+    }
+
+    #[test]
+    fn row_3_any_open_draft_pull_request_is_drafted() {
+        assert_eq!(
+            state(open(&[], &[], &[(false, "OPEN"), (true, "OPEN")])),
+            Some(State::Drafted)
+        );
+    }
+
+    #[test]
+    fn rows_6_to_8_triage_tags() {
+        assert_eq!(
+            state(open(&["ready-for-human"], &[], &[])),
+            Some(State::ReadyForHuman)
+        );
+        assert_eq!(
+            state(open(&["ready-for-agent"], &[], &[])),
+            Some(State::ReadyForAgent)
+        );
+        assert_eq!(
+            state(open(&["needs-info"], &[], &[])),
+            Some(State::NeedsInfo)
+        );
+    }
+
+    #[test]
+    fn row_9_open_and_assigned_is_working_with_no_agent() {
+        let item = derive(open(&[], &["someone"], &[]), "me").unwrap();
+        assert_eq!((item.state, item.no_agent), (State::Working, true));
+    }
+
+    #[test]
+    fn row_10_everything_else_is_new() {
+        assert_eq!(state(open(&[], &[], &[])), Some(State::New));
+        assert_eq!(
+            state(open(&["needs-triage", "bug"], &[], &[])),
+            Some(State::New)
+        );
+        assert!(!derive(open(&[], &[], &[]), "me").unwrap().no_agent);
+    }
+
+    #[test]
+    fn hidden_outranks_done_and_pull_requests() {
+        assert_eq!(
+            state(issue("CLOSED", Some("COMPLETED"), &["wontfix"], &[], &[])),
+            None
+        );
+        assert_eq!(state(open(&["wontfix"], &[], &[(false, "OPEN")])), None);
+    }
+
+    #[test]
+    fn hard_evidence_beats_a_tag() {
+        assert_eq!(
+            state(issue(
+                "CLOSED",
+                Some("COMPLETED"),
+                &["needs-info"],
+                &[],
+                &[]
+            )),
+            Some(State::Done)
+        );
+        assert_eq!(
+            state(open(&["ready-for-agent"], &[], &[(true, "OPEN")])),
+            Some(State::Drafted)
+        );
+    }
+
+    #[test]
+    fn a_tag_beats_the_bare_tracker_state() {
+        assert_eq!(
+            state(open(&["needs-info"], &["me"], &[])),
+            Some(State::NeedsInfo)
+        );
+        assert_eq!(
+            state(open(&["ready-for-agent"], &["someone"], &[])),
+            Some(State::ReadyForAgent)
+        );
+    }
+
+    #[test]
+    fn several_triage_tags_the_furthest_wins() {
+        assert_eq!(
+            state(open(
+                &["needs-info", "ready-for-agent", "ready-for-human"],
+                &[],
+                &[]
+            )),
+            Some(State::ReadyForHuman)
+        );
+        assert_eq!(
+            state(open(&["needs-info", "ready-for-agent"], &[], &[])),
+            Some(State::ReadyForAgent)
+        );
+    }
+
+    #[test]
+    fn only_open_pull_requests_count() {
+        assert_eq!(
+            state(open(&[], &[], &[(false, "MERGED")])),
+            Some(State::New)
+        );
+        assert_eq!(
+            state(open(
+                &["needs-info"],
+                &[],
+                &[(true, "CLOSED"), (false, "OPEN")]
+            )),
+            Some(State::ReadyForMerge)
+        );
+    }
+
+    #[test]
+    fn ownership_is_mine_unassigned_or_other() {
+        let owner = |assignees: &[&str]| derive(open(&[], assignees, &[]), "me").unwrap().owner;
+        assert_eq!(owner(&[]), Owner::Unassigned);
+        assert_eq!(owner(&["someone"]), Owner::Other);
+        assert_eq!(owner(&["someone", "me"]), Owner::Mine);
+    }
+}

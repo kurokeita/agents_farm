@@ -6,7 +6,7 @@ use std::time::Duration;
 struct Host {
     child: Child,
     base: String,
-    _fakes: tempfile::TempDir,
+    fakes: tempfile::TempDir,
 }
 
 impl Host {
@@ -48,11 +48,14 @@ impl Host {
             .strip_prefix("listening on ")
             .unwrap_or_else(|| panic!("unexpected first line: {line:?}"))
             .to_string();
-        Host {
-            child,
-            base,
-            _fakes: fakes,
-        }
+        Host { child, base, fakes }
+    }
+
+    /// The fake rereads its scenario on every call; a rename swaps it in whole.
+    fn script(&self, scenario: &serde_json::Value) {
+        let next = self.fakes.path().join("next.json");
+        std::fs::write(&next, scenario.to_string()).unwrap();
+        std::fs::rename(next, self.fakes.path().join("scenario.json")).unwrap();
     }
 }
 
@@ -107,7 +110,7 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
     let snapshot: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(
         snapshot,
-        serde_json::json!({"farm": {"projects": []}, "inbox": []})
+        serde_json::json!({"farm": {"projects": [], "polls": {}}, "inbox": []})
     );
     assert_eq!(events[1].0, "heartbeat");
 }
@@ -492,4 +495,192 @@ async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
             .expect("stream ended");
         seen.push_str(std::str::from_utf8(&chunk).unwrap());
     }
+}
+
+const ISSUES_QUERY: &str = include_str!("../src/github_issues.graphql");
+// Recorded from this repository with a page size of 20, so the replay spans three pages.
+const RECORDED_ISSUES: &str = include_str!("../fakes/fixtures/github-issues-paged.json");
+
+fn poll_scenario(issues: &str, exit: i32) -> serde_json::Value {
+    let repo = "kurokeita/agents_farm";
+    let query = format!("query={ISSUES_QUERY}");
+    serde_json::json!({"gh": [
+        {"args": ["api", "graphql", "--paginate", "--slurp", "-f", "owner=kurokeita",
+                  "-f", "name=agents_farm", "-f", query],
+         "stdout": if exit == 0 { issues } else { "" },
+         "stderr": if exit == 0 { "" } else { "gh: HTTP 401: Bad credentials" }, "exit": exit},
+        {"args": ["issue", "list", "--repo", repo, "--state", "all", "--limit", "1", "--json", "number"],
+         "stdout": "[]"},
+        {"args": ["repo", "view", repo, "--json", "nameWithOwner"], "stdout": "{}"},
+    ]})
+}
+
+async fn poll_until(host: &Host, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let mut res = reqwest::get(format!("{}/api/events", host.base))
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let chunk = tokio::time::timeout_at(deadline, res.chunk())
+            .await
+            .expect("no matching snapshot")
+            .unwrap()
+            .expect("stream ended");
+        buf.push_str(std::str::from_utf8(&chunk).unwrap());
+        while let Some(end) = buf.find("\n\n") {
+            let block: String = buf.drain(..end + 2).collect();
+            let Some(data) = block.strip_prefix("event: snapshot\ndata: ") else {
+                continue;
+            };
+            let snapshot: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
+            let poll = snapshot["farm"]["polls"]
+                .as_object()
+                .and_then(|p| p.values().next().cloned());
+            if let Some(poll) = poll.filter(|p| done(p)) {
+                return poll;
+            }
+        }
+    }
+}
+
+fn item(poll: &serde_json::Value, number: u64) -> Option<&serde_json::Value> {
+    poll["workItems"]
+        .as_array()?
+        .iter()
+        .find(|w| w["number"] == number)
+}
+
+async fn add_this_repo(host: &Host) -> tempfile::TempDir {
+    let clone = clone_with_origin(Some("https://github.com/kurokeita/agents_farm.git"));
+    let (status, body) = send(
+        reqwest::Method::POST,
+        host,
+        "/api/projects",
+        &project_body(clone.path(), "https://github.com/kurokeita/agents_farm"),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    clone
+}
+
+#[tokio::test]
+async fn a_poll_derives_work_items_and_follows_changes_between_polls() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let _clone = add_this_repo(&host).await;
+
+    let poll = poll_until(&host, |p| p["workItems"].is_array()).await;
+
+    assert_eq!(poll["status"], "ok");
+    assert_eq!(poll["workItems"].as_array().unwrap().len(), 44);
+    let first = item(&poll, 1).unwrap();
+    assert_eq!(
+        (&first["state"], &first["owner"]),
+        (&"done".into(), &"unassigned".into())
+    );
+    let ticket = item(&poll, 38).unwrap();
+    assert_eq!(ticket["state"], "ready-for-agent");
+    assert_eq!(
+        ticket["title"],
+        "Poll a project into the seed bag and warehouse"
+    );
+    assert_eq!(item(&poll, 45).unwrap()["state"], "ready-for-human");
+    assert_eq!(item(&poll, 2).unwrap()["owner"], "mine");
+
+    let mut changed: serde_json::Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
+    for page in changed.as_array_mut().unwrap() {
+        for issue in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            match issue["number"].as_u64() {
+                Some(38) => issue["assignees"]["nodes"] = serde_json::json!([{"login": "someone"}]),
+                Some(39) => {
+                    issue["state"] = "CLOSED".into();
+                    issue["stateReason"] = "NOT_PLANNED".into();
+                }
+                _ => {}
+            }
+        }
+    }
+    host.script(&poll_scenario(&changed.to_string(), 0));
+
+    let poll = poll_until(&host, |p| item(p, 39).is_none()).await;
+    let ticket = item(&poll, 38).unwrap();
+    assert_eq!(
+        (&ticket["state"], &ticket["owner"]),
+        (&"ready-for-agent".into(), &"other".into())
+    );
+    assert_eq!(poll["workItems"].as_array().unwrap().len(), 43);
+
+    let db = std::fs::read(data.path().join("agents_farm.sqlite")).unwrap();
+    let db = String::from_utf8_lossy(&db);
+    assert!(
+        !db.contains("Poll a project into the seed bag"),
+        "tracker facts reached SQLite"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_poll_marks_the_data_stale_until_a_good_poll() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+
+    host.script(&poll_scenario(RECORDED_ISSUES, 1));
+    let poll = poll_until(&host, |p| p["status"] == "failed").await;
+    assert_eq!(
+        poll["workItems"].as_array().unwrap().len(),
+        44,
+        "items stay while stale"
+    );
+
+    host.script(&poll_scenario(RECORDED_ISSUES, 0));
+    poll_until(&host, |p| p["status"] == "ok").await;
+}
+
+#[tokio::test]
+async fn a_failed_first_poll_is_failed_not_waiting() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 1));
+    let _clone = add_this_repo(&host).await;
+
+    let poll = poll_until(&host, |p| p["status"] == "failed").await;
+    assert_eq!(poll["workItems"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn a_new_tracker_url_drops_the_old_work_items() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+
+    let (status, body) = send(
+        reqwest::Method::PUT,
+        &host,
+        "/api/projects/1",
+        &project_body(clone.path(), "https://github.com/acme/widgets"),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    // acme/widgets has no scripted poll, so its polls fail and nothing refills the items.
+    let poll = poll_until(&host, |p| p["status"] == "failed").await;
+    assert_eq!(poll["workItems"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn after_a_restart_the_first_poll_fills_the_work_items() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["workItems"].is_array()).await;
+    drop(host);
+
+    let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let poll = poll_until(&restarted, |p| p["workItems"].is_array()).await;
+    assert_eq!(poll["status"], "ok");
 }

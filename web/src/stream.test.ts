@@ -20,7 +20,7 @@ class FakeSource {
 	}
 }
 
-const snapshot = '{"farm":{"projects":[]},"inbox":[]}';
+const snapshot = '{"farm":{"projects":[],"polls":{}},"inbox":[]}';
 
 beforeEach(() => {
 	FakeSource.all = [];
@@ -38,7 +38,7 @@ test("snapshot marks the stream live and hands over the farm", () => {
 	openStream({ onSnapshot, onLive: live });
 	FakeSource.all[0].emit("snapshot", snapshot);
 	expect(onSnapshot).toHaveBeenCalledWith({
-		farm: { projects: [] },
+		farm: { projects: [], polls: {} },
 		inbox: [],
 	});
 	expect(live).toHaveBeenLastCalledWith(true);

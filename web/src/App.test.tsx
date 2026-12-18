@@ -1,7 +1,13 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { type Project, useFarm } from "./store";
+import { type Poll, type Project, useFarm, type WorkItem } from "./store";
 
 const widgets: Project = {
 	id: 1,
@@ -14,7 +20,11 @@ const widgets: Project = {
 const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 
 beforeEach(() => {
-	useFarm.setState({ live: true, farm: { projects: [] }, path: "/" });
+	useFarm.setState({
+		live: true,
+		farm: { polls: {}, projects: [] },
+		path: "/",
+	});
 	history.replaceState(null, "", "/");
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -86,7 +96,7 @@ test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 
 test("the top bar has one tab per project and the URL picks the open one", () => {
 	useFarm.setState({
-		farm: { projects: [widgets, gadgets] },
+		farm: { polls: {}, projects: [widgets, gadgets] },
 		path: "/projects/2",
 	});
 	render(<App reconnect={() => {}} />);
@@ -104,7 +114,10 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 });
 
 test("the plus opens an empty dialog to add a project", () => {
-	useFarm.setState({ farm: { projects: [widgets] }, path: "/projects/1" });
+	useFarm.setState({
+		farm: { polls: {}, projects: [widgets] },
+		path: "/projects/1",
+	});
 	render(<App reconnect={() => {}} />);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	expect(screen.getByRole("dialog", { name: "Add project" })).toBeVisible();
@@ -113,7 +126,7 @@ test("the plus opens an empty dialog to add a project", () => {
 
 test("the gear opens the dialog filled with the active project", () => {
 	useFarm.setState({
-		farm: { projects: [widgets, gadgets] },
+		farm: { polls: {}, projects: [widgets, gadgets] },
 		path: "/projects/2",
 	});
 	render(<App reconnect={() => {}} />);
@@ -125,7 +138,10 @@ test("the gear opens the dialog filled with the active project", () => {
 
 test("saving posts the project, opens its tab and closes the dialog", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({ farm: { projects: [gadgets] }, path: "/projects/2" });
+	useFarm.setState({
+		farm: { polls: {}, projects: [gadgets] },
+		path: "/projects/2",
+	});
 	render(<App reconnect={() => {}} />);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	fill("Name", "Widgets");
@@ -152,7 +168,10 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 
 test("editing puts to the project's own route", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({ farm: { projects: [widgets] }, path: "/projects/1" });
+	useFarm.setState({
+		farm: { polls: {}, projects: [widgets] },
+		path: "/projects/1",
+	});
 	render(<App reconnect={() => {}} />);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	fill("Name", "Renamed");
@@ -226,7 +245,10 @@ test("a refused save shows the reason and keeps the dialog open", async () => {
 });
 
 test("the dialog moves focus inside, closes on Escape and gives focus back", async () => {
-	useFarm.setState({ farm: { projects: [widgets] }, path: "/projects/1" });
+	useFarm.setState({
+		farm: { polls: {}, projects: [widgets] },
+		path: "/projects/1",
+	});
 	render(<App reconnect={() => {}} />);
 	const plus = screen.getByRole("button", { name: "Add project" });
 	plus.focus();
@@ -240,4 +262,100 @@ test("the dialog moves focus inside, closes on Escape and gives focus back", asy
 	fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	await waitFor(() => expect(plus).toHaveFocus());
+});
+
+function workItem(
+	number: number,
+	state: WorkItem["state"],
+	owner: WorkItem["owner"] = "unassigned",
+): WorkItem {
+	return {
+		number,
+		title: `Item ${number}`,
+		url: `https://github.com/acme/widgets/issues/${number}`,
+		labels: [],
+		assignees: owner === "unassigned" ? [] : ["someone"],
+		state,
+		owner,
+		noAgent: state === "working",
+	};
+}
+
+function polled(workItems: WorkItem[] | null, status: Poll["status"] = "ok") {
+	useFarm.setState({
+		farm: { projects: [widgets], polls: { "1": { status, workItems } } },
+		path: "/projects/1",
+	});
+	render(<App reconnect={() => {}} />);
+}
+
+test("the seed bag groups not-started work items and marks others' read-only", () => {
+	polled([
+		workItem(1, "new"),
+		workItem(2, "needs-info"),
+		workItem(3, "ready-for-human"),
+		workItem(4, "ready-for-agent", "other"),
+		workItem(5, "done"),
+		workItem(6, "working", "other"),
+		workItem(7, "drafted"),
+	]);
+	fireEvent.click(screen.getByRole("button", { name: "Seed bag" }));
+
+	const bag = screen.getByRole("dialog", { name: "Seed bag" });
+	const group = (name: string) => within(bag).getByRole("region", { name });
+	expect(group("New")).toHaveTextContent("#1 Item 1");
+	expect(group("Needs-info")).toHaveTextContent("#2 Item 2");
+	expect(group("Ready-for-human")).toHaveTextContent("#3 Item 3");
+	expect(group("Ready-for-agent")).toHaveTextContent("#4 Item 4");
+	expect(group("Ready-for-agent")).toHaveTextContent("read-only");
+	expect(group("New")).not.toHaveTextContent("read-only");
+	for (const absent of ["Item 5", "Item 6", "Item 7"]) {
+		expect(bag).not.toHaveTextContent(absent);
+	}
+});
+
+test("the warehouse lists Done work items, newest first, linked to the tracker", () => {
+	polled([
+		workItem(3, "done"),
+		workItem(9, "done", "other"),
+		workItem(4, "new"),
+	]);
+	fireEvent.click(screen.getByRole("button", { name: "Warehouse" }));
+
+	const rows = within(
+		screen.getByRole("dialog", { name: "Warehouse" }),
+	).getAllByRole("listitem");
+	expect(rows.map((r) => r.textContent)).toEqual([
+		"#9 Item 9read-only",
+		"#3 Item 3",
+	]);
+	expect(within(rows[1]).getByRole("link", { name: "#3" })).toHaveAttribute(
+		"href",
+		"https://github.com/acme/widgets/issues/3",
+	);
+});
+
+test("a failed poll shows the stale banner, the first poll too", () => {
+	polled(null, "failed");
+	expect(screen.getByRole("status")).toHaveTextContent("Tracker data is stale");
+});
+
+test("a good poll shows no banner", () => {
+	polled([]);
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("before the first poll the farm says it is waiting", () => {
+	polled(null, "waiting");
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Waiting for the first poll",
+	);
+});
+
+test("the toolbar carries a Source link to the product's repository", () => {
+	polled([]);
+	expect(screen.getByRole("link", { name: "Source" })).toHaveAttribute(
+		"href",
+		"https://github.com/kurokeita/agents_farm",
+	);
 });

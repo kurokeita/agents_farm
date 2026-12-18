@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -9,13 +11,17 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::broadcast;
 
+use crate::poll::{self, PollResult};
+
 pub struct AppState {
     db: Mutex<Connection>,
-    changes: broadcast::Sender<()>,
+    pub changes: broadcast::Sender<()>,
+    pub polls: Mutex<BTreeMap<i64, PollResult>>,
+    pub poll_interval: Duration,
 }
 
 impl AppState {
-    pub fn new(db: Connection) -> Arc<AppState> {
+    pub fn new(db: Connection, poll_interval: Duration) -> Arc<AppState> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -27,10 +33,26 @@ impl AppState {
             )",
         )
         .expect("create projects table");
-        Arc::new(AppState {
+        let state = Arc::new(AppState {
             db: Mutex::new(db),
             changes: broadcast::channel(16).0,
-        })
+            polls: Mutex::default(),
+            poll_interval,
+        });
+        for project in state.list() {
+            poll::start(&state, project.id, &project.tracker_url);
+        }
+        state
+    }
+
+    pub fn tracker_url(&self, id: i64) -> Option<String> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT tracker_url FROM projects WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
@@ -38,7 +60,8 @@ impl AppState {
     }
 
     pub fn snapshot(&self) -> String {
-        json!({"farm": {"projects": self.list()}, "inbox": []}).to_string()
+        let polls = self.polls.lock().unwrap().clone();
+        json!({"farm": {"projects": self.list(), "polls": polls}, "inbox": []}).to_string()
     }
 
     fn list(&self) -> Vec<Project> {
@@ -131,7 +154,7 @@ pub fn refuse(status: StatusCode, message: impl Into<String>) -> Failure {
 
 /// Splits a git remote or tracker URL into its host and `owner/repo` path.
 /// Handles `https://host/o/r(.git)`, `ssh://git@host/o/r.git` and `git@host:o/r.git`.
-fn host_and_path(url: &str) -> Option<(String, String)> {
+pub fn host_and_path(url: &str) -> Option<(String, String)> {
     let url = url.trim();
     let (host, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
@@ -162,14 +185,14 @@ async fn origin_url(clone_path: &str) -> Result<String, Failure> {
     }
 }
 
-async fn gh(args: &[&str]) -> Result<(), String> {
+pub async fn gh(args: &[&str]) -> Result<String, String> {
     let out = Command::new("gh")
         .args(args)
         .output()
         .await
         .map_err(|e| format!("could not run gh: {e}"))?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
 }
@@ -201,7 +224,7 @@ async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
 }
 
 async fn save(
-    state: &AppState,
+    state: &Arc<AppState>,
     id: Option<i64>,
     input: ProjectInput,
 ) -> Result<Json<Value>, Failure> {
@@ -250,7 +273,15 @@ async fn save(
     }
 
     let warning = auth_check(&tracker_repo, &origin_repo).await;
+    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
     let project = state.save(id, &input, &repo_url);
+    match old_tracker_url {
+        None => poll::start(state, project.id, &project.tracker_url),
+        Some(old) if old != project.tracker_url => {
+            poll::reset(state, project.id, &project.tracker_url)
+        }
+        Some(_) => {}
+    }
     let _ = state.changes.send(());
     Ok(Json(json!({"project": project, "warning": warning})))
 }
