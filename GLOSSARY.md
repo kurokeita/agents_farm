@@ -138,6 +138,10 @@ _Avoid_: Worker, character
 **Rest bed**:
 Where a farm shows the farmhands that are free right now.
 
+**Lane**:
+A gap between plots on a farm. Farmhands walk only in the lanes and never across a plot.
+_Avoid_: Path, road
+
 **Seed bag**:
 The board of work items that are not yet in progress: New, Needs-info, Ready-for-human and Ready-for-agent.
 _Avoid_: Backlog
