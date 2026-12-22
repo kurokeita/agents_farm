@@ -34,8 +34,24 @@ export type Poll = {
 	plots: (number | null)[];
 };
 
+export type BusyFarmhand = {
+	farmhand: number;
+	project: number;
+	workItem: number;
+	/** The run is paused or waits on the dev. */
+	waitingOnDev: boolean;
+	/** The first agent of a run that Plant started, so it fetches the seed on its way. */
+	planted: boolean;
+};
+
+export type Farmhands = { limit: number; busy: BusyFarmhand[] };
+
 export type Snapshot = {
-	farm: { projects: Project[]; polls: Record<string, Poll> };
+	farm: {
+		projects: Project[];
+		polls: Record<string, Poll>;
+		farmhands: Farmhands;
+	};
 	inbox: unknown[];
 };
 
@@ -45,7 +61,7 @@ type FarmState = Snapshot & {
 };
 
 export const useFarm = create<FarmState>(() => ({
-	farm: { projects: [], polls: {} },
+	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
 	live: false,
 	path: location.pathname,

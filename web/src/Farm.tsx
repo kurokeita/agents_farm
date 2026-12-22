@@ -1,17 +1,35 @@
 import { Button } from "@base-ui/react/button";
-import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import {
+	type CSSProperties,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { drawFarm } from "./drawFarm";
+import { drawFarmhands } from "./drawFarmhands";
+import { freeFarmhands, nextScene, plotsShown, type Scene } from "./farmhands";
 import {
 	BARN,
 	plotViews,
-	REST_BED,
 	type Rect,
+	restBedAt,
 	SCENE_WIDTH,
-	SHED,
 	sceneHeight,
+	shedAt,
 	signAt,
 } from "./scene";
-import type { Poll } from "./store";
+import type { Farmhands, Poll } from "./store";
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+function onMotionChange(changed: () => void) {
+	const query = matchMedia(REDUCED_MOTION);
+	query.addEventListener("change", changed);
+	return () => query.removeEventListener("change", changed);
+}
+const clock = () => performance.now() / 1000;
 
 const art = (size: number) => `calc(var(--art) * ${size})`;
 const placeAt = ({ x, y, w, h }: Rect): CSSProperties => ({
@@ -22,23 +40,65 @@ const placeAt = ({ x, y, w, h }: Rect): CSSProperties => ({
 });
 
 export function Farm({
+	project,
 	name,
 	poll,
+	farmhands,
 	seedsLabel,
 	warehouseLabel,
 	onOpen,
 }: {
+	project: number;
 	name: string;
 	poll: Poll | undefined;
+	farmhands: Farmhands;
 	seedsLabel: string;
 	warehouseLabel: string;
 	onOpen: (panel: "seeds" | "warehouse") => void;
 }) {
+	const { limit } = farmhands;
 	const canvas = useRef<HTMLCanvasElement>(null);
-	const plots = useMemo(() => plotViews(poll), [poll]);
+	const farmhandCanvas = useRef<HTMLCanvasElement>(null);
+	const scene = useRef<Scene | null>(null);
+	const [shown, setShown] = useState(0);
+	const still = useSyncExternalStore(
+		onMotionChange,
+		() => matchMedia(REDUCED_MOTION).matches,
+	);
+	const plots = useMemo(() => {
+		const views = plotViews(poll);
+		while (!still && views.length < shown) views.push(null);
+		return views;
+	}, [poll, shown, still]);
+	const height = sceneHeight(plots.length, limit);
+
 	useEffect(() => {
-		if (canvas.current) drawFarm(canvas.current, plots);
-	}, [plots]);
+		if (canvas.current) drawFarm(canvas.current, plots, limit);
+	}, [plots, limit]);
+
+	// Before the paint, so a plot that is still to be destroyed does not blink.
+	useLayoutEffect(() => {
+		const now = still ? 0 : clock();
+		const farm = { ...farmhands, project, plots: poll?.plots ?? [] };
+		scene.current = nextScene(scene.current, farm, now, still);
+		setShown(plotsShown(scene.current, now));
+		if (still && farmhandCanvas.current) {
+			drawFarmhands(farmhandCanvas.current, scene.current, now);
+		}
+	}, [farmhands, project, poll, still]);
+
+	useEffect(() => {
+		if (still) return;
+		let frame = requestAnimationFrame(function draw() {
+			const now = clock();
+			if (farmhandCanvas.current && scene.current) {
+				drawFarmhands(farmhandCanvas.current, scene.current, now);
+				setShown(plotsShown(scene.current, now));
+			}
+			frame = requestAnimationFrame(draw);
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [still]);
 
 	return (
 		<div className="world">
@@ -46,9 +106,7 @@ export function Farm({
 				ref={canvas}
 				role="img"
 				aria-label={`Farm of ${name}`}
-				style={{
-					aspectRatio: `${SCENE_WIDTH} / ${sceneHeight(plots.length)}`,
-				}}
+				style={{ aspectRatio: `${SCENE_WIDTH} / ${height}` }}
 			/>
 			<Button
 				className="place"
@@ -57,12 +115,14 @@ export function Farm({
 			>
 				<span className="name-sign">{warehouseLabel}</span>
 			</Button>
-			<div className="place" style={placeAt(REST_BED)}>
-				<span className="name-sign">Rest bed</span>
+			<div className="place" style={placeAt(restBedAt(limit))}>
+				<span className="name-sign">
+					{`Rest bed · ${freeFarmhands(farmhands).length} of ${limit}`}
+				</span>
 			</div>
 			<Button
 				className="place"
-				style={placeAt(SHED)}
+				style={placeAt(shedAt(limit))}
 				onClick={() => onOpen("seeds")}
 			>
 				<span className="name-sign">{seedsLabel}</span>
@@ -80,6 +140,12 @@ export function Farm({
 					</div>
 				</div>
 			))}
+			<canvas
+				ref={farmhandCanvas}
+				className="farmhands"
+				width={SCENE_WIDTH}
+				height={height}
+			/>
 		</div>
 	);
 }

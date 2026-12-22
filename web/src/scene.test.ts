@@ -1,6 +1,14 @@
 import { expect, test } from "vitest";
 import { CROPS } from "./cropArt";
-import { plotAt, plotViews, SHED, sceneHeight } from "./scene";
+import {
+	fieldAt,
+	plotAt,
+	plotViews,
+	pondAt,
+	restBedAt,
+	sceneHeight,
+	shedAt,
+} from "./scene";
 import type { WorkItem } from "./store";
 
 function workItem(
@@ -57,8 +65,22 @@ test("four plots to a row, and the scene grows downward", () => {
 	expect(new Set(spots.slice(0, 4).map((p) => p.y)).size).toBe(1);
 	expect(spots[4].x).toBe(spots[0].x);
 	expect(spots[4].y).toBeGreaterThan(spots[0].y);
-	expect(sceneHeight(40)).toBeGreaterThan(plotAt(39).y + plotAt(39).h);
-	expect(sceneHeight(1)).toBeGreaterThan(SHED.y + SHED.h);
+	expect(sceneHeight(40, 12)).toBeGreaterThan(plotAt(39).y + plotAt(39).h);
+});
+
+test("the rest bed wraps into more rows and pushes the pond and the shed down", () => {
+	expect(restBedAt(12).h).toBe(restBedAt(1).h);
+	for (const limit of [12, 13, 30, 62]) {
+		const bed = restBedAt(limit);
+		const pond = pondAt(limit);
+		const shed = shedAt(limit);
+		expect(bed.h).toBeGreaterThanOrEqual(Math.ceil(limit / 6) * 20);
+		expect(pond.y).toBeGreaterThan(bed.y + bed.h);
+		expect(shed.y).toBeGreaterThan(pond.y + pond.h);
+		const field = fieldAt(1, limit);
+		expect(field.y + field.h).toBeGreaterThan(shed.y + shed.h);
+		expect(sceneHeight(1, limit)).toBeGreaterThan(field.y + field.h);
+	}
 });
 
 test("all thirteen growth steps have their own drawing", () => {

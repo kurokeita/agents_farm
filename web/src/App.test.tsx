@@ -1,4 +1,5 @@
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -7,7 +8,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { type Poll, type Project, useFarm, type WorkItem } from "./store";
+import {
+	type Farmhands,
+	type Poll,
+	type Project,
+	useFarm,
+	type WorkItem,
+} from "./store";
 
 const widgets: Project = {
 	id: 1,
@@ -18,11 +25,12 @@ const widgets: Project = {
 	repoUrl: "https://github.com/acme/widgets.git",
 };
 const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
+const farmhands: Farmhands = { limit: 12, busy: [] };
 
 beforeEach(() => {
 	useFarm.setState({
 		live: true,
-		farm: { polls: {}, projects: [] },
+		farm: { farmhands, polls: {}, projects: [] },
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -96,7 +104,7 @@ test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 
 test("the top bar has one tab per project and the URL picks the open one", () => {
 	useFarm.setState({
-		farm: { polls: {}, projects: [widgets, gadgets] },
+		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
 		path: "/projects/2",
 	});
 	render(<App reconnect={() => {}} />);
@@ -115,7 +123,7 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 
 test("the plus opens an empty dialog to add a project", () => {
 	useFarm.setState({
-		farm: { polls: {}, projects: [widgets] },
+		farm: { farmhands, polls: {}, projects: [widgets] },
 		path: "/projects/1",
 	});
 	render(<App reconnect={() => {}} />);
@@ -126,7 +134,7 @@ test("the plus opens an empty dialog to add a project", () => {
 
 test("the gear opens the dialog filled with the active project", () => {
 	useFarm.setState({
-		farm: { polls: {}, projects: [widgets, gadgets] },
+		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
 		path: "/projects/2",
 	});
 	render(<App reconnect={() => {}} />);
@@ -139,7 +147,7 @@ test("the gear opens the dialog filled with the active project", () => {
 test("saving posts the project, opens its tab and closes the dialog", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
 	useFarm.setState({
-		farm: { polls: {}, projects: [gadgets] },
+		farm: { farmhands, polls: {}, projects: [gadgets] },
 		path: "/projects/2",
 	});
 	render(<App reconnect={() => {}} />);
@@ -169,7 +177,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 test("editing puts to the project's own route", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
 	useFarm.setState({
-		farm: { polls: {}, projects: [widgets] },
+		farm: { farmhands, polls: {}, projects: [widgets] },
 		path: "/projects/1",
 	});
 	render(<App reconnect={() => {}} />);
@@ -246,7 +254,7 @@ test("a refused save shows the reason and keeps the dialog open", async () => {
 
 test("the dialog moves focus inside, closes on Escape and gives focus back", async () => {
 	useFarm.setState({
-		farm: { polls: {}, projects: [widgets] },
+		farm: { farmhands, polls: {}, projects: [widgets] },
 		path: "/projects/1",
 	});
 	render(<App reconnect={() => {}} />);
@@ -288,6 +296,7 @@ function polled(
 ) {
 	useFarm.setState({
 		farm: {
+			farmhands,
 			projects: [widgets],
 			polls: { "1": { status, workItems, plots } },
 		},
@@ -300,6 +309,45 @@ function toolbarButton(name: string) {
 	const toolbar = document.querySelector<HTMLElement>(".toolbar");
 	return within(toolbar as HTMLElement).getByRole("button", { name });
 }
+
+test("the rest bed's sign counts the farmhands that are free across every farm", () => {
+	const agent = { workItem: 7, waitingOnDev: false, planted: true };
+	useFarm.setState({
+		farm: {
+			projects: [widgets, gadgets],
+			polls: {},
+			farmhands: {
+				limit: 12,
+				busy: [
+					{ ...agent, farmhand: 0, project: 1 },
+					{ ...agent, farmhand: 4, project: 2 },
+				],
+			},
+		},
+	});
+	render(<App reconnect={() => {}} />);
+	expect(screen.getByText("Rest bed · 10 of 12")).toBeVisible();
+});
+
+test.each([
+	["stays until a farmhand has destroyed it", false, 2],
+	["goes at once with reduced motion", true, 1],
+])("an emptied last plot %s", (_, reduced, plotsLeft) => {
+	vi.stubGlobal("matchMedia", () => ({
+		matches: reduced,
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	}));
+	const drafted = [workItem(40, "drafted"), workItem(41, "drafted")];
+	polled(drafted, "ok", [40, 41]);
+	const poll: Poll = { status: "ok", workItems: drafted, plots: [40] };
+	act(() =>
+		useFarm.setState({
+			farm: { farmhands, projects: [widgets], polls: { "1": poll } },
+		}),
+	);
+	expect(document.querySelectorAll(".plot-sign")).toHaveLength(plotsLeft);
+});
 
 test("the seed bag groups not-started work items and marks others' read-only", () => {
 	polled([

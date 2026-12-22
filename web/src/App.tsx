@@ -10,6 +10,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const projects = useFarm((s) => s.farm.projects);
 	const active = useFarm(activeProject);
 	const poll = useFarm((s) => (active ? s.farm.polls[active.id] : undefined));
+	const farmhands = useFarm((s) => s.farm.farmhands);
 	const items = poll?.workItems ?? [];
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
 	const [panel, setPanel] = useState<"seeds" | "warehouse" | null>(null);
@@ -75,8 +76,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				{active && (
 					<div className="scene">
 						<Farm
+							key={active.id}
+							project={active.id}
 							name={active.name}
 							poll={poll}
+							farmhands={farmhands}
 							seedsLabel={seedsLabel}
 							warehouseLabel={warehouseLabel}
 							onOpen={setPanel}

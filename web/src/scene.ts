@@ -26,15 +26,32 @@ export type Rect = { x: number; y: number; w: number; h: number };
 // Every size is in art pixels, one canvas pixel each. `.world` in pixel.css repeats SCENE_WIDTH.
 export const SCENE_WIDTH = 540;
 export const BARN: Rect = { x: 46, y: 34, w: 68, h: 58 };
-export const REST_BED: Rect = { x: 20, y: 130, w: 122, h: 52 };
-export const POND: Rect = { x: 44, y: 211, w: 72, h: 30 };
-export const SHED: Rect = { x: 56, y: 268, w: 48, h: 36 };
 
-const PLOTS_PER_ROW = 4;
+export const BEDS_PER_ROW = 6;
+export const BED_PITCH = 20;
+export const PLOTS_PER_ROW = 4;
 const ROW_PITCH = 68;
-const COLUMN_PITCH = 88;
-// Four rows reach down to the shed, so both paths always lead into the field.
-const MIN_FIELD_ROWS = 4;
+export const COLUMN_PITCH = 88;
+const FIELD_Y = 26;
+const FIELD_MARGIN = 10;
+
+export function restBedAt(limit: number): Rect {
+	const rows = Math.max(2, Math.ceil(limit / BEDS_PER_ROW));
+	return { x: 20, y: 130, w: 122, h: rows * BED_PITCH + 12 };
+}
+
+export function pondAt(limit: number): Rect {
+	const bed = restBedAt(limit);
+	return { x: 44, y: bed.y + bed.h + 29, w: 72, h: 30 };
+}
+
+export function shedAt(limit: number): Rect {
+	const pond = pondAt(limit);
+	return { x: 56, y: pond.y + pond.h + 27, w: 48, h: 36 };
+}
+
+export const BARN_GATE = BARN.y + BARN.h + 10;
+export const shedGateAt = (limit: number) => shedAt(limit).y + 24;
 
 export function plotAt(index: number): Rect {
 	return {
@@ -50,18 +67,24 @@ export function signAt(index: number): Rect {
 	return { x: plot.x - 18, y: plot.y + plot.h, w: 78, h: 20 };
 }
 
-export function fieldAt(plotCount: number): Rect {
-	const rows = Math.max(MIN_FIELD_ROWS, Math.ceil(plotCount / PLOTS_PER_ROW));
+export function fieldAt(plotCount: number, limit: number): Rect {
+	const shed = shedAt(limit);
+	// The field reaches down past the shed, so both paths always lead into it.
+	const besideShed = shed.y + shed.h - FIELD_Y - FIELD_MARGIN;
+	const rows = Math.max(
+		Math.ceil(besideShed / ROW_PITCH),
+		Math.ceil(plotCount / PLOTS_PER_ROW),
+	);
 	return {
 		x: 160,
-		y: 26,
-		w: PLOTS_PER_ROW * COLUMN_PITCH + 10,
-		h: rows * ROW_PITCH + 10,
+		y: FIELD_Y,
+		w: PLOTS_PER_ROW * COLUMN_PITCH + FIELD_MARGIN,
+		h: rows * ROW_PITCH + FIELD_MARGIN,
 	};
 }
 
-export function sceneHeight(plotCount: number): number {
-	const field = fieldAt(plotCount);
+export function sceneHeight(plotCount: number, limit: number): number {
+	const field = fieldAt(plotCount, limit);
 	return field.y + field.h + 40;
 }
 

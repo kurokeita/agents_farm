@@ -5,4 +5,8 @@ import { afterEach } from "vitest";
 // jsdom has no canvas drawing and logs an error on every call.
 HTMLCanvasElement.prototype.getContext = () => null;
 
+// jsdom has no media queries either: every one of them is off.
+window.matchMedia = () =>
+	Object.assign(new EventTarget(), { matches: false }) as MediaQueryList;
+
 afterEach(cleanup);

@@ -14,6 +14,8 @@ use tokio::sync::broadcast;
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
 
+const FARMHAND_LIMIT: usize = 12;
+
 pub struct AppState {
     db: Mutex<Connection>,
     pub changes: broadcast::Sender<()>,
@@ -91,7 +93,15 @@ impl AppState {
 
     pub fn snapshot(&self) -> String {
         let polls = self.polls.lock().unwrap().clone();
-        json!({"farm": {"projects": self.list(), "polls": polls}, "inbox": []}).to_string()
+        json!({
+            "farm": {
+                "projects": self.list(),
+                "polls": polls,
+                "farmhands": {"limit": FARMHAND_LIMIT, "busy": []},
+            },
+            "inbox": [],
+        })
+        .to_string()
     }
 
     fn list(&self) -> Vec<Project> {
