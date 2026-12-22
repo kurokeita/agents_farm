@@ -75,7 +75,7 @@ export function Farm({
 		const views: (PlotView | undefined)[] = plotViews(poll);
 		while (views.length < phases.length) views.push(null);
 		return views.map((view, i) => {
-			if (phases[i] === "unbuilt") return undefined;
+			if (phases[i] === "unbuilt" || phases[i] === "gone") return undefined;
 			return phases[i] === "unplanted" ? null : view;
 		});
 	}, [poll, phases]);
@@ -86,6 +86,7 @@ export function Farm({
 	}, [plots, limit]);
 
 	// Before the paint, so a plot that is still to be built or destroyed does not blink.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a farmhand done with one plot goes on to one that waits
 	useLayoutEffect(() => {
 		const now = still ? 0 : clock();
 		const farm = { ...farmhands, project, plots: poll?.plots ?? [] };
@@ -94,7 +95,7 @@ export function Farm({
 		if (still && farmhandCanvas.current) {
 			drawFarmhands(farmhandCanvas.current, scene.current, now);
 		}
-	}, [farmhands, project, poll, still]);
+	}, [farmhands, project, poll, still, joinedPhases]);
 
 	useEffect(() => {
 		if (still) return;
@@ -143,7 +144,7 @@ export function Farm({
 					className="place"
 					style={placeAt(signAt(i))}
 				>
-					{!phases[i]?.startsWith("un") && (
+					{(phases[i] ?? "shown") === "shown" && (
 						<div className="plot-sign" title={view?.title}>
 							{view && <b>{view.title}</b>}
 							<small>{view ? view.state : "Bare soil"}</small>

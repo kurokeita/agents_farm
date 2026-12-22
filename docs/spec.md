@@ -1822,8 +1822,8 @@ The farm is the v1 view of a project.
 - A paused run keeps its plot.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
 - An empty plot between two crops stays for reuse.
-- Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot is removed without one.
-- A plot is destroyed only after its leaving farmhand has stepped into the lane.
+- Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot stays until one is free. A plot never vanishes at once, except with reduced motion.
+- A plot is destroyed only after its leaving farmhand has stepped into the lane. It shrinks away in 1.2 seconds, from the bottom up, and its sign goes when that starts.
 - See Backend for how the plot list is stored.
 - A plot's place is not local state.
 
