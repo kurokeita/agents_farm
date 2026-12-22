@@ -1800,6 +1800,7 @@ The farm is the v1 view of a project.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
 - The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
+- Three fish circle in the pond, under the lily pads. Every nine seconds one of them, in turn, leaps out and leaves ripples. They carry no meaning. With reduced motion they stay still in the water.
 - The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
 - The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
@@ -1914,7 +1915,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - Switching farms drops a walk in flight. Coming back shows the current state, with no replay.
 - A farmhand walking toward a plot that vanishes turns back to the rest bed from where it is.
 - A farmhand still walking back is used first. When a new run or a new agent needs a farmhand and the free ones are mid-walk, one turns around in its lane and heads for the new plot, through the seed bag for a Plant.
-- The farmhands have a canvas of their own over the plot signs, redrawn on every frame. The scene under it is redrawn only when a snapshot arrives or a plot is built, planted or destroyed.
+- The farmhands share a canvas with the fish and lily pads of the pond. It lies over the plot signs and is redrawn on every frame. The scene under it is redrawn only when a snapshot arrives or a plot is built, planted or destroyed.
 - A farmhand whose plot goes before its agent ends walks off the farm by way of the rest bed. It does not show at rest until its agent ends.
 - With reduced motion set in the browser, farmhands show in place and nothing moves.
 
