@@ -1775,8 +1775,12 @@ The farm is the v1 view of a project.
 ### The scene
 
 - The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
+- The look follows variant N, Farm scene, of the `prototype/board-layout` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
-- The scene holds a fenced field of plots, the rest bed, a barn and a shed.
+- The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
+- The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
+- The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
+- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
 - The field has four plots to a row and grows downward.
 - Plots are not grouped by local state.
@@ -1790,7 +1794,7 @@ The farm is the v1 view of a project.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
-- A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent".
+- A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
 - A bubble with a `!` above a plot means the run waits on the dev.
 - A rework run that waits for a farmhand shows as waiting on its plot.

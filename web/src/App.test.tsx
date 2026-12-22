@@ -7,7 +7,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { BARN, REST_BED, SCENE_WIDTH, SHED, sceneHeight } from "./scene";
 import { type Poll, type Project, useFarm, type WorkItem } from "./store";
 
 const widgets: Project = {
@@ -282,15 +281,24 @@ function workItem(
 	};
 }
 
-function polled(workItems: WorkItem[] | null, status: Poll["status"] = "ok") {
+function polled(
+	workItems: WorkItem[] | null,
+	status: Poll["status"] = "ok",
+	plots: Poll["plots"] = [null],
+) {
 	useFarm.setState({
 		farm: {
 			projects: [widgets],
-			polls: { "1": { status, workItems, plots: [null] } },
+			polls: { "1": { status, workItems, plots } },
 		},
 		path: "/projects/1",
 	});
 	render(<App reconnect={() => {}} />);
+}
+
+function toolbarButton(name: string) {
+	const toolbar = document.querySelector<HTMLElement>(".toolbar");
+	return within(toolbar as HTMLElement).getByRole("button", { name });
 }
 
 test("the seed bag groups not-started work items and marks others' read-only", () => {
@@ -303,7 +311,7 @@ test("the seed bag groups not-started work items and marks others' read-only", (
 		workItem(6, "working", "other"),
 		workItem(7, "drafted"),
 	]);
-	fireEvent.click(screen.getByRole("button", { name: "Seed bag" }));
+	fireEvent.click(toolbarButton("Seed bag · 4"));
 
 	const bag = screen.getByRole("dialog", { name: "Seed bag" });
 	const group = (name: string) => within(bag).getByRole("region", { name });
@@ -324,7 +332,7 @@ test("the warehouse lists Done work items, newest first, linked to the tracker",
 		workItem(9, "done", "other"),
 		workItem(4, "new"),
 	]);
-	fireEvent.click(screen.getByRole("button", { name: "Warehouse" }));
+	fireEvent.click(toolbarButton("Warehouse · 2"));
 
 	const rows = within(
 		screen.getByRole("dialog", { name: "Warehouse" }),
@@ -339,24 +347,31 @@ test("the warehouse lists Done work items, newest first, linked to the tracker",
 	);
 });
 
-test("clicking the barn and the shed opens their panels at any canvas size", () => {
-	polled([]);
-	const farm = screen.getByRole("img", { name: "Farm of Widgets" });
-	vi.spyOn(farm, "getBoundingClientRect").mockReturnValue(
-		new DOMRect(10, 20, SCENE_WIDTH * 2, sceneHeight(1) * 2),
-	);
-	const click = (at: { x: number; y: number }) =>
-		fireEvent.click(farm, {
-			clientX: 10 + (at.x + 5) * 2,
-			clientY: 20 + (at.y + 5) * 2,
-		});
-
-	click(REST_BED);
-	expect(screen.queryByRole("dialog")).toBeNull();
-	click(BARN);
+test("clicking the barn opens the warehouse", () => {
+	polled([workItem(3, "done")]);
+	const farm = within(screen.getByRole("main"));
+	fireEvent.click(farm.getAllByRole("button", { name: "Warehouse · 1" })[0]);
 	expect(screen.getByRole("dialog", { name: "Warehouse" })).toBeVisible();
-	click(SHED);
+});
+
+test("clicking the shed opens the seed bag", () => {
+	polled([workItem(1, "new"), workItem(2, "needs-info"), workItem(3, "done")]);
+	const farm = within(screen.getByRole("main"));
+	fireEvent.click(farm.getAllByRole("button", { name: "Seed bag · 2" })[0]);
 	expect(screen.getByRole("dialog", { name: "Seed bag" })).toBeVisible();
+});
+
+test("each plot has a sign with its work item, or says bare soil", () => {
+	polled([workItem(9, "working")], "ok", [9, null]);
+	expect(screen.getByText("#9 Item 9")).toBeVisible();
+	expect(screen.getByText("Working · no agent")).toBeVisible();
+	expect(screen.getAllByText("Bare soil")).toHaveLength(1);
+});
+
+test("the seed bag and warehouse show no count before the first poll", () => {
+	polled(null, "waiting");
+	expect(screen.getAllByRole("button", { name: "Seed bag" })).toHaveLength(2);
+	expect(screen.getAllByRole("button", { name: "Warehouse" })).toHaveLength(2);
 });
 
 test("a failed poll shows the stale banner, the first poll too", () => {
@@ -376,10 +391,12 @@ test("before the first poll the farm says it is waiting", () => {
 	);
 });
 
-test("the toolbar carries a Source link to the product's repository", () => {
+test("the toolbar's Source link opens the product's repository in a new tab", () => {
 	polled([]);
-	expect(screen.getByRole("link", { name: "Source" })).toHaveAttribute(
+	const source = screen.getByRole("link", { name: "Source" });
+	expect(source).toHaveAttribute(
 		"href",
 		"https://github.com/kurokeita/agents_farm",
 	);
+	expect(source).toHaveAttribute("target", "_blank");
 });

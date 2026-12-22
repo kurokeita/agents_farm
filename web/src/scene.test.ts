@@ -1,15 +1,6 @@
 import { expect, test } from "vitest";
 import { CROPS } from "./cropArt";
-import {
-	BARN,
-	buildingAt,
-	plotAt,
-	plotViews,
-	REST_BED,
-	SHED,
-	sceneHeight,
-	signTitle,
-} from "./scene";
+import { plotAt, plotViews, SHED, sceneHeight } from "./scene";
 import type { WorkItem } from "./store";
 
 function workItem(
@@ -70,33 +61,8 @@ test("four plots to a row, and the scene grows downward", () => {
 	expect(sceneHeight(1)).toBeGreaterThan(SHED.y + SHED.h);
 });
 
-test("the barn opens the warehouse and the shed opens the seed bag", () => {
-	const center = (b: { x: number; y: number; w: number; h: number }) =>
-		buildingAt(b.x + b.w / 2, b.y + b.h / 2);
-	expect(center(BARN)).toBe("warehouse");
-	expect(center(SHED)).toBe("seeds");
-	expect(center(REST_BED)).toBeNull();
-	expect(center(plotAt(0))).toBeNull();
-});
-
 test("all thirteen growth steps have their own drawing", () => {
 	const drawings = Object.values(CROPS).map((crop) => JSON.stringify(crop));
 	expect(drawings).toHaveLength(13);
 	expect(new Set(drawings).size).toBe(13);
-});
-
-test("a sign title wraps on a word and cuts what does not fit two lines", () => {
-	expect(signTitle("#1 Short", 12)).toEqual(["#1 Short", ""]);
-	expect(signTitle("#1 Add the barn door", 12)).toEqual([
-		"#1 Add the",
-		"barn door",
-	]);
-	expect(signTitle("#1 Add the barn door and roof", 12)).toEqual([
-		"#1 Add the",
-		"barn door a…",
-	]);
-	expect(signTitle("Donaudampfschifffahrt", 12)).toEqual([
-		"Donaudampfsc",
-		"hifffahrt",
-	]);
 });

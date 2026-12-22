@@ -23,46 +23,46 @@ export type PlotView = {
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
-// Every size is in art pixels; the canvas shows one art pixel as SCALE CSS pixels.
-export const SCALE = 3;
-export const SCENE_WIDTH = 440;
-export const BARN: Rect = { x: 18, y: 18, w: 70, h: 60 };
-export const REST_BED: Rect = { x: 12, y: 100, w: 82, h: 44 };
-export const SHED: Rect = { x: 30, y: 168, w: 46, h: 38 };
+// Every size is in art pixels, one canvas pixel each. `.world` in pixel.css repeats SCENE_WIDTH.
+export const SCENE_WIDTH = 540;
+export const BARN: Rect = { x: 46, y: 34, w: 68, h: 58 };
+export const REST_BED: Rect = { x: 20, y: 130, w: 122, h: 52 };
+export const POND: Rect = { x: 44, y: 211, w: 72, h: 30 };
+export const SHED: Rect = { x: 56, y: 268, w: 48, h: 36 };
 
 const PLOTS_PER_ROW = 4;
-const PLOT_PITCH = 78;
+const ROW_PITCH = 68;
+const COLUMN_PITCH = 88;
+// Four rows reach down to the shed, so both paths always lead into the field.
+const MIN_FIELD_ROWS = 4;
 
 export function plotAt(index: number): Rect {
 	return {
-		x: 122 + (index % PLOTS_PER_ROW) * PLOT_PITCH,
-		y: 34 + Math.floor(index / PLOTS_PER_ROW) * PLOT_PITCH,
-		w: 58,
-		h: 28,
+		x: 182 + (index % PLOTS_PER_ROW) * COLUMN_PITCH,
+		y: 48 + Math.floor(index / PLOTS_PER_ROW) * ROW_PITCH,
+		w: 56,
+		h: 30,
 	};
 }
 
 export function signAt(index: number): Rect {
 	const plot = plotAt(index);
-	return { x: plot.x - 8, y: plot.y + plot.h + 3, w: 74, h: 23 };
+	return { x: plot.x - 18, y: plot.y + plot.h, w: 78, h: 20 };
 }
 
 export function fieldAt(plotCount: number): Rect {
-	const rows = Math.ceil(plotCount / PLOTS_PER_ROW);
-	return { x: 108, y: 20, w: 324, h: rows * PLOT_PITCH + 6 };
+	const rows = Math.max(MIN_FIELD_ROWS, Math.ceil(plotCount / PLOTS_PER_ROW));
+	return {
+		x: 160,
+		y: 26,
+		w: PLOTS_PER_ROW * COLUMN_PITCH + 10,
+		h: rows * ROW_PITCH + 10,
+	};
 }
 
 export function sceneHeight(plotCount: number): number {
 	const field = fieldAt(plotCount);
-	return Math.max(SHED.y + SHED.h, field.y + field.h) + 16;
-}
-
-export function buildingAt(x: number, y: number): "warehouse" | "seeds" | null {
-	const inside = (r: Rect) =>
-		x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-	if (inside(BARN)) return "warehouse";
-	if (inside(SHED)) return "seeds";
-	return null;
+	return field.y + field.h + 40;
 }
 
 const IN_PROGRESS: Partial<
@@ -92,15 +92,4 @@ export function plotViews(poll: Poll | undefined): PlotView[] {
 			state: item.noAgent ? `${growth.label} · no agent` : growth.label,
 		};
 	});
-}
-
-export function signTitle(title: string, width: number): [string, string] {
-	if (title.length <= width) return [title, ""];
-	const space = title.lastIndexOf(" ", width);
-	const end = space > 0 ? space : width;
-	const rest = title.slice(end).trim();
-	return [
-		title.slice(0, end),
-		rest.length <= width ? rest : `${rest.slice(0, width - 1)}…`,
-	];
 }

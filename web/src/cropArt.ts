@@ -1,125 +1,60 @@
 import type { GrowthStep } from "./scene";
 
-export type Crop = { rows: string[]; fruit?: string };
-
-// One character is one art pixel and "." is see-through. "f" takes the crop's own fruit color.
-// An empty comment after a first row stops the formatter from joining the rows.
+// One character is one art pixel and "." is see-through.
 export const CROP_COLORS: Record<string, string> = {
-	s: "#3f7d2c",
-	l: "#5da83c",
-	h: "#8fd05a",
-	k: "#8a6136",
-	r: "#d8402f",
-	q: "#f0705a",
-	w: "#c48a4a",
-	d: "#7d4f25",
-	o: "#4a2c14",
-	y: "#f2c14e",
+	s: "#3f8a2e",
+	l: "#6fbf45",
+	m: "#57a83a",
+	r: "#e0513c",
+	k: "#b8962e",
+	y: "#f0cf5a",
+	w: "#fff2a8",
+	d: "#5c3a1c",
+	c: "#b5803f",
+	g: "#e9c34a",
 };
 
-const SPROUT = [
-	"..h..", //
+const PLANT = [
 	"..l..",
+	".ls..",
+	"..sl.",
+	"mms..",
+	"..smm",
+	"..s..",
+	"..s..",
 	"..s..",
 ];
-const SEEDLING = [
-	"hl.lh", //
-	".lsl.",
-	"..s..",
-	"..s..",
-];
-const YOUNG = [
-	"...h...", //
-	".hlsl..",
-	"...slh.",
-	"hl.s...",
-	".lls...",
-	"...s...",
-	"...s...",
-];
-const TALL = [
-	"....h....",
-	"..hlsl...",
-	"....slh..",
-	".hl.s....",
-	"..llsl...",
-	"....sllh.",
-	"hll.s....",
-	".llls....",
-	"....s....",
-	"....s....",
-];
-const BUSHY = [
-	".....h.....",
-	"...hlslh...",
-	"..hllsll...",
-	"....lslllh.",
-	".hlllsl....",
-	"..lllslll..",
-	"....lsllllh",
-	"hllllsll...",
-	".llllsllll.",
-	"...llsll...",
-	".....s.....",
-	".....s.....",
-];
-const FULL = [
-	"......kh.....",
-	"....hlklh....",
-	"..hllfkll....",
-	"...llfklllh..",
-	".hlll.kllffl.",
-	"..lffllllffl.",
-	"..lffllkll...",
-	"hllllllklllh.",
-	".lllffl.llll.",
-	"..llffllllffh",
-	"hlllllklllffl",
-	".lll.lkllll..",
-	"......k......",
-	"......k......",
-];
-const OPEN_CRATE = [
-	"......h....h.....",
-	"...qr.srqr.sqr...",
-	"..qrrrqrrrrqrrr..",
-	".orrrrrrrrrrrrro.",
-	"ooooooooooooooooo",
-	"owwwwwwwwwwwwwwwo",
-	"odddddddddddddddo",
-	"owwwwwwwwwwwwwwwo",
-	"odddddddddddddddo",
-	"owwwwwwwwwwwwwwwo",
-	"ooooooooooooooooo",
-];
-const CLOSED_CRATE = [
-	"......yy.yy......",
-	".....y..y..y.....",
-	"......yyyyy......",
-	"ooooooooyoooooooo",
-	"owwwwwwwywwwwwwwo",
-	"ooooooooyoooooooo",
-	"owdwwwwwywwwwwdwo",
-	"owwdwwwwywwwwdwwo",
-	"oyyyyyyyyyyyyyyyo",
-	"owwwwdwwywwdwwwwo",
-	"owwwwwdwywdwwwwwo",
-	"owwwwwwdydwwwwwwo",
-	"ooooooooooooooooo",
+const plant = (height: number, ...flower: string[]) => [
+	...flower,
+	...PLANT.slice(0, height),
 ];
 
-export const CROPS: Record<GrowthStep, Crop> = {
-	triage: { rows: SPROUT },
-	verify: { rows: SEEDLING },
-	implement: { rows: YOUNG },
-	"browser-check": { rows: TALL },
-	simplify: { rows: BUSHY },
-	review: { rows: FULL, fruit: CROP_COLORS.l },
-	judge: { rows: FULL, fruit: "#d9e8a0" },
-	fix: { rows: FULL, fruit: "#ffe45c" },
-	"final-browser-check": { rows: FULL, fruit: "#2f6b27" },
-	"draft-pr": { rows: FULL, fruit: "#f08a2c" },
-	summary: { rows: FULL, fruit: CROP_COLORS.r },
-	drafted: { rows: OPEN_CRATE },
-	"ready-for-merge": { rows: CLOSED_CRATE },
+const WHEAT = [
+	"..w..",
+	".yyy.",
+	".yyy.",
+	".yyy.",
+	"..k..",
+	"..k..",
+	"..k..",
+	"..k..",
+	"..k..",
+	"..k..",
+];
+const CRATE = [".gggg.", "dggggd", "dccccd", "dccccd", "dccccd", "dddddd"];
+
+export const CROPS: Record<GrowthStep, string[]> = {
+	triage: plant(1),
+	verify: plant(2),
+	implement: plant(3),
+	"browser-check": plant(4),
+	simplify: plant(5),
+	review: plant(6),
+	judge: plant(7),
+	fix: plant(8),
+	"final-browser-check": plant(8, "..r.."),
+	"draft-pr": plant(8, ".rrr."),
+	summary: plant(8, ".rrr.", ".rrr."),
+	drafted: WHEAT,
+	"ready-for-merge": CRATE,
 };

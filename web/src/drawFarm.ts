@@ -2,30 +2,25 @@ import { CROP_COLORS, CROPS } from "./cropArt";
 import {
 	BARN,
 	fieldAt,
-	type GrowthStep,
 	type PlotView,
+	POND,
 	plotAt,
 	REST_BED,
 	type Rect,
-	SCALE,
 	SCENE_WIDTH,
 	SHED,
 	sceneHeight,
-	signAt,
-	signTitle,
 } from "./scene";
 
 type Pen = CanvasRenderingContext2D;
 
-const INK = "#2b1d0e";
-const PAPER = "#f4e4bc";
-const WOOD = ["#a06a3a", "#8f5c30"];
-const WOOD_DARK = "#5f3c1e";
-const BARN_RED = ["#b5452f", "#a53c28"];
-const ROOF = ["#6e4630", "#5d3a27"];
-const STRAW = ["#d9b95c", "#c7a448", "#ecd07c"];
-const GRASS = ["#4f8033", "#669c43", "#78ad4e"];
-const SOIL = ["#7a4e2b", "#6a4224"];
+const SHADOW = "rgba(20,32,10,.35)";
+const TRIM = "#f3ead8";
+const POST = "#3a2616";
+const RAIL = "#6f4c2c";
+const DARK = "#2d1a10";
+const STRAW = "#e0b64e";
+const LEAF_DARK = "#1f4d1d";
 
 function box(
 	g: Pen,
@@ -36,123 +31,227 @@ function box(
 	color: string,
 ) {
 	g.fillStyle = color;
-	g.fillRect(x, y, w, h);
+	g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
-function speckle(g: Pen, area: Rect, colors: string[], spacing: number) {
-	const count = Math.floor((area.w * area.h) / spacing);
-	let seed = 1;
-	const next = (limit: number) => {
-		seed = (seed * 48271) % 2147483647;
-		return seed % limit;
-	};
-	for (let i = 0; i < count; i++) {
-		const x = area.x + next(area.w - 1);
-		const y = area.y + next(area.h);
-		box(g, x, y, 2, 1, colors[i % colors.length]);
+function oval(
+	g: Pen,
+	cx: number,
+	cy: number,
+	rx: number,
+	ry: number,
+	color: string,
+) {
+	for (let y = -ry; y <= ry; y++) {
+		const half = Math.round(rx * Math.sqrt(Math.max(0, 1 - (y / ry) ** 2)));
+		box(g, cx - half, cy + y, half * 2, 1, color);
 	}
 }
 
-function planks(
+// Seeded, so the scene looks the same on every redraw.
+function randomFrom(seed: number) {
+	let state = seed;
+	return () => {
+		state = (state * 48271) % 2147483647;
+		return state / 2147483647;
+	};
+}
+
+function speckle(
 	g: Pen,
-	x: number,
-	y: number,
-	w: number,
-	h: number,
+	{ x, y, w, h }: Rect,
+	size: number,
+	spacing: number,
 	colors: string[],
 ) {
-	for (let i = 0; i < w; i += 4) {
-		box(g, x + i, y, Math.min(4, w - i), h, colors[(i / 4) % colors.length]);
+	const random = randomFrom(x * 31 + y + 7);
+	for (let i = 0; i < (w * h) / spacing; i++) {
+		const color = colors[i % colors.length];
+		box(g, x + random() * (w - size), y + random() * (h - 1), size, 1, color);
 	}
 }
 
-function roof(g: Pen, x: number, y: number, w: number, h: number) {
-	for (let row = 0; row < h; row++) {
-		const inset = h - 1 - row;
-		box(g, x + inset, y + row, w - inset * 2, 1, INK);
-		box(
-			g,
-			x + inset + 1,
-			y + row,
-			w - inset * 2 - 2,
-			1,
-			ROOF[Math.floor(row / 3) % 2],
-		);
+function planks(g: Pen, { x, y, w, h }: Rect, colors: string[]) {
+	for (let i = 0; i * 4 < w; i++) {
+		box(g, x + i * 4, y, Math.min(4, w - i * 4), h, colors[i % 2]);
 	}
-	box(g, x, y + h, w, 2, INK);
+}
+
+function drawMeadow(g: Pen, height: number) {
+	const meadow = { x: 0, y: 0, w: SCENE_WIDTH, h: height };
+	box(g, 0, 0, SCENE_WIDTH, height, "#5d8c38");
+	speckle(g, meadow, 1, 20, ["#527d31", "#6a9a41", "#74a849", "#4b732d"]);
+	speckle(g, meadow, 2, 42, ["#6a9a41", "#527d31", "#74a849", "#4b732d"]);
+	const random = randomFrom(5);
+	const petals = ["#f4f1e8", "#f5c542", "#f59cc0", "#b9d9ff"];
+	for (let i = 0; i < 110; i++) {
+		const x = random() * SCENE_WIDTH;
+		const y = random() * height;
+		box(g, x, y, 1, 2, "#3f7a2a");
+		box(g, x, y - 1, 1, 1, petals[i % 4]);
+	}
+}
+
+function drawTree(g: Pen, x: number, y: number, r: number) {
+	oval(g, x + 2, y + r, r + 1, 3, SHADOW);
+	box(g, x - 2, y + r - 6, 4, 7, "#4a3222");
+	const crown = [
+		[0, 0, 1],
+		[-0.5, 0.1, 0.65],
+		[0.5, 0.1, 0.65],
+		[0, -0.5, 0.65],
+	];
+	const light = [
+		[-0.15, -0.2, 0.7],
+		[-0.55, 0, 0.4],
+		[0.4, -0.1, 0.4],
+	];
+	const leaves = (puffs: number[][], grow: number, color: string) => {
+		for (const [dx, dy, size] of puffs) {
+			const radius = r * size + grow;
+			oval(g, x + dx * r, y + dy * r, radius, radius, color);
+		}
+	};
+	leaves(crown, 1, LEAF_DARK);
+	leaves(crown, 0, "#2f6b27");
+	leaves(light, 0, "#3f8a31");
+	oval(g, x - r * 0.3, y - r * 0.45, r * 0.3, r * 0.25, "#5aa63f");
+}
+
+function drawForest(g: Pen, height: number) {
+	const random = randomFrom(11);
+	const trees: Rect[] = [];
+	const plant = (x: number, y: number) => {
+		const r = Math.round(9 + random() * 3);
+		trees.push({ x: Math.round(x), y: Math.round(y), w: r, h: r });
+	};
+	for (let x = 4; x < SCENE_WIDTH; x += 15) {
+		plant(x + random() * 6, 6 + random() * 5);
+		plant(x + random() * 6, height - 8 - random() * 5);
+	}
+	for (let y = 22; y < height - 16; y += 16) {
+		plant(5 + random() * 5, y + random() * 5);
+		plant(SCENE_WIDTH - 6 - random() * 5, y + random() * 5);
+	}
+	trees.sort((a, b) => a.y - b.y);
+	for (const tree of trees) drawTree(g, tree.x, tree.y, tree.w);
+}
+
+function drawPath(g: Pen, path: Rect) {
+	const { x, y, w, h } = path;
+	box(g, x - 1, y - 1, w + 2, h + 2, "#7f6a3d");
+	box(g, x, y, w, h, "#b69866");
+	speckle(g, path, 2, 9, ["#9a7f50", "#cdb07c"]);
 }
 
 function drawBarn(g: Pen) {
 	const { x, y, w, h } = BARN;
-	const wall = y + 24;
-	box(g, x + 3, wall, w - 6, y + h - wall, INK);
-	planks(g, x + 4, wall, w - 8, y + h - wall - 1, BARN_RED);
-	roof(g, x, y, w, 22);
-	box(g, x + w / 2 - 6, y + 9, 12, 9, PAPER);
-	box(g, x + w / 2 - 5, y + 10, 10, 7, INK);
-	box(g, x + w / 2 - 5, y + 14, 10, 3, STRAW[0]);
-
-	const door = { x: x + w / 2 - 14, y: y + h - 29, w: 28, h: 28 };
-	box(g, door.x - 1, door.y - 1, door.w + 2, door.h + 1, PAPER);
-	box(g, door.x, door.y, door.w, door.h, "#7d2b1c");
-	for (let i = 0; i < door.h; i++) {
-		box(g, door.x + i, door.y + i, 1, 1, PAPER);
-		box(g, door.x + door.w - 1 - i, door.y + i, 1, 1, PAPER);
+	const middle = x + w / 2;
+	const wall = { x, y: y + 20, w, h: h - 20 };
+	oval(g, middle + 3, y + h + 1, w / 2 + 6, 4, SHADOW);
+	box(g, wall.x, wall.y, wall.w, wall.h, "#3a1410");
+	planks(g, { x: x + 1, y: wall.y, w: w - 2, h: wall.h - 1 }, [
+		"#b74c34",
+		"#a8432f",
+	]);
+	box(g, x + 1, wall.y, 2, wall.h - 1, "#efe4cf");
+	box(g, x + w - 3, wall.y, 2, wall.h - 1, "#d6c8ad");
+	for (let row = 0; row < 20; row++) {
+		const inset = Math.round((20 - row) * 0.9);
+		const color = row % 3 === 2 ? "#3d1b15" : "#6a3024";
+		box(g, x - 3 + inset, y + row, w + 6 - inset * 2, 1, color);
 	}
-	box(g, door.x + door.w / 2 - 1, door.y, 2, door.h, PAPER);
+	box(g, x - 3, wall.y - 1, w + 6, 1, TRIM);
+	box(g, middle - 6, y + 7, 12, 9, TRIM);
+	box(g, middle - 5, y + 8, 10, 7, DARK);
+	box(g, middle - 5, y + 12, 10, 3, STRAW);
+
+	const door = { x: middle - 12, y: wall.y + 5, w: 24, h: wall.h - 6 };
+	box(g, door.x - 1, door.y - 1, door.w + 2, door.h + 1, TRIM);
+	box(g, door.x, door.y, door.w, door.h, "#7a2c1f");
+	for (let row = 0; row < door.h; row++) {
+		const across = Math.round((row / door.h) * (door.w - 1));
+		box(g, door.x + across, door.y + row, 1, 1, TRIM);
+		box(g, door.x + door.w - 1 - across, door.y + row, 1, 1, TRIM);
+	}
+	for (const bale of [x - 12, x + w + 3]) {
+		box(g, bale, y + h - 9, 10, 9, "#7a5a1a");
+		box(g, bale + 1, y + h - 8, 8, 7, STRAW);
+		box(g, bale + 1, y + h - 8, 8, 2, "#f0cf7a");
+		box(g, bale + 4, y + h - 8, 1, 7, "#a8782a");
+	}
 }
 
 function drawShed(g: Pen) {
 	const { x, y, w, h } = SHED;
-	box(g, x + 3, y + 14, w - 6, h - 14, INK);
-	planks(g, x + 4, y + 14, w - 8, h - 15, WOOD);
-	roof(g, x, y, w, 12);
-	box(g, x + 7, y + 19, 14, h - 20, INK);
-	box(g, x + 26, y + 26, 12, 11, INK);
-	box(g, x + 27, y + 27, 10, 9, STRAW[2]);
-	box(g, x + 28, y + 24, 8, 2, INK);
-	box(g, x + 31, y + 29, 2, 5, CROP_COLORS.s);
-	box(g, x + 29, y + 29, 2, 1, CROP_COLORS.l);
-	box(g, x + 33, y + 30, 2, 1, CROP_COLORS.l);
+	const middle = x + w / 2;
+	oval(g, middle + 2, y + h, w / 2 + 3, 3, SHADOW);
+	box(g, x, y + 10, w, h - 10, POST);
+	planks(g, { x: x + 1, y: y + 10, w: w - 2, h: h - 11 }, [
+		"#a5683c",
+		"#8f5a34",
+	]);
+	for (let row = 0; row < 11; row++) {
+		const color = row % 3 === 2 ? "#4a3222" : "#6b4a2b";
+		box(g, x - 3 + row, y + row, w + 6 - row * 2, 1, color);
+	}
+	box(g, middle - 6, y + 18, 12, h - 19, DARK);
+	oval(g, middle, y + h - 6, 4, 5, "#c9a66b");
+	box(g, middle - 2, y + h - 12, 4, 2, "#8a6a3f");
 }
 
-function drawFence(g: Pen, { x, y, w, h }: Rect) {
-	for (const rail of [y + 2, y + 5, y + h - 3, y + h]) {
-		box(g, x, rail, w, 1, WOOD_DARK);
-	}
-	box(g, x, y + 2, 2, h, WOOD_DARK);
-	box(g, x + w - 2, y + 2, 2, h, WOOD_DARK);
+function drawFence(g: Pen, { x, y, w, h }: Rect, gates: number[] = []) {
 	const post = (px: number, py: number) => {
-		box(g, px, py, 4, 8, INK);
-		box(g, px + 1, py + 1, 2, 6, WOOD[0]);
+		box(g, px - 1, py - 6, 3, 8, POST);
+		box(g, px, py - 5, 1, 6, "#a37446");
 	};
-	for (let i = 0; i <= 18; i++) {
-		const px = x - 1 + Math.round((i * (w - 2)) / 18);
-		post(px, y);
-		post(px, y + h - 5);
+	for (const side of [y, y + h]) {
+		box(g, x, side - 4, w, 1, "#8a6038");
+		box(g, x, side - 2, w, 1, RAIL);
 	}
-	for (let py = y + 14; py < y + h - 10; py += 14) {
-		post(x - 1, py);
-		post(x + w - 3, py);
+	box(g, x, y, 1, h, RAIL);
+	box(g, x + w, y, 1, h, RAIL);
+	for (let px = x; px <= x + w; px += 12) {
+		post(px, y);
+		post(px, y + h);
+	}
+	for (let py = y + 12; py < y + h; py += 12) {
+		if (gates.every((gate) => Math.abs(py - gate) > 9)) post(x, py);
+		post(x + w, py);
 	}
 }
 
 function drawRestBed(g: Pen) {
 	const { x, y, w, h } = REST_BED;
-	box(g, x, y, w, h, INK);
-	box(g, x + 1, y + 1, w - 2, h - 2, WOOD[0]);
-	box(g, x + 3, y + 3, w - 6, h - 6, INK);
-	const straw = { x: x + 4, y: y + 4, w: w - 8, h: h - 8 };
-	box(g, straw.x, straw.y, straw.w, straw.h, STRAW[0]);
-	speckle(g, straw, STRAW, 5);
+	box(g, x, y, w, h, "#c2a35a");
+	speckle(g, REST_BED, 3, 7, ["#d8bb6c", "#a4843f", "#e6cc84", "#b99a55"]);
+	drawFence(g, { x: x - 2, y, w: w + 4, h });
 }
 
-function drawCrop(g: Pen, step: GrowthStep, centerX: number, ground: number) {
-	const { rows, fruit } = CROPS[step];
-	const left = centerX - Math.floor(rows[0].length / 2);
+function drawPond(g: Pen) {
+	const rx = POND.w / 2;
+	const ry = POND.h / 2;
+	const cx = POND.x + rx;
+	const cy = POND.y + ry;
+	oval(g, cx, cy + 1, rx + 4, ry + 3, "#8e7a4c");
+	oval(g, cx, cy + 1, rx + 2, ry + 2, "#3d5a22");
+	oval(g, cx, cy, rx, ry, "#2f6fa8");
+	oval(g, cx, cy + 1, rx - 1, ry - 1, "#3f8fd0");
+	oval(g, cx - 4, cy - 2, rx - 10, ry - 6, "#5aa9e0");
+	for (const [dx, dy] of [
+		[-14, 4],
+		[12, -3],
+		[5, 7],
+	]) {
+		oval(g, cx + dx, cy + dy, 4, 2, LEAF_DARK);
+		oval(g, cx + dx, cy + dy, 3, 1, "#4f9a3a");
+	}
+}
+
+function drawCrop(g: Pen, rows: string[], left: number, ground: number) {
 	rows.forEach((row, y) => {
 		[...row].forEach((pixel, x) => {
-			const color = pixel === "f" ? fruit : CROP_COLORS[pixel];
+			const color = CROP_COLORS[pixel];
 			if (color) box(g, left + x, ground - rows.length + y, 1, 1, color);
 		});
 	});
@@ -160,53 +259,64 @@ function drawCrop(g: Pen, step: GrowthStep, centerX: number, ground: number) {
 
 function drawPlot(g: Pen, index: number, view: PlotView) {
 	const { x, y, w, h } = plotAt(index);
-	box(g, x, y, w, h, INK);
-	box(g, x + 1, y + 1, w - 2, h - 2, SOIL[0]);
-	for (let furrow = y + 4; furrow < y + h - 2; furrow += 5) {
-		box(g, x + 2, furrow, w - 4, 2, SOIL[1]);
+	const [soil, ridge, furrow] = view
+		? ["#6b4a2c", "#8a6038", "#553720"]
+		: ["#5a3d27", "#674830", "#4a301d"];
+	box(g, x - 1, y, w + 2, h + 1, "#2f1d10");
+	box(g, x, y - 1, w, h + 3, "#2f1d10");
+	box(g, x, y, w, h + 1, "#4f3420");
+	box(g, x, y, w, h, soil);
+	for (let row = y + 2; row < y + h - 2; row += 7) {
+		box(g, x + 1, row, w - 2, 2, ridge);
+		box(g, x + 1, row + 2, w - 2, 2, furrow);
+	}
+	for (let i = 0; i < 12; i++) {
+		const color = i % 2 ? "#3f2915" : "#9a7650";
+		const px = x + 2 + ((i * 17) % (w - 4));
+		box(g, px, y + 1 + ((i * 11) % (h - 2)), 1, 1, color);
 	}
 	if (!view?.step) return;
-	const crated = view.step === "drafted" || view.step === "ready-for-merge";
-	for (const offset of crated ? [w / 2] : [11, w / 2, w - 11]) {
-		drawCrop(g, view.step, x + offset, y + h - 6);
+	for (let row = 0; row < 4; row++) {
+		for (let column = 0; column < 6; column++) {
+			const left = x + 4 + column * 9 + (row % 2) * 2;
+			drawCrop(g, CROPS[view.step], left, y + 4 + row * 7);
+		}
 	}
-}
-
-const SIGN_COLUMNS = 28;
-const SIGN_LINE = 7;
-
-function drawSign(g: Pen, index: number, view: NonNullable<PlotView>) {
-	const { x, y, w, h } = signAt(index);
-	box(g, x + w / 2 - 2, y - 4, 4, 4, INK);
-	box(g, x, y, w, h, INK);
-	box(g, x + 1, y + 1, w - 2, h - 2, PAPER);
-	const lines = [...signTitle(view.title, SIGN_COLUMNS), view.state];
-	g.fillStyle = INK;
-	g.textBaseline = "middle";
-	lines.forEach((line, i) => {
-		g.font = `${i === 2 ? "bold " : ""}4px ui-monospace, "SF Mono", Menlo, monospace`;
-		g.fillText(line, x + 3, y + 4.5 + i * SIGN_LINE, w - 6);
-	});
 }
 
 export function drawFarm(canvas: HTMLCanvasElement, plots: PlotView[]) {
 	const g = canvas.getContext("2d");
 	if (!g) return;
 	const height = sceneHeight(plots.length);
-	const scale = SCALE * Math.ceil(devicePixelRatio);
-	canvas.width = SCENE_WIDTH * scale;
-	canvas.height = height * scale;
-	g.scale(scale, scale);
+	canvas.width = SCENE_WIDTH;
+	canvas.height = height;
 
-	const meadow = { x: 0, y: 0, w: SCENE_WIDTH, h: height };
-	box(g, 0, 0, SCENE_WIDTH, height, "#5a8f3a");
-	speckle(g, meadow, GRASS, 40);
+	const field = fieldAt(plots.length);
+	const lane = BARN.x + BARN.w / 2 - 5;
+	const barnGate = BARN.y + BARN.h + 10;
+	const shedGate = SHED.y + 24;
+	const shedSide = SHED.x + SHED.w;
+	drawMeadow(g, height);
+	drawPath(g, {
+		x: lane,
+		y: BARN.y + BARN.h,
+		w: 10,
+		h: REST_BED.y - BARN.y - BARN.h,
+	});
+	drawPath(g, { x: lane, y: barnGate - 4, w: field.x + 7 - lane, h: 9 });
+	drawPath(g, {
+		x: shedSide,
+		y: shedGate - 4,
+		w: field.x + 6 - shedSide,
+		h: 8,
+	});
 	drawRestBed(g);
+	drawPond(g);
 	drawBarn(g);
 	drawShed(g);
-	drawFence(g, fieldAt(plots.length));
+	drawFence(g, field, [barnGate, shedGate]);
 	plots.forEach((view, i) => {
 		drawPlot(g, i, view);
-		if (view) drawSign(g, i, view);
 	});
+	drawForest(g, height);
 }
