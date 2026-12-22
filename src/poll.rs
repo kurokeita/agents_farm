@@ -55,7 +55,7 @@ fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
     items
         .into_iter()
         .map(|item| {
-            let pending = planting.contains(&(id, item.number));
+            let pending = planting.contains_key(&(id, item.number));
             let active = runs.contains(&item.number);
             item.with_triage_run(pending, active)
         })

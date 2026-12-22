@@ -930,6 +930,12 @@ async fn read_to_stage_end(stream: &mut reqwest::Response) -> String {
     seen
 }
 
+async fn busy_farmhands(host: &Host) -> serde_json::Value {
+    let (_, snapshot) = read_events(&host.base, 1).await.remove(0);
+    let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    snapshot["farm"]["farmhands"]["busy"].clone()
+}
+
 struct TriageFarm {
     host: Host,
     data: tempfile::TempDir,
@@ -988,6 +994,11 @@ impl TriageFarm {
         .await
     }
 
+    fn farmhand(waiting_on_dev: bool) -> serde_json::Value {
+        serde_json::json!([{"farmhand": 0, "project": 1, "workItem": TRIAGED,
+            "waitingOnDev": waiting_on_dev, "planted": true}])
+    }
+
     fn worktrees(&self) -> usize {
         git(self.clone.path(), &["worktree", "list"])
             .lines()
@@ -1035,6 +1046,11 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
         assert_eq!(farm.host.tracker_writes(), start_writes);
         let (status, body) = farm.plant().await;
         assert_eq!(status, 409, "{body}");
+        assert_eq!(
+            busy_farmhands(&farm.host).await,
+            TriageFarm::farmhand(false),
+            "a refused Plant takes no farmhand"
+        );
 
         wait_for(|| farm.host.calls("stdin").len() == 2).await;
         let agent = &farm.host.calls("claude")[0];
@@ -1054,6 +1070,7 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
         let poll = farm.until("ready-for-agent", false).await;
 
         assert_eq!(poll["plots"], serde_json::json!([null]));
+        assert_eq!(busy_farmhands(&farm.host).await, serde_json::json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(!worktree.exists());
         assert_eq!(farm.host.tracker_writes(), start_writes, "the claim stays");
@@ -1156,6 +1173,7 @@ async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
         let poll = farm.until("ready-for-human", false).await;
         assert_eq!(poll["plots"], serde_json::json!([null]));
         assert_eq!(farm.host.tracker_writes(), attempted);
+        assert_eq!(busy_farmhands(&farm.host).await, serde_json::json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(farm.host.calls("claude").is_empty());
     }
@@ -1204,6 +1222,14 @@ async fn a_stage_that_does_not_end_done_pauses_the_run() {
         );
         assert_eq!(farm.worktrees(), 1, "the worktree stays: {claude}");
         assert_eq!(farm.plant().await.0, 409);
+
+        drop(farm.host);
+        let restarted = Host::start(farm.data.path());
+        assert_eq!(
+            busy_farmhands(&restarted).await,
+            TriageFarm::farmhand(true),
+            "a paused run keeps its farmhand across a restart: {claude}"
+        );
     }
 }
 

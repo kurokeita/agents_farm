@@ -38,7 +38,17 @@ export type Scene = {
 	plots: number;
 	/** Plots that are gone from the farm but still shown until a farmhand has destroyed them. */
 	destroying: { plot: number; by: number; until: number }[];
+	/** Seeds on their way. A plot that is not there yet is built from `arrives` until `built`. */
+	planting: {
+		plot: number;
+		by: number;
+		arrives: number;
+		built: number;
+		until: number;
+	}[];
 };
+
+export type PlotPhase = "unbuilt" | "unplanted" | "shown";
 
 export type FarmFacts = Farmhands & {
 	project: number;
@@ -48,6 +58,9 @@ export type FarmFacts = Farmhands & {
 const SPEED = 110;
 const LONGEST_LEG = 3;
 const DESTROY = 1.2;
+const TAKE_SEED = 0.7;
+const BUILD = 1;
+const PLANT = 0.8;
 const BEAT = 5;
 
 // Every upright lane meets this row lane: the barn's path, which runs on above the second row of plots.
@@ -220,6 +233,24 @@ export function plotsShown({ plots, destroying }: Scene, now: number): number {
 	return Math.max(plots, ...standing.map((d) => d.plot + 1));
 }
 
+export function plotPhases(scene: Scene, now: number): PlotPhase[] {
+	return Array.from({ length: plotsShown(scene, now) }, (_, plot) => {
+		const seed = scene.planting.find((p) => p.plot === plot && p.until > now);
+		if (!seed) return "shown";
+		return now < seed.built ? "unbuilt" : "unplanted";
+	});
+}
+
+/** Each plot being built, and still there while its seed is planted. */
+export function buildingAt({ planting }: Scene, now: number) {
+	return planting
+		.filter((p) => p.built > p.arrives && p.arrives <= now && now < p.until)
+		.map(({ plot, arrives }) => ({
+			plot,
+			progress: Math.min(1, (now - arrives) / BUILD),
+		}));
+}
+
 /** Everybody where they belong and nobody walking, as a farm opens. */
 function inPlace(scene: Scene, now: number): Scene {
 	const farmhands = [...scene.farmhands]
@@ -228,7 +259,12 @@ function inPlace(scene: Scene, now: number): Scene {
 			const at = f.post ? besidePlot(f.post.plot, f.post.rank) : bedOf(id);
 			return [id, { ...f, legs: [stay(at)], start: now }];
 		});
-	return { ...scene, farmhands: new Map(farmhands), destroying: [] };
+	return {
+		...scene,
+		farmhands: new Map(farmhands),
+		destroying: [],
+		planting: [],
+	};
 }
 
 /** The scene after a snapshot. Without a previous scene, or with reduced motion, nobody walks. */
@@ -273,6 +309,13 @@ export function nextScene(
 			farmhands.set(id, hasArrived(known, now) ? { ...next, ...stop } : next);
 		}
 	}
+	const phases = previous ? plotPhases(previous, now) : [];
+	const planting = (previous?.planting ?? []).filter(
+		(p) =>
+			p.until > now &&
+			farmhands.get(p.by)?.post?.plot === p.plot &&
+			!arriving.some((a) => a.id === p.by),
+	);
 	for (const { id, planted, post } of arriving) {
 		const ranks = [...farmhands.values()]
 			.filter((f) => f.post?.plot === post.plot)
@@ -282,12 +325,28 @@ export function nextScene(
 		const from = placeOf(id);
 		const goal = besidePlot(post.plot, rank);
 		const door = shedDoor(limit);
-		const legs = planted
-			? [
-					walk(from, door, limit),
-					{ ...walk(door, goal, limit), carrying: true },
-				]
-			: [walk(from, goal, limit)];
+		let legs = [walk(from, goal, limit)];
+		if (planted) {
+			const fetch = walk(from, door, limit);
+			const bring = { ...walk(door, goal, limit), carrying: true };
+			const isNew = (phases[post.plot] ?? "unbuilt") === "unbuilt";
+			const build = isNew ? BUILD : 0;
+			legs = [
+				fetch,
+				stay(door, TAKE_SEED),
+				bring,
+				stay(goal, build),
+				{ ...stay(goal, PLANT), carrying: true },
+			];
+			const arrives = now + fetch.seconds + TAKE_SEED + bring.seconds;
+			planting.push({
+				plot: post.plot,
+				by: id,
+				arrives,
+				built: isNew ? arrives + build : now,
+				until: arrives + build + PLANT,
+			});
+		}
 		farmhands.set(id, {
 			post: { ...post, rank },
 			plotless: false,
@@ -315,8 +374,8 @@ export function nextScene(
 		if (d.plot < plots.length) goHome(d.by);
 		else destroying.push(d);
 	}
-	const shown = previous ? plotsShown(previous, now) : 0;
-	for (let plot = plots.length; plot < shown; plot++) {
+	for (let plot = plots.length; plot < phases.length; plot++) {
+		if (phases[plot] === "unbuilt") continue;
 		if (destroying.some((d) => d.plot === plot)) continue;
 		const idle = free.filter(
 			(id) => !before(id)?.post && !destroying.some((d) => d.by === id),
@@ -341,6 +400,6 @@ export function nextScene(
 		farmhands.set(by, { post: null, plotless: false, legs, start: now });
 		destroying.push({ plot, by, until: now + legs[0].seconds + DESTROY });
 	}
-	const scene = { farmhands, plots: plots.length, destroying };
+	const scene = { farmhands, plots: plots.length, destroying, planting };
 	return previous && !reducedMotion ? scene : inPlace(scene, now);
 }

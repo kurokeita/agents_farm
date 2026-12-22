@@ -10,9 +10,10 @@ import {
 } from "react";
 import { drawFarm } from "./drawFarm";
 import { drawFarmhands } from "./drawFarmhands";
-import { freeFarmhands, nextScene, plotsShown, type Scene } from "./farmhands";
+import { freeFarmhands, nextScene, plotPhases, type Scene } from "./farmhands";
 import {
 	BARN,
+	type PlotView,
 	plotViews,
 	type Rect,
 	restBedAt,
@@ -60,28 +61,36 @@ export function Farm({
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const farmhandCanvas = useRef<HTMLCanvasElement>(null);
 	const scene = useRef<Scene | null>(null);
-	const [shown, setShown] = useState(0);
+	// Joined to one string, so a frame that changes no plot renders nothing.
+	const [joinedPhases, setJoinedPhases] = useState("");
 	const still = useSyncExternalStore(
 		onMotionChange,
 		() => matchMedia(REDUCED_MOTION).matches,
 	);
+	const phases = useMemo(
+		() => (still ? [] : joinedPhases.split(",")),
+		[joinedPhases, still],
+	);
 	const plots = useMemo(() => {
-		const views = plotViews(poll);
-		while (!still && views.length < shown) views.push(null);
-		return views;
-	}, [poll, shown, still]);
+		const views: (PlotView | undefined)[] = plotViews(poll);
+		while (views.length < phases.length) views.push(null);
+		return views.map((view, i) => {
+			if (phases[i] === "unbuilt") return undefined;
+			return phases[i] === "unplanted" ? null : view;
+		});
+	}, [poll, phases]);
 	const height = sceneHeight(plots.length, limit);
 
 	useEffect(() => {
 		if (canvas.current) drawFarm(canvas.current, plots, limit);
 	}, [plots, limit]);
 
-	// Before the paint, so a plot that is still to be destroyed does not blink.
+	// Before the paint, so a plot that is still to be built or destroyed does not blink.
 	useLayoutEffect(() => {
 		const now = still ? 0 : clock();
 		const farm = { ...farmhands, project, plots: poll?.plots ?? [] };
 		scene.current = nextScene(scene.current, farm, now, still);
-		setShown(plotsShown(scene.current, now));
+		setJoinedPhases(plotPhases(scene.current, now).join());
 		if (still && farmhandCanvas.current) {
 			drawFarmhands(farmhandCanvas.current, scene.current, now);
 		}
@@ -93,7 +102,7 @@ export function Farm({
 			const now = clock();
 			if (farmhandCanvas.current && scene.current) {
 				drawFarmhands(farmhandCanvas.current, scene.current, now);
-				setShown(plotsShown(scene.current, now));
+				setJoinedPhases(plotPhases(scene.current, now).join());
 			}
 			frame = requestAnimationFrame(draw);
 		});
@@ -134,10 +143,12 @@ export function Farm({
 					className="place"
 					style={placeAt(signAt(i))}
 				>
-					<div className="plot-sign" title={view?.title}>
-						{view && <b>{view.title}</b>}
-						<small>{view ? view.state : "Bare soil"}</small>
-					</div>
+					{!phases[i]?.startsWith("un") && (
+						<div className="plot-sign" title={view?.title}>
+							{view && <b>{view.title}</b>}
+							<small>{view ? view.state : "Bare soil"}</small>
+						</div>
+					)}
 				</div>
 			))}
 			<canvas

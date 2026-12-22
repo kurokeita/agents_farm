@@ -264,7 +264,7 @@ export function drawGrid(
 	});
 }
 
-function drawPlot(g: Pen, index: number, view: PlotView) {
+export function drawPlot(g: Pen, index: number, view: PlotView) {
 	const { x, y, w, h } = plotAt(index);
 	const [soil, ridge, furrow] = view
 		? ["#6b4a2c", "#8a6038", "#553720"]
@@ -291,9 +291,10 @@ function drawPlot(g: Pen, index: number, view: PlotView) {
 	}
 }
 
+/** An undefined plot is still to be built: the field leaves it out. */
 export function drawFarm(
 	canvas: HTMLCanvasElement,
-	plots: PlotView[],
+	plots: (PlotView | undefined)[],
 	limit: number,
 ) {
 	const g = canvas.getContext("2d");
@@ -302,7 +303,8 @@ export function drawFarm(
 	canvas.width = SCENE_WIDTH;
 	canvas.height = height;
 
-	const field = fieldAt(plots.length, limit);
+	const built = plots.findLastIndex((view) => view !== undefined) + 1;
+	const field = fieldAt(built, limit);
 	const bed = restBedAt(limit);
 	const shed = shedAt(limit);
 	const lane = BARN.x + BARN.w / 2 - 5;
@@ -328,6 +330,7 @@ export function drawFarm(
 	drawShed(g, shed);
 	drawFence(g, field, [BARN_GATE, shedGate]);
 	plots.forEach((view, i) => {
+		if (view === undefined) return;
 		g.globalAlpha = view?.faded ? 0.5 : 1;
 		drawPlot(g, i, view);
 	});

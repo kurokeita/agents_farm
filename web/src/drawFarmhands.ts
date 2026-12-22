@@ -1,6 +1,7 @@
-import { box, drawGrid, SHADOW } from "./drawFarm";
+import { box, drawGrid, drawPlot, SHADOW } from "./drawFarm";
 import { EXTRAS, HATS, LOOKS, type Pose, TRIM_COLORS } from "./farmhandArt";
-import { farmhandsAt, lookOf, type Scene } from "./farmhands";
+import { buildingAt, farmhandsAt, lookOf, type Scene } from "./farmhands";
+import { plotAt } from "./scene";
 
 const SEED = [
 	"dddddddd",
@@ -62,6 +63,15 @@ export function drawFarmhands(
 	const g = canvas.getContext("2d");
 	if (!g) return;
 	g.clearRect(0, 0, canvas.width, canvas.height);
+	for (const { plot, progress } of buildingAt(scene, now)) {
+		const { x, y, w, h } = plotAt(plot);
+		g.save();
+		g.beginPath();
+		g.rect(x - 2, y - 2, w + 4, (h + 5) * progress);
+		g.clip();
+		drawPlot(g, plot, null);
+		g.restore();
+	}
 	const nearestLast = farmhandsAt(scene, now).sort((a, b) => a.y - b.y);
 	for (const { id, x, y, pose, carrying } of nearestLast) {
 		const left = Math.round(x) - 8;

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -6,12 +6,13 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use rusqlite::params;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::agent;
 use crate::poll::{self, Tracker};
-use crate::projects::{AppState, Failure, Project, refuse};
+use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse};
 use crate::stream::{Event, Outcome, Status};
 use crate::work_items::{Owner, READY_TAGS, WorkItem};
 
@@ -32,7 +33,8 @@ pub const TABLES: &str = "
         stage TEXT NOT NULL,
         session_id TEXT NOT NULL,
         pid INTEGER,
-        pid_started TEXT
+        pid_started TEXT,
+        farmhand INTEGER
     );";
 
 const TRIAGE: &str = "triage";
@@ -46,9 +48,90 @@ struct Run {
     item: WorkItem,
     claimed: bool,
     worktree: PathBuf,
+    agent: i64,
+    session_id: String,
+    farmhand: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyFarmhand {
+    farmhand: i64,
+    project: i64,
+    work_item: i64,
+    waiting_on_dev: bool,
+    planted: bool,
+}
+
+fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
+    let last_freed_first = freed.iter().rev().copied();
+    last_freed_first
+        .chain(0..FARMHAND_LIMIT)
+        .find(|number| busy.iter().all(|b| b.farmhand != *number))
 }
 
 impl AppState {
+    pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
+        let planting = self.planting.lock().unwrap().clone();
+        self.busy_with(&planting)
+    }
+
+    fn busy_with(&self, planting: &BTreeMap<(i64, i64), i64>) -> Vec<BusyFarmhand> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
+                 FROM agents a JOIN runs r ON r.id = a.run_id
+                 WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
+            )
+            .unwrap();
+        let mut busy: Vec<BusyFarmhand> = stmt
+            .query_map([], |r| {
+                Ok(BusyFarmhand {
+                    farmhand: r.get(0)?,
+                    project: r.get(1)?,
+                    work_item: r.get(2)?,
+                    waiting_on_dev: r.get(3)?,
+                    planted: true,
+                })
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for (&(project, work_item), &farmhand) in planting {
+            if busy.iter().all(|b| b.farmhand != farmhand) {
+                busy.push(BusyFarmhand {
+                    farmhand,
+                    project,
+                    work_item,
+                    waiting_on_dev: false,
+                    planted: true,
+                });
+            }
+        }
+        busy
+    }
+
+    /// Marks the work item as planting. The run's first agent counts from here on.
+    fn take_farmhand(&self, project_id: i64, number: i64) -> Result<i64, Failure> {
+        let mut planting = self.planting.lock().unwrap();
+        let busy = self.busy_with(&planting);
+        if planting.contains_key(&(project_id, number))
+            || self.unfinished_runs(project_id).contains(&number)
+        {
+            let message = format!("#{number} already has an unfinished run");
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
+        let mut freed = self.freed_farmhands.lock().unwrap();
+        let farmhand = next_farmhand(&busy, &freed).ok_or_else(|| {
+            let message = format!("all {FARMHAND_LIMIT} farmhands are busy");
+            refuse(StatusCode::CONFLICT, message)
+        })?;
+        freed.retain(|f| *f != farmhand);
+        planting.insert((project_id, number), farmhand);
+        Ok(farmhand)
+    }
+
     pub fn unfinished_runs(&self, project_id: i64) -> BTreeSet<i64> {
         let db = self.db.lock().unwrap();
         let mut stmt = db
@@ -63,14 +146,32 @@ impl AppState {
             .unwrap()
     }
 
-    fn add_run(&self, project_id: i64, work_item: i64, claimed: bool) -> rusqlite::Result<i64> {
-        let db = self.db.lock().unwrap();
-        db.execute(
+    /// Stores the run with its first agent, before the spawn, so the session id is known even if
+    /// the process dies at once. Returns both ids and the session id.
+    fn add_run(
+        &self,
+        project_id: i64,
+        work_item: i64,
+        claimed: bool,
+        farmhand: i64,
+    ) -> rusqlite::Result<(i64, i64, String)> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed)
              VALUES (?1, ?2, ?3, 'running', ?4)",
             params![project_id, work_item, TRIAGE, claimed],
         )?;
-        Ok(db.last_insert_rowid())
+        let run = tx.last_insert_rowid();
+        let hex: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        let session_id = uuid_v4(&hex);
+        tx.execute(
+            "INSERT INTO agents (run_id, stage, session_id, farmhand) VALUES (?1, ?2, ?3, ?4)",
+            params![run, TRIAGE, session_id, farmhand],
+        )?;
+        let agent = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok((run, agent, session_id))
     }
 
     fn set_run_state(&self, run_id: i64, state: &str) -> rusqlite::Result<()> {
@@ -80,18 +181,6 @@ impl AppState {
             params![state, run_id],
         )?;
         Ok(())
-    }
-
-    /// Stored before the spawn, so the session id is known even if the process dies at once.
-    fn add_agent(&self, run_id: i64) -> rusqlite::Result<(i64, String)> {
-        let db = self.db.lock().unwrap();
-        let hex: String = db.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let session_id = uuid_v4(&hex);
-        db.execute(
-            "INSERT INTO agents (run_id, stage, session_id) VALUES (?1, ?2, ?3)",
-            params![run_id, TRIAGE, session_id],
-        )?;
-        Ok((db.last_insert_rowid(), session_id))
     }
 
     fn set_agent_process(&self, agent: i64, pid: u32, started: &str) -> rusqlite::Result<()> {
@@ -195,22 +284,15 @@ pub async fn triage(
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
     let tracker = Tracker::of(&project.tracker_url)
         .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let busy = move || {
-        let message = format!("#{number} already has an unfinished run");
-        refuse(StatusCode::CONFLICT, message)
-    };
-    if !state.planting.lock().unwrap().insert((project_id, number)) {
-        return Err(busy());
-    }
+    let farmhand = state.take_farmhand(project_id, number)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let start = tokio::spawn(async move {
-        let result = if state.unfinished_runs(project_id).contains(&number) {
-            Err(busy())
-        } else {
-            poll::refresh(&state, project_id);
-            start_triage(&state, project, tracker, number).await
-        };
+        poll::refresh(&state, project_id);
+        let result = start_triage(&state, project, tracker, number, farmhand).await;
         state.planting.lock().unwrap().remove(&(project_id, number));
+        if result.is_err() {
+            state.freed_farmhands.lock().unwrap().push(farmhand);
+        }
         poll::refresh(&state, project_id);
         result.map(|run| {
             let id = run.id;
@@ -228,6 +310,7 @@ async fn start_triage(
     project: Project,
     tracker: Tracker,
     number: i64,
+    farmhand: i64,
 ) -> Result<Run, Failure> {
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let item = tracker
@@ -248,8 +331,8 @@ async fn start_triage(
         .map_err(failed)?;
     let started = async {
         let claimed = write_run_start(&tracker, &item).await?;
-        match state.add_run(project.id, number, claimed) {
-            Ok(id) => Ok::<_, String>((id, claimed)),
+        match state.add_run(project.id, number, claimed, farmhand) {
+            Ok(added) => Ok::<_, String>((added, claimed)),
             Err(e) => {
                 if claimed {
                     release_claim(&tracker, number).await;
@@ -259,13 +342,16 @@ async fn start_triage(
         }
     };
     match started.await {
-        Ok((id, claimed)) => Ok(Run {
+        Ok(((id, agent, session_id), claimed)) => Ok(Run {
             id,
             project,
             tracker,
             item,
             claimed,
             worktree,
+            agent,
+            session_id,
+            farmhand,
         }),
         Err(e) => {
             if let Err(e) = remove_worktree(&project.clone_path, &worktree).await {
@@ -292,6 +378,9 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
     };
     if let Err(e) = state.set_run_state(run.id, next) {
         eprintln!("could not store run {} as {next}: {e}", run.id);
+    }
+    if next == "finished" {
+        state.freed_farmhands.lock().unwrap().push(run.farmhand);
     }
     poll::refresh(&state, run.project.id);
 }
@@ -329,10 +418,7 @@ fn failed(summary: String) -> Outcome {
 }
 
 async fn run_agent(state: &AppState, run: &Run) -> Outcome {
-    let (agent, session_id) = match state.add_agent(run.id) {
-        Ok(added) => added,
-        Err(e) => return failed(format!("could not store the agent: {e}")),
-    };
+    let agent = run.agent;
     let forward = |event: Event| {
         let mut message = json!({"project": run.project.id, "workItem": run.item.number,
             "run": run.id, "agent": agent, "stage": TRIAGE});
@@ -344,7 +430,7 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
         let folder = state.data_dir.join("runs").join(run.id.to_string());
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("could not create the run folder: {e}"))?;
-        let child = agent::spawn_read_only(&run.worktree, &session_id, JUDGING_MODEL)
+        let child = agent::spawn_read_only(&run.worktree, &run.session_id, JUDGING_MODEL)
             .map_err(|e| format!("could not start claude: {e}"))?;
         if let Some(pid) = child.id() {
             state
@@ -414,6 +500,25 @@ End your turn with the outcome as structured output:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_farmhand_that_got_free_last_goes_first_and_the_limit_holds() {
+        let busy = |numbers: std::ops::Range<i64>| -> Vec<_> {
+            numbers
+                .map(|farmhand| BusyFarmhand {
+                    farmhand,
+                    project: 1,
+                    work_item: farmhand,
+                    waiting_on_dev: false,
+                    planted: true,
+                })
+                .collect()
+        };
+        assert_eq!(next_farmhand(&[], &[]), Some(0));
+        assert_eq!(next_farmhand(&busy(0..3), &[]), Some(3));
+        assert_eq!(next_farmhand(&busy(0..3), &[7, 5]), Some(5));
+        assert_eq!(next_farmhand(&busy(0..12), &[]), None);
+    }
 
     #[test]
     fn a_session_id_is_a_version_4_uuid() {

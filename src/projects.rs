@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +16,9 @@ use crate::plots::Plots;
 use crate::poll::{self, PollResult};
 use crate::runs;
 
-const FARMHAND_LIMIT: usize = 12;
+pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, then planting or db.
+// Lock order: polls, planting, then db or freed_farmhands.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -26,14 +26,19 @@ pub struct AppState {
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
     pub transcript: broadcast::Sender<String>,
     pub polls: Mutex<BTreeMap<i64, PollResult>>,
-    /// Project and work item of each Plant whose tracker writes are still on their way.
-    pub planting: Mutex<BTreeSet<(i64, i64)>>,
+    /// The farmhand of each Plant whose tracker writes are still on their way, by project and
+    /// work item.
+    pub planting: Mutex<BTreeMap<(i64, i64), i64>>,
+    /// The last one got free last. In memory only: after a restart nobody is still walking back.
+    pub freed_farmhands: Mutex<Vec<i64>>,
     pub poll_interval: Duration,
 }
 
 impl AppState {
     pub fn new(db: Connection, data_dir: PathBuf, poll_interval: Duration) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
+        // For a file from before agents had farmhands. On any other file the column is there.
+        let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -58,6 +63,7 @@ impl AppState {
             transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
             planting: Mutex::default(),
+            freed_farmhands: Mutex::default(),
             poll_interval,
         });
         for project in state.list() {
@@ -113,7 +119,7 @@ impl AppState {
             "farm": {
                 "projects": self.list(),
                 "polls": polls,
-                "farmhands": {"limit": FARMHAND_LIMIT, "busy": []},
+                "farmhands": {"limit": FARMHAND_LIMIT, "busy": self.busy_farmhands()},
             },
             "inbox": [],
         })
