@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::broadcast;
 
+use crate::plots::Plots;
 use crate::poll::{self, PollResult};
 
 pub struct AppState {
@@ -30,9 +31,15 @@ impl AppState {
                 tracker_url TEXT NOT NULL,
                 clone_path TEXT NOT NULL,
                 repo_url TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS plots (
+                project_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                work_item INTEGER,
+                PRIMARY KEY (project_id, position)
             )",
         )
-        .expect("create projects table");
+        .expect("create tables");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             changes: broadcast::channel(16).0,
@@ -53,6 +60,29 @@ impl AppState {
             |r| r.get(0),
         )
         .ok()
+    }
+
+    pub fn plots(&self, project_id: i64) -> rusqlite::Result<Plots> {
+        let db = self.db.lock().unwrap();
+        let mut stmt =
+            db.prepare("SELECT work_item FROM plots WHERE project_id = ?1 ORDER BY position")?;
+        let plots: Plots = stmt
+            .query_map([project_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(if plots.is_empty() { vec![None] } else { plots })
+    }
+
+    pub fn save_plots(&self, project_id: i64, plots: &[Option<i64>]) -> rusqlite::Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM plots WHERE project_id = ?1", [project_id])?;
+        for (position, work_item) in plots.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO plots (project_id, position, work_item) VALUES (?1, ?2, ?3)",
+                params![project_id, position as i64, work_item],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
@@ -226,7 +256,7 @@ async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
 async fn save(
     state: &Arc<AppState>,
     id: Option<i64>,
-    input: ProjectInput,
+    mut input: ProjectInput,
 ) -> Result<Json<Value>, Failure> {
     if input.name.trim().is_empty() {
         return Err(refuse(StatusCode::BAD_REQUEST, "Name is required"));
@@ -258,6 +288,8 @@ async fn save(
             "A GitHub project's Tracker URL must be on github.com",
         ));
     }
+    // One spelling per repo, so an edit that only respells the URL does not count as a new tracker.
+    input.tracker_url = format!("https://{tracker_host}/{tracker_repo}");
     let repo_url = origin_url(input.clone_path.trim()).await?;
     let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
         refuse(

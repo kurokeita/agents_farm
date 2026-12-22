@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Issue {
-    number: u64,
+    number: i64,
     title: String,
     url: String,
     state: String,
@@ -89,7 +89,7 @@ pub enum Owner {
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkItem {
-    number: u64,
+    number: i64,
     title: String,
     url: String,
     labels: Vec<String>,
@@ -97,6 +97,20 @@ pub struct WorkItem {
     state: State,
     owner: Owner,
     no_agent: bool,
+}
+
+pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
+    items
+        .iter()
+        .filter(|w| {
+            w.owner != Owner::Other
+                && matches!(
+                    w.state,
+                    State::Working | State::Drafted | State::ReadyForMerge
+                )
+        })
+        .map(|w| w.number)
+        .collect()
 }
 
 /// The rule list for GitHub, rows 0 to 3 and 6 to 10. Rows 4 and 5 need runs.

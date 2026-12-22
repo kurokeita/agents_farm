@@ -684,3 +684,110 @@ async fn after_a_restart_the_first_poll_fills_the_work_items() {
     let poll = poll_until(&restarted, |p| p["workItems"].is_array()).await;
     assert_eq!(poll["status"], "ok");
 }
+
+/// The recorded issues with some fields of some issues replaced.
+fn issues_with(changes: &[(u64, serde_json::Value)]) -> String {
+    let mut pages: serde_json::Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
+    for page in pages.as_array_mut().unwrap() {
+        for issue in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let number = issue["number"].as_u64().unwrap();
+            for (_, change) in changes.iter().filter(|(n, _)| *n == number) {
+                let fields = change.as_object().unwrap().clone();
+                issue.as_object_mut().unwrap().extend(fields);
+            }
+        }
+    }
+    pages.to_string()
+}
+
+fn working(login: &str) -> serde_json::Value {
+    serde_json::json!({"labels": {"nodes": []}, "assignees": {"nodes": [{"login": login}]}})
+}
+
+fn drafted(assignees: &[&str]) -> serde_json::Value {
+    let logins: Vec<_> = assignees
+        .iter()
+        .map(|l| serde_json::json!({"login": l}))
+        .collect();
+    serde_json::json!({
+        "assignees": {"nodes": logins},
+        "closedByPullRequestsReferences": {"nodes": [{"number": 90, "isDraft": true, "state": "OPEN"}]},
+    })
+}
+
+#[tokio::test]
+async fn work_items_in_progress_get_plots_that_keep_their_place_across_a_restart() {
+    let data = tempfile::tempdir().unwrap();
+    let mut changes = vec![
+        (41, working("kurokeita")),
+        (39, drafted(&[])),
+        (40, drafted(&["someone"])),
+        (42, working("someone")),
+    ];
+    let host = Host::start_with(data.path(), poll_scenario(&issues_with(&changes), 0));
+    let _clone = add_this_repo(&host).await;
+    let poll = poll_until(&host, |p| p["status"] == "ok").await;
+    assert_eq!(poll["plots"], serde_json::json!([39, 41]));
+
+    changes.push((39, serde_json::json!({"state": "CLOSED"})));
+    host.script(&poll_scenario(&issues_with(&changes), 0));
+    poll_until(&host, |p| p["plots"] == serde_json::json!([null, 41])).await;
+    drop(host);
+
+    let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 1));
+    let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
+    assert_eq!(poll["plots"], serde_json::json!([null, 41]));
+    assert_eq!(poll["workItems"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn another_spelling_of_the_same_tracker_url_keeps_the_plots() {
+    let data = tempfile::tempdir().unwrap();
+    let issues = issues_with(&[(41, working("kurokeita"))]);
+    let host = Host::start_with(data.path(), poll_scenario(&issues, 0));
+    let clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["plots"] == serde_json::json!([41])).await;
+
+    host.script(&poll_scenario(&issues, 1));
+    let (status, body) = send(
+        reqwest::Method::PUT,
+        &host,
+        "/api/projects/1",
+        &project_body(
+            clone.path(),
+            "https://github.com/kurokeita/agents_farm.git/",
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let poll = poll_until(&host, |p| p["status"] == "failed").await;
+    assert_eq!(poll["plots"], serde_json::json!([41]));
+}
+
+#[tokio::test]
+async fn a_new_tracker_url_clears_the_plots_for_good() {
+    let data = tempfile::tempdir().unwrap();
+    let issues = issues_with(&[(41, working("kurokeita"))]);
+    let host = Host::start_with(data.path(), poll_scenario(&issues, 0));
+    let clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["plots"] == serde_json::json!([41])).await;
+
+    let (status, body) = send(
+        reqwest::Method::PUT,
+        &host,
+        "/api/projects/1",
+        &project_body(clone.path(), "https://github.com/acme/widgets"),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let poll = poll_until(&host, |p| p["status"] == "failed").await;
+    assert_eq!(poll["plots"], serde_json::json!([null]));
+    drop(host);
+
+    let restarted = Host::start_with(data.path(), poll_scenario(&issues, 1));
+    let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
+    assert_eq!(poll["plots"], serde_json::json!([null]));
+}
