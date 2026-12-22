@@ -643,6 +643,7 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 - The factory releases the run's claim in two cases:
   - A triage run ends without a ready tag. The item then derives to New, or to Needs-info when the run ended with the `needs-info` tag.
   - The dev stops the run. See Run lifecycle.
+- When the host cannot read the work item or release the claim at the end of a triage run, the run pauses, so the claim is not forgotten.
 - A run stopped by an outside edit of its work item never releases its claim. The factory writes nothing back to the tracker in that case.
 
 ### What a run start consents to
@@ -652,7 +653,7 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 | Actor | Writes the run start authorizes |
 | - | - |
 | Host | The claim, ready-tag removal, the Azure DevOps move to In Progress, claim release, one pull request comment with the clip, creation of a triage label a GitHub repo lacks |
-| Triage agent | The triage tag, comments on the work item |
+| Triage agent | The triage tag, creation of that label when a GitHub repo lacks it, comments on the work item |
 | Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
 | Rework agents | More commits pushed to the same branch |
 
@@ -688,7 +689,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 
 ### Permission mode
 
-- Every agent runs in `bypassPermissions`: every stage agent, and the agent of a setup or teardown skill.
+- Every agent runs in the `auto` permission mode: every stage agent, and the agent of a setup or teardown skill. An organization's managed settings can switch `bypassPermissions` off, and the CLI then falls back to `default` without an error. See [ADR 0003](adr/0003-agents-run-in-auto-permission-mode.md).
 - No permission prompt reaches the inbox. The host denies a permission request for any tool other than `AskUserQuestion` at once, with a reason the agent can read, and the run goes on. See Agent runner.
 - Read-only agents (triage, reviewers, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
 - There is no sandbox in v1.
@@ -711,10 +712,11 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
+- The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. A triage run has no branch, so for it entry 4 denies every `git push`.
+- "No agent writes on a pull request thread" is a prompt rule, not a deny rule.
+- Deny rules match each part of a compound command. On CLI 2.1.354, `git push` was refused in `auto` and `default` mode, and a `gh api graphql` merge was refused in `default` mode.
 
-**Unverified:** the exact command patterns of the deny list on each tracker.
-
-**Unverified:** that deny rules apply in every permission mode, `bypassPermissions` included, and match each part of a compound command; this is from the documentation and was not tested.
+**Unverified:** the exact command patterns of the deny list on each tracker, apart from those two.
 
 ### Teardown that runs unasked
 
@@ -760,6 +762,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 | `--session-id` | Carries the host-chosen session id. |
 
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
+- After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome.
+- A set effort goes in as `--effort`. The host leaves the flag out while no effort is set.
+- The host removes `CLAUDECODE` from the agent's environment, because the factory may itself be started from a Claude session.
+- The host does not read `capabilities`: nothing it sends depends on one.
 - A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
 - The host sets each variable of the project's environment variable list on every agent's process. See Projects.
 - There is no CLI version pin and no CLI version check.
@@ -805,7 +811,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 ### Outcome file
 
 - The stage prompt tells the agent to write an outcome file at a host-given path outside the worktree.
-- A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output in its final message, and the host writes the outcome file from that.
+- A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output, which the `result` event carries in `structured_output`, and the host writes the outcome file from that.
 
   **Unverified:** that a read-only agent's final message reliably carries a complete outcome the host can parse.
 - Each agent has its own outcome file. See Backend for where it lives.
@@ -823,9 +829,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 ### Stage prompt
 
-- The host writes each stage's prompt.
+- The host writes each stage's prompt and sends it as the first user message on stdin.
+- A stage's slash command is the first text of its prompt, because the CLI documents expansion only there. The host's own text follows as the command's arguments.
 - The prompt carries the outcome file path and the previous stage's summary.
-- Queued feedback goes at the top of the prompt. See Feedback.
+- Queued feedback goes at the top of the host's own text. See Feedback.
 
 **Unverified:** whether a slash command still expands when host text, such as queued feedback or the outcome file path, comes before it in the prompt.
 
@@ -923,8 +930,6 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 **Unverified:** that the `init` field names hold across CLI versions. There is no version pin, so a rename would make every stage look like a miss.
 
-**Unverified:** that a plugin-namespaced skill runs headless with arguments. A presence check does not close this gap.
-
 ### Process groups and kills
 
 - The host starts each agent and each script in its own process group.
@@ -1006,7 +1011,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - Forked skills are never used. A skill marked `context: fork` delivers all its events at the end and drops its intermediate text, so the transcript would not be live.
 - An inline slash skill streams its tool calls and text live in headless stream-json mode and receives its arguments. This was tested once on CLI 2.1.351 with a project skill.
 - **Unverified:** whether a slash command still expands when host text (queued feedback, the outcome file path) comes before it in the prompt.
-- **Unverified:** whether a plugin-namespaced skill runs headless with arguments.
+- A plugin-namespaced skill runs headless with arguments. This was tested on CLI 2.1.354 with `mattpocock-skills:triage`.
 - **Unverified:** whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command.
 - See Projects for the quality gate commands.
 - Every stage of a run is told to read the run's ticked instruction files first.
@@ -1385,7 +1390,7 @@ The inbox has exactly three entry kinds.
 | Notice | The factory reports a condition. |
 | Proposed reply | A rework run's reply to a review thread, for the dev to edit, then post or skip. |
 
-- No permission prompt ever reaches the inbox, because every agent runs in `bypassPermissions`. See Commands and consent.
+- No permission prompt ever reaches the inbox, because the host denies each one at once. See Commands and consent.
 - The Fix or Skip question of a rework run is a Question with those two options. See Rework.
 
 ### Fields
@@ -1500,7 +1505,7 @@ The backend is one Rust process, the host. It keeps durable state in one SQLite 
 - The factory keeps everything it stores in one data folder.
 - The data folder defaults to a folder under the home directory.
 - The data folder holds the SQLite file and the run files.
-- Nothing the factory stores lands in a project's clone or in a worktree.
+- Nothing the factory stores lands in a project's clone or in a worktree. Git's own record of a worktree, inside the clone's `.git`, is the one exception.
 
 ### What the SQLite file stores
 
@@ -1533,8 +1538,9 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Run files
 
 - Run files are plain files in the data folder.
-- Each run has one folder.
-- Each agent has one stream log and one outcome file in its run's folder.
+- Each run has one folder: `runs/<run id>`.
+- Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`.
+- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<work item number>`, a detached checkout of the remote's default branch.
 - See Agent runner for what the host writes to the stream log.
 - The outcome file path that the host gives an agent points into the run's folder, outside the worktree.
 - The clip of a run is kept as a run file. The detail pane plays it from there.
@@ -1548,8 +1554,13 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
 - When the stream log is gone, the transcript shows "transcript deleted" instead of loading.
+- An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent` and `stage`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `tool-call`, `tool-result` or `stage-end`, which carries the outcome.
+- A work item in the snapshot carries `agentActive`, and `pending` while the writes of its Plant are on their way.
 
 ### Commands
+
+- Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. It returns once the run-start writes are through and the run is stored.
+- A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
 - Each request returns its own success or error.
@@ -1811,8 +1822,8 @@ The farm is the v1 view of a project.
 - A paused run keeps its plot.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
 - An empty plot between two crops stays for reuse.
-- Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot is removed without one.
-- A plot is destroyed only after its leaving farmhand has stepped into the lane.
+- Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot stays until one is free. A plot never vanishes at once, except with reduced motion.
+- A plot is destroyed only after its leaving farmhand has stepped into the lane. It shrinks away in 1.2 seconds, from the bottom up, and its sign goes when that starts.
 - See Backend for how the plot list is stored.
 - A plot's place is not local state.
 
@@ -1881,6 +1892,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - A walk to a plot goes along a row lane, then a column lane, to the edge of the plot. The way back is the same route reversed.
 - When a run starts, a farmhand walks from the rest bed to the plot.
 - A Plant walk has two legs: from the rest bed to the seed bag, where the farmhand takes the seed, then by the lanes to the plot. The farmhand plants the seed there, and creates the new plot first when the farm has no empty one.
+- The farmhand stops for 0.7 seconds at the seed bag, takes 1 second to build a new plot, top to bottom, and 0.8 seconds to plant. It holds the seed on the way to the plot and while it plants.
+- Until the seed is planted, its plot shows bare soil without a sign, and a new plot does not show before the farmhand starts to build it.
 - The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
 - A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
 - A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. The farmhand of a paused run, or of a run with an open Question, is the exception. See Run lifecycle.
@@ -1891,7 +1904,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - Switching farms drops a walk in flight. Coming back shows the current state, with no replay.
 - A farmhand walking toward a plot that vanishes turns back to the rest bed from where it is.
 - A farmhand still walking back is used first. When a new run or a new agent needs a farmhand and the free ones are mid-walk, one turns around in its lane and heads for the new plot, through the seed bag for a Plant.
-- The farmhands have a canvas of their own over the plot signs, redrawn on every frame. The scene under it is redrawn only when a snapshot arrives or a plot is destroyed.
+- The farmhands have a canvas of their own over the plot signs, redrawn on every frame. The scene under it is redrawn only when a snapshot arrives or a plot is built, planted or destroyed.
 - A farmhand whose plot goes before its agent ends walks off the farm by way of the rest bed. It does not show at rest until its agent ends.
 - With reduced motion set in the browser, farmhands show in place and nothing moves.
 
@@ -2108,7 +2121,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | The control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification. | Agent runner |
 | Closing stdin never cuts a turn short, and a graceful CLI exit runs to its end. | Agent runner, Pipeline |
 | A slash command still expands when host text comes before it in the prompt. | Agent runner, Pipeline |
-| A plugin-namespaced skill runs headless with arguments. | Agent runner, Pipeline |
 | Whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command. | Pipeline |
 | A resumed agent asks a typed question again. | Agent runner, Run lifecycle |
 | `--session-id` combined with `--resume`. | Agent runner |
@@ -2117,7 +2129,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | A read-only agent's final message reliably carries a complete outcome the host can parse. | Agent runner |
 | The host can tell a login error from any other poll failure in the output of `az` and `gh`. | Inbox |
 | A headless agent loads user and project instruction files, hooks and skills. | Commands and consent |
-| Deny rules apply in every permission mode and match each part of a compound command. | Commands and consent |
 | The exact command patterns of the deny list on each tracker. | Commands and consent |
 | A stage prompt reliably makes an agent read the ticked instruction files. | Pipeline |
 | The CLI prunes its sessions after 30 days by default. | Run lifecycle |

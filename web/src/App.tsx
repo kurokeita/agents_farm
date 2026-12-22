@@ -110,6 +110,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				</footer>
 			</main>
 			<SeedBag
+				key={active?.id}
+				projectId={active?.id}
 				open={panel === "seeds"}
 				onClose={() => setPanel(null)}
 				items={items}

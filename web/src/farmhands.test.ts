@@ -1,10 +1,12 @@
 import { expect, test } from "vitest";
 import { EXTRAS, HATS, LOOKS, type Pose } from "./farmhandArt";
 import {
+	buildingAt,
 	type FarmFacts,
 	farmhandsAt,
 	lookOf,
 	nextScene,
+	plotPhases,
 	plotsShown,
 	type Scene,
 } from "./farmhands";
@@ -136,13 +138,78 @@ test("a Plant walk fetches the seed at the shed and carries it to the plot", () 
 	const pickUp = steps.findIndex((s) => s.carrying);
 	const shed = shedAt(12);
 	expect(pickUp).toBeGreaterThan(0);
-	expect(pickUp).toBeLessThanOrEqual(301);
+	expect(pickUp).toBeLessThanOrEqual(371);
 	expect(steps[pickUp].x - (shed.x + shed.w)).toBeLessThan(12);
 	expect(steps[pickUp].y).toBeGreaterThan(shed.y);
-	const time = walkTime(scene, 0, 0);
+	expect(isWalking(scene, 0, pickUp / 100 - 0.6)).toBe(false);
+	const time = pickUp / 100 + walkTime(scene, 0, pickUp / 100);
 	expect(time - pickUp / 100).toBeLessThanOrEqual(3.01);
-	expect(spot(scene, 0, time).carrying).toBe(false);
 	expect(besidePlot(0, place(scene, 0, time))).toBe(true);
+	expect(spot(scene, 0, time + 0.7).carrying).toBe(true);
+	expect(spot(scene, 0, time + 0.9).carrying).toBe(false);
+});
+
+const changes = (scene: Scene, from: number) => {
+	const seenPhases: { at: number; phases: string }[] = [];
+	for (let now = from; now < from + 12; now += 0.01) {
+		const phases = plotPhases(scene, now).join();
+		if (seenPhases.at(-1)?.phases !== phases)
+			seenPhases.push({ at: now, phases });
+	}
+	return seenPhases;
+};
+
+test("a seed for an empty plot grows only after the farmhand has planted it", () => {
+	const before = nextScene(null, farm([null]), 0);
+	const scene = nextScene(before, farm([40], [{ planted: true }]), 0);
+	const [soil, crop, ...more] = changes(scene, 0);
+	expect([soil.phases, crop.phases, more]).toEqual(["unplanted", "shown", []]);
+	expect(besidePlot(0, place(scene, 0, crop.at - 0.75))).toBe(true);
+	expect(spot(scene, 0, crop.at - 0.1).carrying).toBe(true);
+	expect(buildingAt(scene, crop.at - 0.1)).toEqual([]);
+});
+
+test("with no empty plot the farmhand builds one first and then plants the seed", () => {
+	const before = nextScene(null, farm([7]), 0);
+	const agent = { planted: true };
+	const scene = nextScene(before, farm([7, 40], [agent]), 0);
+	const [hidden, built, crop, ...more] = changes(scene, 0);
+	expect([hidden, built, crop].map((c) => c.phases)).toEqual([
+		"shown,unbuilt",
+		"shown,unplanted",
+		"shown,shown",
+	]);
+	expect(more).toEqual([]);
+	expect(besidePlot(1, place(scene, 0, built.at - 0.95))).toBe(true);
+	expect(spot(scene, 0, built.at - 0.5).carrying).toBe(false);
+	expect(spot(scene, 0, built.at + 0.1).carrying).toBe(true);
+	expect(buildingAt(scene, built.at - 1.1)).toEqual([]);
+	const [half] = buildingAt(scene, built.at - 0.5);
+	expect(half.plot).toBe(1);
+	expect(half.progress).toBeCloseTo(0.5, 1);
+});
+
+test("a snapshot that changes nothing leaves the planting going", () => {
+	const before = nextScene(null, farm([7]), 0);
+	const facts = farm([7, 40], [{ planted: true }]);
+	const planting = nextScene(before, facts, 0);
+	expect(nextScene(planting, facts, 0.5)).toEqual(planting);
+});
+
+test("a plot that was never built just goes when its run is refused", () => {
+	const before = nextScene(null, farm([7]), 0);
+	const planting = nextScene(before, farm([7, 40], [{ planted: true }]), 0);
+	const refused = nextScene(planting, farm([7]), 1);
+	expect(plotPhases(refused, 1)).toEqual(["shown"]);
+	expect(resting(refused)).toHaveLength(12);
+	expect(ids(12).filter((id) => isWalking(refused, id, 1.05))).toEqual([0]);
+});
+
+test("without motion a planted seed is there at once", () => {
+	const before = nextScene(null, farm([7]), 0, true);
+	const facts = farm([7, 40], [{ planted: true }]);
+	const scene = nextScene(before, facts, 0, true);
+	expect(plotPhases(scene, 0)).toEqual(["shown", "shown"]);
 });
 
 test("walks stay in the lanes: they are square to them and cross no plot", () => {
@@ -288,10 +355,49 @@ test("a resting farmhand comes to destroy a plot that no farmhand leaves", () =>
 	expect(ids(12).some((id) => isWalking(after, id, 9))).toBe(false);
 });
 
-test("a plot is removed without a farmhand when none is free", () => {
+test("a destroyed plot shrinks away, and what is left waits when its farmhand is called off", () => {
+	const before = nextScene(null, farm([40, 41], [], 1), 0);
+	const razing = nextScene(before, farm([40], [], 1), 0);
+	let gone = 0;
+	while (plotsShown(razing, gone) === 2) gone += 0.01;
+	expect(plotPhases(razing, gone - 1.25)).toEqual(["shown", "shown"]);
+	expect(buildingAt(razing, gone - 1.25)).toEqual([]);
+	expect(plotPhases(razing, gone - 0.6)).toEqual(["shown", "unbuilt"]);
+	const left = [1.15, 0.6, 0.05].map((t) => buildingAt(razing, gone - t)[0]);
+	expect(left.map((p) => p.plot)).toEqual([1, 1, 1]);
+	[0.95, 0.5, 0.05].forEach((part, i) => {
+		expect(left[i].progress).toBeCloseTo(part, 1);
+	});
+	expect(buildingAt(razing, gone)).toEqual([]);
+	const called = nextScene(razing, farm([40], [{}], 1), gone - 0.6);
+	expect(buildingAt(called, 90)[0].progress).toBeCloseTo(0.5, 1);
+	const back = nextScene(called, farm([40], [], 1), 90);
+	expect(buildingAt(back, 90)[0].progress).toBeCloseTo(0.5, 1);
+	expect(plotsShown(back, 99)).toBe(1);
+	const planted = [{ workItem: 50, planted: true }];
+	const reused = nextScene(razing, farm([40, 50], planted, 1), gone - 0.6);
+	expect(buildingAt(reused, gone)[0].progress).toBeCloseTo(0.5, 1);
+	expect(plotPhases(reused, gone + 12)).toEqual(["shown", "shown"]);
+});
+
+test("an emptied plot stays until a farmhand is free to destroy it", () => {
 	const busy = [{ farmhand: 0 }];
 	const before = nextScene(null, farm([40, 41], busy, 1), 0);
-	expect(plotsShown(nextScene(before, farm([40], busy, 1), 5), 5)).toBe(1);
+	const waits = nextScene(before, farm([40], busy, 1), 5);
+	expect(plotPhases(waits, 500)).toEqual(["shown", "shown"]);
+	const freed = nextScene(waits, farm([40], [], 1), 500);
+	expect(plotsShown(freed, 500.5)).toBe(2);
+	expect(plotsShown(freed, 510)).toBe(1);
+});
+
+test("one free farmhand destroys the plots that wait one after the other", () => {
+	const before = nextScene(null, farm([40, 41, 42], [], 1), 0);
+	const facts = farm([40], [], 1);
+	const first = nextScene(before, facts, 0);
+	expect(plotPhases(first, 20)).toEqual(["shown", "gone", "shown"]);
+	const second = nextScene(first, facts, 20);
+	expect(plotPhases(second, 20)).toEqual(["shown", "gone", "shown"]);
+	expect(plotPhases(second, 40)).toEqual(["shown"]);
 });
 
 test("a new agent takes the farmhand off the plot it was about to destroy", () => {
@@ -299,7 +405,7 @@ test("a new agent takes the farmhand off the plot it was about to destroy", () =
 	const razing = nextScene(before, farm([40], [], 1), 0);
 	expect(plotsShown(razing, 0.5)).toBe(2);
 	const called = nextScene(razing, farm([40], [{}], 1), 0.5);
-	expect(plotsShown(called, 0.5)).toBe(1);
+	expect(plotsShown(called, 0.5)).toBe(2);
 	expect(place(called, 0, 0.5)).toEqual(place(razing, 0, 0.5));
 });
 

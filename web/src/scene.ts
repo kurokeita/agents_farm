@@ -19,6 +19,7 @@ export type PlotView = {
 	step: GrowthStep | null;
 	title: string;
 	state: string;
+	faded: boolean;
 } | null;
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -91,11 +92,18 @@ export function sceneHeight(plotCount: number, limit: number): number {
 const IN_PROGRESS: Partial<
 	Record<WorkItem["state"], { step: GrowthStep; label: string }>
 > = {
+	triaging: { step: "triage", label: "Triaging" },
 	// With no run, Working proves only that work began, so the crop shows the first working stage.
 	working: { step: "verify", label: "Working" },
 	drafted: { step: "drafted", label: "Drafted" },
 	"ready-for-merge": { step: "ready-for-merge", label: "Ready-for-merge" },
 };
+
+function signText(item: WorkItem, label: string) {
+	if (item.pending) return "Writing to tracker…";
+	if (item.agentActive) return `${label} · agent active`;
+	return item.noAgent ? `${label} · no agent` : label;
+}
 
 export function plotViews(poll: Poll | undefined): PlotView[] {
 	return (poll?.plots ?? [null]).map((number) => {
@@ -107,12 +115,14 @@ export function plotViews(poll: Poll | undefined): PlotView[] {
 				step: null,
 				title: `#${number}`,
 				state: "Waiting for the tracker",
+				faded: false,
 			};
 		}
 		return {
 			step: growth.step,
 			title: `#${number} ${item.title}`,
-			state: item.noAgent ? `${growth.label} · no agent` : growth.label,
+			state: signText(item, growth.label),
+			faded: item.pending,
 		};
 	});
 }

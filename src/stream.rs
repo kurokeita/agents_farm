@@ -1,0 +1,232 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Done,
+    Blocked,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Outcome {
+    pub status: Status,
+    pub summary: String,
+}
+
+#[derive(Serialize, PartialEq, Debug)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Event {
+    StageStart,
+    StageEnd {
+        outcome: Outcome,
+    },
+    /// Token-level text of the message in progress.
+    Text {
+        text: String,
+    },
+    Message {
+        role: String,
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        content: Value,
+        error: bool,
+    },
+}
+
+#[derive(PartialEq, Debug)]
+pub enum Line {
+    /// Empty for every line the host has no use for, unknown types included.
+    Events(Vec<Event>),
+    PermissionRequest {
+        request_id: String,
+        tool: String,
+    },
+    Result(Result<Outcome, String>),
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+fn block_event(role: &str, block: &Value) -> Option<Event> {
+    match block["type"].as_str()? {
+        "text" => Some(Event::Message {
+            role: role.into(),
+            text: text(&block["text"]),
+        }),
+        "tool_use" => Some(Event::ToolCall {
+            id: text(&block["id"]),
+            name: text(&block["name"]),
+            input: block["input"].clone(),
+        }),
+        "tool_result" => Some(Event::ToolResult {
+            id: text(&block["tool_use_id"]),
+            content: block["content"].clone(),
+            error: block["is_error"] == true,
+        }),
+        _ => None,
+    }
+}
+
+fn message_events(role: &str, content: &Value) -> Vec<Event> {
+    match content {
+        Value::String(text) => vec![Event::Message {
+            role: role.into(),
+            text: text.clone(),
+        }],
+        Value::Array(blocks) => blocks.iter().filter_map(|b| block_event(role, b)).collect(),
+        _ => vec![],
+    }
+}
+
+fn outcome(result: &Value) -> Result<Outcome, String> {
+    if result["is_error"] == true || result["subtype"] != "success" {
+        return Err(format!(
+            "the turn ended with an error: {} {}",
+            text(&result["subtype"]),
+            text(&result["result"])
+        ));
+    }
+    if result["structured_output"].is_null() {
+        return Err("the agent ended with no outcome".into());
+    }
+    serde_json::from_value(result["structured_output"].clone())
+        .map_err(|e| format!("the agent's outcome is invalid: {e}"))
+}
+
+pub fn parse(line: &[u8]) -> Line {
+    let message: Value = serde_json::from_slice(line).unwrap_or_default();
+    match message["type"].as_str() {
+        Some(role @ ("assistant" | "user")) => {
+            Line::Events(message_events(role, &message["message"]["content"]))
+        }
+        Some("stream_event") => {
+            let delta = &message["event"]["delta"];
+            let token = (delta["type"] == "text_delta").then(|| Event::Text {
+                text: text(&delta["text"]),
+            });
+            Line::Events(token.into_iter().collect())
+        }
+        Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
+            Line::PermissionRequest {
+                request_id: text(&message["request_id"]),
+                tool: text(&message["request"]["tool_name"]),
+            }
+        }
+        Some("result") => Line::Result(outcome(&message)),
+        _ => Line::Events(vec![]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const RECORDED: &str = include_str!("../fakes/fixtures/claude-triage.jsonl");
+
+    fn parsed(value: Value) -> Line {
+        parse(value.to_string().as_bytes())
+    }
+
+    fn result(fields: Value) -> Result<Outcome, String> {
+        let mut line = json!({"type": "result", "subtype": "success", "is_error": false,
+            "structured_output": {"status": "done", "summary": "Tagged."}});
+        line.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        match parsed(line) {
+            Line::Result(result) => result,
+            other => panic!("not a result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_run_yields_its_calls_answers_and_outcome_in_order() {
+        let mut seen = Vec::new();
+        for line in RECORDED.lines() {
+            match parse(line.as_bytes()) {
+                Line::Events(events) => seen.extend(events.into_iter().filter_map(|e| match e {
+                    Event::Message { role, .. } => Some(format!("{role} message")),
+                    Event::ToolCall { name, .. } => Some(format!("call {name}")),
+                    Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
+                    _ => None,
+                })),
+                Line::PermissionRequest { tool, .. } => seen.push(format!("asks for {tool}")),
+                Line::Result(outcome) => seen.push(format!("{:?}", outcome.unwrap().status)),
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "user message",
+                "call Read",
+                "result, error false",
+                "call Bash",
+                "result, error true",
+                "call AskUserQuestion",
+                "asks for AskUserQuestion",
+                "result, error true",
+                "call StructuredOutput",
+                "result, error false",
+                "Blocked",
+            ]
+        );
+    }
+
+    #[test]
+    fn token_level_text_is_forwarded_and_other_deltas_are_not() {
+        let delta = |delta: Value| {
+            parsed(json!({"type": "stream_event",
+                "event": {"type": "content_block_delta", "index": 1, "delta": delta}}))
+        };
+        assert_eq!(
+            delta(json!({"type": "text_delta", "text": "Hel"})),
+            Line::Events(vec![Event::Text { text: "Hel".into() }])
+        );
+        assert_eq!(
+            delta(json!({"type": "input_json_delta", "partial_json": "{"})),
+            Line::Events(vec![])
+        );
+    }
+
+    #[test]
+    fn unknown_types_and_broken_lines_are_ignored() {
+        assert_eq!(
+            parsed(json!({"type": "brand_new", "x": 1})),
+            Line::Events(vec![])
+        );
+        assert_eq!(parse(b"not json"), Line::Events(vec![]));
+        assert_eq!(parse(b""), Line::Events(vec![]));
+    }
+
+    #[test]
+    fn an_error_result_or_a_missing_or_invalid_outcome_is_a_failure() {
+        assert_eq!(result(json!({})).unwrap().summary, "Tagged.");
+        for (fields, reason) in [
+            (json!({"is_error": true, "result": "API down"}), "API down"),
+            (
+                json!({"subtype": "error_during_execution"}),
+                "error_during_execution",
+            ),
+            (json!({"structured_output": null}), "no outcome"),
+            (json!({"structured_output": {"status": "done"}}), "invalid"),
+            (
+                json!({"structured_output": {"status": "great", "summary": "x"}}),
+                "invalid",
+            ),
+        ] {
+            let error = result(fields).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+}
