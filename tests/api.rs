@@ -1110,6 +1110,11 @@ async fn the_agent_gets_the_spec_s_command_prompt_and_answers() {
     assert_eq!(value("--output-format"), "stream-json");
     assert_eq!(value("--permission-prompt-tool"), "stdio");
     assert_eq!(value("--permission-mode"), "auto");
+    let settings: serde_json::Value = serde_json::from_str(value("--settings")).unwrap();
+    assert_eq!(
+        settings,
+        serde_json::json!({"outputStyle": "Explanatory", "showThinkingSummaries": true})
+    );
     assert_eq!(value("--model"), "opus");
     assert_eq!(value("--session-id").len(), 36);
     assert!(!args.contains(&"--effort"));
@@ -1270,6 +1275,7 @@ async fn agent_events_reach_the_event_stream() {
     assert_eq!(
         types,
         [
+            "activity",
             "message",
             "stage-end",
             "stage-start",
@@ -1349,4 +1355,160 @@ async fn plant_replaces_a_leftover_worktree() {
         assert_eq!(status, 200, "{body}");
         farm.until("needs-info", false).await;
     }
+}
+
+async fn transcript(host: &Host) -> (u16, serde_json::Value) {
+    let res = reqwest::get(format!("{}/api/agents/1/transcript", host.base))
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.json().await.unwrap())
+}
+
+fn lines_and_events(from: &[serde_json::Value]) -> Vec<(u64, serde_json::Value)> {
+    from.iter()
+        .filter(|e| e["event"]["type"] != "activity")
+        .map(|e| (e["line"].as_u64().unwrap(), e["event"].clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_transcript_opened_late_holds_what_the_stream_carried() {
+    let claude = serde_json::json!({"result": done()});
+    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    let farm = TriageFarm::start(&scenario).await;
+    assert_eq!(transcript(&farm.host).await.0, 404);
+    let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
+        .await
+        .unwrap();
+    farm.plant().await;
+    let live: Vec<serde_json::Value> = read_to_stage_end(&mut stream)
+        .await
+        .split("\n\n")
+        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+
+    let (status, loaded) = transcript(&farm.host).await;
+
+    assert_eq!(status, 200, "{loaded}");
+    let events = loaded["events"].as_array().unwrap();
+    assert_eq!(events[0]["event"]["type"], "stage-start");
+    assert_eq!(events.last().unwrap()["event"]["outcome"]["status"], "done");
+    assert_eq!(lines_and_events(events), lines_and_events(&live));
+    assert!(loaded["lastEventAt"].as_u64().unwrap() > 1_700_000_000_000);
+
+    farm.until("needs-info", false).await;
+    assert_eq!(farm.plant().await.0, 200);
+    farm.until("needs-info", false).await;
+    let second = reqwest::get(format!("{}/api/agents/2/transcript", farm.host.base));
+    let second: serde_json::Value = second.await.unwrap().json().await.unwrap();
+    let run = |id: i64, last_event_at: &serde_json::Value| {
+        serde_json::json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
+            "lastEventAt": last_event_at})
+    };
+    let runs = serde_json::json!({TRIAGED.to_string():
+        [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
+    let poll = farm.until("needs-info", false).await;
+    assert_eq!(poll["runs"], runs, "newest first");
+    let offline = Host::start(farm.data.path());
+    let poll = poll_until(&offline, |p| p["status"] == "failed").await;
+    assert!(poll["workItems"].is_null());
+    assert_eq!(poll["runs"], runs, "stored runs show without the tracker");
+
+    std::fs::remove_file(farm.run_file("agent-1.jsonl")).unwrap();
+    assert_eq!(transcript(&farm.host).await.0, 410);
+}
+
+#[tokio::test]
+async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_message() {
+    let folder = tempfile::tempdir().unwrap();
+    let (replay, until) = (folder.path().join("replay"), folder.path().join("go"));
+    let token = |text: &str| {
+        serde_json::json!({"type": "stream_event", "event": {
+            "type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+    };
+    let lines = [
+        token("Hel"),
+        token("lo"),
+        serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Hello"}]}}),
+        token("Next"),
+        serde_json::json!({"type": "result", "subtype": "success"}),
+    ];
+    std::fs::write(&replay, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let claude = serde_json::json!({"replay": replay, "result": done(), "until": until});
+    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+    wait_for(|| {
+        std::fs::read_to_string(farm.run_file("agent-1.jsonl"))
+            .is_ok_and(|log| log.contains("Next") && log.ends_with('\n'))
+    })
+    .await;
+
+    let (_, loaded) = transcript(&farm.host).await;
+
+    assert_eq!(
+        loaded["events"],
+        serde_json::json!([
+            {"line": 0, "event": {"type": "stage-start"}},
+            {"line": 3, "event": {"type": "message", "role": "assistant", "text": "Hello"}},
+            {"line": 4, "event": {"type": "text", "text": "Next"}},
+        ])
+    );
+    std::fs::write(&until, "").unwrap();
+    farm.until("needs-info", false).await;
+}
+
+#[tokio::test]
+async fn a_failed_stage_still_ends_in_its_transcript() {
+    let claude = serde_json::json!({"result": null, "exit": 1});
+    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+    wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
+
+    let (_, loaded) = transcript(&farm.host).await;
+
+    let end = &loaded["events"].as_array().unwrap().last().unwrap()["event"];
+    assert_eq!(end["type"], "stage-end");
+    assert_eq!(end["outcome"]["status"], "failed");
+}
+
+#[tokio::test]
+async fn refresh_rereads_one_work_item_outside_the_polls() {
+    let host_data = tempfile::tempdir().unwrap();
+    let scenario = |facts, polls: i32| {
+        let mut scenario = triage_scenario(facts, &[], serde_json::json!({}));
+        scenario["gh"][0]["exit"] = polls.into();
+        scenario
+    };
+    let host = Host::start_with(host_data.path(), scenario(facts(&[], &[]), 0));
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+    // Every poll fails from here on, so only Refresh can bring the new facts.
+    let mut changed = facts(&["needs-info"], &[]);
+    let body = "**As is** <script>alert(1)</script>";
+    changed["body"] = body.into();
+    host.script(&scenario(changed, 1));
+    poll_until(&host, |p| p["status"] == "failed").await;
+
+    let refresh = |number: u64| {
+        let path = format!("/api/projects/1/work-items/{number}/refresh");
+        let host = &host;
+        async move { send(reqwest::Method::POST, host, &path, &serde_json::json!({})).await }
+    };
+    let (status, answer) = refresh(TRIAGED).await;
+
+    assert_eq!(status, 200, "{answer}");
+    let poll = poll_until(&host, |p| {
+        item(p, TRIAGED).unwrap()["state"] == "needs-info"
+    })
+    .await;
+    assert_eq!(item(&poll, TRIAGED).unwrap()["body"], body);
+    assert_eq!(poll["status"], "failed", "the stale mark is the poll's");
+
+    let (status, answer) = refresh(1).await;
+    assert_eq!(status, 502);
+    assert!(answer["error"].as_str().unwrap().contains("unscripted"));
 }

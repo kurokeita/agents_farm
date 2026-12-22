@@ -10,12 +10,14 @@ export function startHost(
 	binary: string,
 	dataDir = mkdtempSync(join(tmpdir(), "agents_farm-e2e-")),
 	port = "0",
+	env: NodeJS.ProcessEnv = {},
 ): Promise<Host> {
 	const child = spawn(binary, {
 		env: {
 			...process.env,
 			AGENTS_FARM_DATA_DIR: dataDir,
 			AGENTS_FARM_PORT: port,
+			...env,
 		},
 		stdio: ["ignore", "pipe", "inherit"],
 	});

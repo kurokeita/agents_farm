@@ -63,9 +63,9 @@ export function plotAt(index: number): Rect {
 	};
 }
 
-export function signAt(index: number): Rect {
+export function plotWithSignAt(index: number): Rect {
 	const plot = plotAt(index);
-	return { x: plot.x - 18, y: plot.y + plot.h, w: 78, h: 20 };
+	return { x: plot.x - 18, y: plot.y, w: 78, h: plot.h + 20 };
 }
 
 export function fieldAt(plotCount: number, limit: number): Rect {

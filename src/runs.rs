@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -14,6 +15,7 @@ use crate::agent;
 use crate::poll::{self, Tracker};
 use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse};
 use crate::stream::{Event, Outcome, Status};
+use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, READY_TAGS, WorkItem};
 
 pub const TABLES: &str = "
@@ -61,6 +63,17 @@ pub struct BusyFarmhand {
     work_item: i64,
     waiting_on_dev: bool,
     planted: bool,
+}
+
+/// A run as the detail pane lists it, with its latest agent.
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedRun {
+    id: i64,
+    stage: String,
+    state: String,
+    agent: i64,
+    last_event_at: Option<u64>,
 }
 
 fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
@@ -144,6 +157,48 @@ impl AppState {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// Every run of the project by work item number, the newest first.
+    pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
+                 FROM runs r JOIN agents a ON a.run_id = r.id
+                 WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([project_id], |r| {
+                let (id, agent) = (r.get(1)?, r.get(4)?);
+                let run = ListedRun {
+                    id,
+                    stage: r.get(2)?,
+                    state: r.get(3)?,
+                    agent,
+                    last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
+                };
+                Ok((r.get(0)?, run))
+            })
+            .unwrap();
+        let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
+        for row in rows {
+            let (work_item, run) = row.unwrap();
+            runs.entry(work_item).or_default().push(run);
+        }
+        runs
+    }
+
+    /// The agent's run, and whether its process was ever started.
+    pub fn run_of(&self, agent: i64) -> Option<(i64, bool)> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT run_id, pid IS NOT NULL FROM agents WHERE id = ?1",
+            [agent],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
     }
 
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
@@ -419,17 +474,25 @@ fn failed(summary: String) -> Outcome {
 
 async fn run_agent(state: &AppState, run: &Run) -> Outcome {
     let agent = run.agent;
-    let forward = |event: Event| {
-        let mut message = json!({"project": run.project.id, "workItem": run.item.number,
-            "run": run.id, "agent": agent, "stage": TRIAGE});
-        message["event"] = json!(event);
-        let _ = state.transcript.send(message.to_string());
+    let line = AtomicU64::new(0);
+    // Every event names its line in the stream log. Stage boundaries take the places around it.
+    let forward = |events: Vec<Event>| {
+        let line = line.fetch_add(1, Ordering::Relaxed);
+        for event in events {
+            let message = json!({"project": run.project.id, "workItem": run.item.number,
+                "run": run.id, "agent": agent, "stage": TRIAGE, "line": line, "event": event});
+            let _ = state.transcript.send(message.to_string());
+        }
     };
-    forward(Event::StageStart);
+    forward(vec![Event::StageStart]);
+    let files = AgentFiles::of(state, run.id, agent);
     let result = async {
-        let folder = state.data_dir.join("runs").join(run.id.to_string());
-        std::fs::create_dir_all(&folder)
+        std::fs::create_dir_all(&files.folder)
             .map_err(|e| format!("could not create the run folder: {e}"))?;
+        // Before the spawn, so a missing stream log means a deleted one.
+        let log = tokio::fs::File::create(&files.log)
+            .await
+            .map_err(|e| format!("could not create the stream log: {e}"))?;
         let child = agent::spawn_read_only(&run.worktree, &run.session_id, JUDGING_MODEL)
             .map_err(|e| format!("could not start claude: {e}"))?;
         if let Some(pid) = child.id() {
@@ -437,20 +500,16 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
                 .set_agent_process(agent, pid, &start_time(pid).await)
                 .map_err(|e| format!("could not store the agent's process: {e}"))?;
         }
-        let log = folder.join(format!("agent-{agent}.jsonl"));
-        let outcome = agent::converse(child, &triage_prompt(run), &log, forward).await?;
-        std::fs::write(
-            folder.join(format!("agent-{agent}.outcome.json")),
-            json!(outcome).to_string(),
-        )
-        .map_err(|e| format!("could not write the outcome file: {e}"))?;
-        Ok(outcome)
+        agent::converse(child, &triage_prompt(run), log, &forward).await
     }
     .await;
-    let outcome = result.unwrap_or_else(failed);
-    forward(Event::StageEnd {
+    let mut outcome = result.unwrap_or_else(failed);
+    if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
+        outcome = failed(format!("could not write the outcome file: {e}"));
+    }
+    forward(vec![Event::StageEnd {
         outcome: outcome.clone(),
-    });
+    }]);
     outcome
 }
 

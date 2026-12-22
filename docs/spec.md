@@ -776,6 +776,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - At spawn the host gives the process the model tier and the effort of the stage's group, as the run stores them. See Pipeline for the groups, the values offered and the defaults.
 - `--model` is the CLI's documented flag for the model.
+- Every agent runs with the output style `Explanatory`, passed as `outputStyle` in `--settings`. It replaces the dev's own output style.
 - Effort is unset by default. With effort unset the host passes no effort, so the CLI decides.
 
 ### Stream format
@@ -799,6 +800,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host also forwards a small normalized event to the farm view for each of these: message, tool call, tool result, question, stage boundary. See Backend for the channel.
 - Token-level streaming is on. The host forwards the token-level text of the message in progress too, so the Transcript tab shows a message as it is written.
 - The dev's own feedback is echoed into the same stream, so each agent has one ordered transcript.
+- The host starts each agent with the setting `showThinkingSummaries`, and the transcript shows each thinking summary once it is complete. Thinking that arrives empty is not shown.
+
+  **Unverified:** that the setting keeps working outside interactive sessions, the only ones its docs name. It did with CLI 2.1.355.
 
 ### Stage end
 
@@ -811,7 +815,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 ### Outcome file
 
 - The stage prompt tells the agent to write an outcome file at a host-given path outside the worktree.
-- A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output, which the `result` event carries in `structured_output`, and the host writes the outcome file from that.
+- A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output, which the `result` event carries in `structured_output`, and the host writes the outcome file from that. When the stage fails without an outcome, the host writes one with status `failed` and the reason, so a transcript opened later still shows how the stage ended.
 
   **Unverified:** that a read-only agent's final message reliably carries a complete outcome the host can parse.
 - Each agent has its own outcome file. See Backend for where it lives.
@@ -1553,9 +1557,14 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
-- When the stream log is gone, the transcript shows "transcript deleted" instead of loading.
-- An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent` and `stage`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `tool-call`, `tool-result` or `stage-end`, which carries the outcome.
-- A work item in the snapshot carries `agentActive`, and `pending` while the writes of its Plant are on their way.
+- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. An unknown agent answers 404.
+- When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading.
+- An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent`, `stage` and `line`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `thinking`, `tool-call`, `tool-result`, `activity` or `stage-end`, which carries the outcome.
+- `line` is the event's line in the stream log: 0 for `stage-start`, one past the last line for `stage-end`. The page uses it to drop events that the load already returned.
+- `activity` is a line with nothing to show, such as thinking that arrives empty. It keeps the time since the last event true.
+- `agent` events cover every project. The page keeps only those of the agent whose transcript is open.
+- A reader too slow for the stream gets a `missed` event. The page then loads the open transcript again, as it does after every reconnect.
+- A work item in the snapshot carries its `body`, `agentActive`, and `pending` while the writes of its Plant are on their way.
 
 ### Commands
 
@@ -1577,15 +1586,15 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Removing a project stops its polling.
 - On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, latest `agent`, and `lastEventAt`, which is null when it has no stream log: its agent never started, or the log was deleted. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
 ### Refresh of one work item
 
-- The Refresh button in the detail pane triggers one tracker read for that work item, outside the polling loop.
+- The Refresh button in the detail pane triggers one tracker read for that work item, outside the polling loop. It is `POST /api/projects/{id}/work-items/{number}/refresh`.
 - The result replaces the work item's tracker facts in memory.
 - The host derives local state again and sends the change on the event stream like a poll result.
-- The project's timer is untouched.
+- The project's timer is untouched. A poll that was reading during the Refresh is dropped, since it may hold older facts, and starts over at once.
 
 ### Auth check
 
@@ -1730,7 +1739,8 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 
 - The transcript is a `@tanstack/react-virtual` list anchored to its end.
 - Incoming tokens are batched and applied once per animation frame.
-- **Unverified:** that the end-anchored list stays pinned to the end while its last item grows.
+- The prompt, thinking, tool calls and tool results are folded to one line each. A click or the keyboard opens one, and it stays where it is on screen. The agent's messages always show in full. Each entry starts with a badge that names its type, in a color per type.
+- The list stays pinned to its end while its last item grows. The browser suite checks this in Chromium and Firefox.
 
 ### Work item content
 
@@ -1742,7 +1752,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 
 ### Tracker images
 
-- An image in tracker content shows as a placeholder that links to the work item in the tracker.
+- An image in tracker content shows as a placeholder that links to the work item in the tracker: a dashed box with the image's alt text, or "Image", and "open it in the tracker".
 - The reason: tracker images need a login that the browser on localhost does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
 - **Unverified:** that an image request without a cookie fails on either tracker. This is inferred from their docs.
 - v1 has no backend image proxy.
@@ -1939,8 +1949,13 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The detail pane opens as an overlay on the right. It does not move the farm.
 - Clicking the background closes it.
+- It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
+- The open work item is in the URL: `/projects/{id}/work-items/{number}`.
+- The header holds the title, the state, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads.
-- It has a run bar with one chip per stage.
+- It has a run bar with one chip per stage. The Overview tab shows the latest run's.
+- The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
+- It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
 
 The pane shows:
@@ -2127,6 +2142,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | `--session-id` combined with `--resume`. | Agent runner |
 | The host can kill an agent after `init` and before the first model turn spends tokens. | Agent runner |
 | The `init` field names hold across CLI versions. | Agent runner |
+| `showThinkingSummaries` keeps working outside interactive sessions. | Agent runner |
 | A read-only agent's final message reliably carries a complete outcome the host can parse. | Agent runner |
 | The host can tell a login error from any other poll failure in the output of `az` and `gh`. | Inbox |
 | A headless agent loads user and project instruction files, hooks and skills. | Commands and consent |
@@ -2153,7 +2169,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | Where parked findings are stored. | Backend |
 | The Vite development proxy does not buffer server-sent events. | Frontend stack |
 | The heartbeat watchdog recovers the stream through the Vite proxy in both failure modes. | Frontend stack |
-| The end-anchored transcript list stays pinned while its last item grows. | Frontend stack |
 | An image request without a cookie fails on either tracker. | Frontend stack |
 | The Notification API needs a click for a permission request and treats localhost as a secure context. | Inbox |
 

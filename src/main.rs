@@ -20,6 +20,7 @@ mod poll;
 mod projects;
 mod runs;
 mod stream;
+mod transcript;
 mod work_items;
 use projects::AppState;
 
@@ -75,8 +76,11 @@ async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse 
         let state = state.clone();
         move |_| snapshot_event(&state)
     });
-    let transcript = BroadcastStream::new(state.transcript.subscribe())
-        .filter_map(|event| Some(Event::default().event("agent").data(event.ok()?)));
+    let transcript = BroadcastStream::new(state.transcript.subscribe()).map(|event| match event {
+        Ok(event) => Event::default().event("agent").data(event),
+        // This page read too slowly and lost some events, so it must load its transcript again.
+        Err(_) => Event::default().event("missed").data(""),
+    });
     // A named event, not a comment: EventSource never shows comments to the page's watchdog.
     let heartbeats = IntervalStream::new(interval_at(Instant::now() + heartbeat, heartbeat))
         .map(|_| Event::default().event("heartbeat").data(""));
@@ -126,6 +130,11 @@ async fn main() {
             "/api/projects/{id}/work-items/{number}/triage",
             post(runs::triage),
         )
+        .route(
+            "/api/projects/{id}/work-items/{number}/refresh",
+            post(poll::refresh_one),
+        )
+        .route("/api/agents/{agent}/transcript", get(transcript::load))
         .fallback(bundle_file)
         .with_state(state);
 

@@ -15,12 +15,12 @@ import {
 	BARN,
 	type PlotView,
 	plotViews,
+	plotWithSignAt,
 	type Rect,
 	restBedAt,
 	SCENE_WIDTH,
 	sceneHeight,
 	shedAt,
-	signAt,
 } from "./scene";
 import type { Farmhands, Poll } from "./store";
 
@@ -48,6 +48,7 @@ export function Farm({
 	seedsLabel,
 	warehouseLabel,
 	onOpen,
+	onOpenItem,
 }: {
 	project: number;
 	name: string;
@@ -56,6 +57,7 @@ export function Farm({
 	seedsLabel: string;
 	warehouseLabel: string;
 	onOpen: (panel: "seeds" | "warehouse") => void;
+	onOpenItem: (number: number) => void;
 }) {
 	const { limit } = farmhands;
 	const canvas = useRef<HTMLCanvasElement>(null);
@@ -137,21 +139,24 @@ export function Farm({
 			>
 				<span className="name-sign">{seedsLabel}</span>
 			</Button>
-			{plots.map((view, i) => (
-				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: a plot is its place in the field
-					key={i}
-					className="place"
-					style={placeAt(signAt(i))}
-				>
-					{(phases[i] ?? "shown") === "shown" && (
-						<div className="plot-sign" title={view?.title}>
+			{plots.map((view, i) => {
+				const number = poll?.plots[i];
+				return (phases[i] ?? "shown") !== "shown" ? null : (
+					<Button
+						// biome-ignore lint/suspicious/noArrayIndexKey: a plot is its place in the field
+						key={i}
+						className="place"
+						style={placeAt(plotWithSignAt(i))}
+						disabled={!view || !number}
+						onClick={() => number && onOpenItem(number)}
+					>
+						<span className="plot-sign" title={view?.title}>
 							{view && <b>{view.title}</b>}
 							<small>{view ? view.state : "Bare soil"}</small>
-						</div>
-					)}
-				</div>
-			))}
+						</span>
+					</Button>
+				);
+			})}
 			<canvas
 				ref={farmhandCanvas}
 				className="farmhands"

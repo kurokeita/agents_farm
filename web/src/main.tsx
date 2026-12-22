@@ -6,10 +6,13 @@ import { App } from "./App";
 import "./pixel.css";
 import { useFarm } from "./store";
 import { openStream } from "./stream";
+import { loadTranscript, onAgentEvent } from "./transcript";
 
 const stream = openStream({
 	onSnapshot: (snapshot) => useFarm.setState(snapshot),
 	onLive: (live) => useFarm.setState({ live }),
+	onAgentEvent,
+	onGap: loadTranscript,
 });
 
 addEventListener("popstate", () =>

@@ -20,6 +20,7 @@ function workItem(
 		number,
 		title: `Item ${number}`,
 		url: "",
+		body: "",
 		labels: [],
 		assignees: [],
 		state,
@@ -35,6 +36,7 @@ test("a triage run shows the triage crop, pending until its writes are through",
 	const views = plotViews({
 		status: "ok",
 		plots: [5, 6],
+		runs: {},
 		workItems: [
 			{ ...triaging, agentActive: true },
 			{ ...triaging, number: 6, pending: true },
@@ -60,6 +62,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 	const views = plotViews({
 		status: "ok",
 		plots: [9, null, 4, 7],
+		runs: {},
 		workItems: [
 			workItem(4, "drafted"),
 			workItem(7, "ready-for-merge"),
@@ -77,7 +80,12 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 
 test("a stored plot shows its number before the first poll returns", () => {
 	expect(
-		plotViews({ status: "waiting", plots: [null, 41], workItems: null }),
+		plotViews({
+			status: "waiting",
+			plots: [null, 41],
+			workItems: null,
+			runs: {},
+		}),
 	).toMatchObject([
 		null,
 		{ step: null, title: "#41", state: "Waiting for the tracker" },
