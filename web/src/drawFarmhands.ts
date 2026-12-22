@@ -1,6 +1,7 @@
 import { box, drawGrid, drawPlot, SHADOW } from "./drawFarm";
 import { EXTRAS, HATS, LOOKS, type Pose, TRIM_COLORS } from "./farmhandArt";
 import { buildingAt, farmhandsAt, lookOf, type Scene } from "./farmhands";
+import { drawFish } from "./fish";
 import { plotAt } from "./scene";
 
 const SEED = [
@@ -58,11 +59,13 @@ function spriteOf(farmhand: number, pose: Pose | "blink") {
 export function drawFarmhands(
 	canvas: HTMLCanvasElement,
 	scene: Scene,
+	limit: number,
 	now: number,
 ) {
 	const g = canvas.getContext("2d");
 	if (!g) return;
 	g.clearRect(0, 0, canvas.width, canvas.height);
+	drawFish(g, limit, now);
 	for (const { plot, progress } of buildingAt(scene, now)) {
 		const { x, y, w, h } = plotAt(plot);
 		g.save();

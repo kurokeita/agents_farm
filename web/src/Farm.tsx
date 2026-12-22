@@ -93,22 +93,22 @@ export function Farm({
 		scene.current = nextScene(scene.current, farm, now, still);
 		setJoinedPhases(plotPhases(scene.current, now).join());
 		if (still && farmhandCanvas.current) {
-			drawFarmhands(farmhandCanvas.current, scene.current, now);
+			drawFarmhands(farmhandCanvas.current, scene.current, limit, now);
 		}
-	}, [farmhands, project, poll, still, joinedPhases]);
+	}, [farmhands, limit, project, poll, still, joinedPhases]);
 
 	useEffect(() => {
 		if (still) return;
 		let frame = requestAnimationFrame(function draw() {
 			const now = clock();
 			if (farmhandCanvas.current && scene.current) {
-				drawFarmhands(farmhandCanvas.current, scene.current, now);
+				drawFarmhands(farmhandCanvas.current, scene.current, limit, now);
 				setJoinedPhases(plotPhases(scene.current, now).join());
 			}
 			frame = requestAnimationFrame(draw);
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [still]);
+	}, [limit, still]);
 
 	return (
 		<div className="world">
