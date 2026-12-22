@@ -14,7 +14,7 @@ import {
 	shedGateAt,
 } from "./scene";
 
-type Pen = CanvasRenderingContext2D;
+export type Pen = CanvasRenderingContext2D;
 
 export const SHADOW = "rgba(20,32,10,.35)";
 const TRIM = "#f3ead8";
@@ -239,11 +239,18 @@ function drawPond(g: Pen, pond: Rect) {
 	oval(g, cx, cy, rx, ry, "#2f6fa8");
 	oval(g, cx, cy + 1, rx - 1, ry - 1, "#3f8fd0");
 	oval(g, cx - 4, cy - 2, rx - 10, ry - 6, "#5aa9e0");
-	for (const [dx, dy] of [
-		[-14, 4],
-		[12, -3],
-		[5, 7],
-	]) {
+}
+
+export const LILY_PADS = [
+	[-14, 4],
+	[12, -3],
+	[5, 7],
+];
+
+export function drawLilyPads(g: Pen, pond: Rect) {
+	const cx = pond.x + pond.w / 2;
+	const cy = pond.y + pond.h / 2;
+	for (const [dx, dy] of LILY_PADS) {
 		oval(g, cx + dx, cy + dy, 4, 2, LEAF_DARK);
 		oval(g, cx + dx, cy + dy, 3, 1, "#4f9a3a");
 	}
