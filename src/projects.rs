@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,18 +14,26 @@ use tokio::sync::broadcast;
 
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
+use crate::runs;
 
 const FARMHAND_LIMIT: usize = 12;
 
+// Lock order: polls, then planting or db.
 pub struct AppState {
-    db: Mutex<Connection>,
+    pub db: Mutex<Connection>,
+    pub data_dir: PathBuf,
     pub changes: broadcast::Sender<()>,
+    /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
+    pub transcript: broadcast::Sender<String>,
     pub polls: Mutex<BTreeMap<i64, PollResult>>,
+    /// Project and work item of each Plant whose tracker writes are still on their way.
+    pub planting: Mutex<BTreeSet<(i64, i64)>>,
     pub poll_interval: Duration,
 }
 
 impl AppState {
-    pub fn new(db: Connection, poll_interval: Duration) -> Arc<AppState> {
+    pub fn new(db: Connection, data_dir: PathBuf, poll_interval: Duration) -> Arc<AppState> {
+        db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -44,8 +53,11 @@ impl AppState {
         .expect("create tables");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
+            data_dir,
             changes: broadcast::channel(16).0,
+            transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
+            planting: Mutex::default(),
             poll_interval,
         });
         for project in state.list() {
@@ -93,6 +105,10 @@ impl AppState {
 
     pub fn snapshot(&self) -> String {
         let polls = self.polls.lock().unwrap().clone();
+        let polls: BTreeMap<i64, PollResult> = polls
+            .into_iter()
+            .map(|(id, poll)| (id, poll.with_runs(self, id)))
+            .collect();
         json!({
             "farm": {
                 "projects": self.list(),
@@ -102,6 +118,10 @@ impl AppState {
             "inbox": [],
         })
         .to_string()
+    }
+
+    pub fn project(&self, id: i64) -> Option<Project> {
+        self.list().into_iter().find(|p| p.id == id)
     }
 
     fn list(&self) -> Vec<Project> {
@@ -168,12 +188,12 @@ impl AppState {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Project {
-    id: i64,
+pub struct Project {
+    pub id: i64,
     name: String,
     tracker: String,
-    tracker_url: String,
-    clone_path: String,
+    pub tracker_url: String,
+    pub clone_path: String,
     repo_url: String,
 }
 

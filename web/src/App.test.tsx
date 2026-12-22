@@ -286,6 +286,8 @@ function workItem(
 		state,
 		owner,
 		noAgent: state === "working",
+		agentActive: false,
+		pending: false,
 	};
 }
 
@@ -361,17 +363,85 @@ test("the seed bag groups not-started work items and marks others' read-only", (
 	]);
 	fireEvent.click(toolbarButton("Seed bag · 4"));
 
-	const bag = screen.getByRole("dialog", { name: "Seed bag" });
+	const bag = screen.getByRole("dialog", { name: /^Seed bag · 4 / });
 	const group = (name: string) => within(bag).getByRole("region", { name });
-	expect(group("New")).toHaveTextContent("#1 Item 1");
+	expect(group("New")).toHaveTextContent("New · 1#1 Item 1");
 	expect(group("Needs-info")).toHaveTextContent("#2 Item 2");
 	expect(group("Ready-for-human")).toHaveTextContent("#3 Item 3");
 	expect(group("Ready-for-agent")).toHaveTextContent("#4 Item 4");
-	expect(group("Ready-for-agent")).toHaveTextContent("read-only");
-	expect(group("New")).not.toHaveTextContent("read-only");
+	expect(group("Ready-for-agent")).toHaveTextContent("Not yours to plant");
+	expect(group("New")).not.toHaveTextContent("Not yours to plant");
 	for (const absent of ["Item 5", "Item 6", "Item 7"]) {
 		expect(bag).not.toHaveTextContent(absent);
 	}
+});
+
+function openSeedBag(...items: WorkItem[]) {
+	polled(items);
+	fireEvent.click(toolbarButton(`Seed bag · ${items.length}`));
+	return within(screen.getByRole("dialog", { name: /^Seed bag/ }));
+}
+
+const jsonPost = {
+	method: "POST",
+	headers: { "content-type": "application/json" },
+	body: "{}",
+};
+
+test("Plant on a Needs-info seed starts a triage run with no question", async () => {
+	const fetchMock = stubFetch(200, { run: 1 });
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+
+	await waitFor(() =>
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/projects/1/work-items/2/triage",
+			jsonPost,
+		),
+	);
+	expect(bag.queryByRole("alert")).toBeNull();
+});
+
+test.each(["new", "ready-for-human"] as const)(
+	"Plant on a %s seed asks first, then runs triage",
+	async (state) => {
+		const fetchMock = stubFetch(200, { run: 1 });
+		const bag = openSeedBag(workItem(3, state));
+		fireEvent.click(bag.getByRole("button", { name: "Plant… #3" }));
+		const ask = within(
+			await screen.findByRole("dialog", { name: "Plant #3: triage or work?" }),
+		);
+		expect(ask.getByRole("button", { name: "Start work" })).toBeDisabled();
+		expect(fetchMock).not.toHaveBeenCalled();
+		fireEvent.click(ask.getByRole("button", { name: "Start run" }));
+
+		await waitFor(() =>
+			expect(fetchMock).toHaveBeenCalledWith(
+				"/api/projects/1/work-items/3/triage",
+				jsonPost,
+			),
+		);
+	},
+);
+
+test("Plant waits for working runs on a Ready-for-agent seed and skips others' seeds", () => {
+	const bag = openSeedBag(
+		workItem(4, "ready-for-agent"),
+		workItem(5, "new", "other"),
+	);
+	expect(
+		bag.getByRole("button", { name: "Plant and start work #4" }),
+	).toBeDisabled();
+	expect(bag.queryByRole("button", { name: /#5/ })).toBeNull();
+});
+
+test("a Plant that fails shows the error in the seed bag", async () => {
+	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	expect(await bag.findByRole("alert")).toHaveTextContent(
+		"#2: HTTP 403: Must have triage rights",
+	);
 });
 
 test("the warehouse lists Done work items, newest first, linked to the tracker", () => {
@@ -383,13 +453,13 @@ test("the warehouse lists Done work items, newest first, linked to the tracker",
 	fireEvent.click(toolbarButton("Warehouse · 2"));
 
 	const rows = within(
-		screen.getByRole("dialog", { name: "Warehouse" }),
+		screen.getByRole("dialog", { name: /^Warehouse/ }),
 	).getAllByRole("listitem");
 	expect(rows.map((r) => r.textContent)).toEqual([
-		"#9 Item 9read-only",
-		"#3 Item 3",
+		"📦 #9 · done · read-only Item 9",
+		"📦 #3 · done Item 3",
 	]);
-	expect(within(rows[1]).getByRole("link", { name: "#3" })).toHaveAttribute(
+	expect(within(rows[1]).getByRole("link")).toHaveAttribute(
 		"href",
 		"https://github.com/acme/widgets/issues/3",
 	);
@@ -399,14 +469,14 @@ test("clicking the barn opens the warehouse", () => {
 	polled([workItem(3, "done")]);
 	const farm = within(screen.getByRole("main"));
 	fireEvent.click(farm.getAllByRole("button", { name: "Warehouse · 1" })[0]);
-	expect(screen.getByRole("dialog", { name: "Warehouse" })).toBeVisible();
+	expect(screen.getByRole("dialog", { name: /^Warehouse/ })).toBeVisible();
 });
 
 test("clicking the shed opens the seed bag", () => {
 	polled([workItem(1, "new"), workItem(2, "needs-info"), workItem(3, "done")]);
 	const farm = within(screen.getByRole("main"));
 	fireEvent.click(farm.getAllByRole("button", { name: "Seed bag · 2" })[0]);
-	expect(screen.getByRole("dialog", { name: "Seed bag" })).toBeVisible();
+	expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toBeVisible();
 });
 
 test("each plot has a sign with its work item, or says bare soil", () => {

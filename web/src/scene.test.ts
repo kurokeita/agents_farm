@@ -25,8 +25,36 @@ function workItem(
 		state,
 		owner: "mine",
 		noAgent,
+		agentActive: false,
+		pending: false,
 	};
 }
+
+test("a triage run shows the triage crop, pending until its writes are through", () => {
+	const triaging = workItem(5, "triaging");
+	const views = plotViews({
+		status: "ok",
+		plots: [5, 6],
+		workItems: [
+			{ ...triaging, agentActive: true },
+			{ ...triaging, number: 6, pending: true },
+		],
+	});
+	expect(views).toEqual([
+		{
+			step: "triage",
+			title: "#5 Item 5",
+			state: "Triaging · agent active",
+			faded: false,
+		},
+		{
+			step: "triage",
+			title: "#6 Item 5",
+			state: "Writing to tracker…",
+			faded: true,
+		},
+	]);
+});
 
 test("each plot shows the growth step and the sign of its own work item", () => {
 	const views = plotViews({
@@ -39,7 +67,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 			workItem(12, "new"),
 		],
 	});
-	expect(views).toEqual([
+	expect(views).toMatchObject([
 		{ step: "verify", title: "#9 Item 9", state: "Working · no agent" },
 		null,
 		{ step: "drafted", title: "#4 Item 4", state: "Drafted" },
@@ -50,7 +78,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 test("a stored plot shows its number before the first poll returns", () => {
 	expect(
 		plotViews({ status: "waiting", plots: [null, 41], workItems: null }),
-	).toEqual([
+	).toMatchObject([
 		null,
 		{ step: null, title: "#41", state: "Waiting for the tracker" },
 	]);

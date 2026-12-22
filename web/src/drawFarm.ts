@@ -328,7 +328,9 @@ export function drawFarm(
 	drawShed(g, shed);
 	drawFence(g, field, [BARN_GATE, shedGate]);
 	plots.forEach((view, i) => {
+		g.globalAlpha = view?.faded ? 0.5 : 1;
 		drawPlot(g, i, view);
 	});
+	g.globalAlpha = 1;
 	drawForest(g, height);
 }

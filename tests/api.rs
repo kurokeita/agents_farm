@@ -14,14 +14,15 @@ impl Host {
         Host::start_with(data_dir, serde_json::json!({}))
     }
 
-    /// Starts the host with the fake `gh` first on PATH, replaying `scenario`.
+    /// Starts the host with the fakes first on PATH, replaying `scenario`.
     fn start_with(data_dir: &Path, scenario: serde_json::Value) -> Host {
         let fakes = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/fakes/gh"),
-            fakes.path().join("gh"),
-        )
-        .unwrap();
+        for fake in ["gh", "claude"] {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fakes")
+                .join(fake);
+            std::os::unix::fs::symlink(source, fakes.path().join(fake)).unwrap();
+        }
         let scenario_file = fakes.path().join("scenario.json");
         std::fs::write(&scenario_file, scenario.to_string()).unwrap();
         let path = format!(
@@ -36,6 +37,7 @@ impl Host {
             .env("AGENTS_FARM_PORT", "0")
             .env("AGENTS_FARM_HEARTBEAT_MS", "200")
             .env("AGENTS_FARM_POLL_INTERVAL_MS", "100")
+            .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
             .spawn()
             .expect("start host");
@@ -56,6 +58,30 @@ impl Host {
         let next = self.fakes.path().join("next.json");
         std::fs::write(&next, scenario.to_string()).unwrap();
         std::fs::rename(next, self.fakes.path().join("scenario.json")).unwrap();
+    }
+
+    /// What the fakes recorded under `key`: `gh` writes, `claude` spawns or its `stdin` lines.
+    fn calls(&self, key: &str) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.fakes.path().join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|call| call.get(key).is_some())
+            .collect()
+    }
+
+    /// The arguments of each `gh issue edit` after the repo.
+    fn tracker_writes(&self) -> Vec<String> {
+        self.calls("gh")
+            .iter()
+            .map(|call| {
+                let args: Vec<_> = call["gh"].as_array().unwrap()[5..]
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap())
+                    .collect();
+                args.join(" ")
+            })
+            .collect()
     }
 }
 
@@ -513,7 +539,7 @@ fn poll_scenario(issues: &str, exit: i32) -> serde_json::Value {
     let query = format!("query={ISSUES_QUERY}");
     serde_json::json!({"gh": [
         {"args": ["api", "graphql", "--paginate", "--slurp", "-f", "owner=kurokeita",
-                  "-f", "name=agents_farm", "-f", query],
+                  "-f", "name=agents_farm", "-f", "operationName=Issues", "-f", query],
          "stdout": if exit == 0 { issues } else { "" },
          "stderr": if exit == 0 { "" } else { "gh: HTTP 401: Bad credentials" }, "exit": exit},
         {"args": ["issue", "list", "--repo", repo, "--state", "all", "--limit", "1", "--json", "number"],
@@ -797,4 +823,504 @@ async fn a_new_tracker_url_clears_the_plots_for_good() {
     let restarted = Host::start_with(data.path(), poll_scenario(&issues, 1));
     let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
     assert_eq!(poll["plots"], serde_json::json!([null]));
+}
+
+const TRIAGED: u64 = 41;
+const CLAIM: &str = "--add-assignee @me";
+const RELEASE: &str = "--remove-assignee @me";
+const CLAUDE_RECORDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/fakes/fixtures/claude-triage.jsonl"
+);
+
+fn facts(labels: &[&str], assignees: &[&str]) -> serde_json::Value {
+    let named = |key: &str, values: &[&str]| -> Vec<_> {
+        values
+            .iter()
+            .map(|v| serde_json::json!({ key: v }))
+            .collect()
+    };
+    serde_json::json!({
+        "labels": {"nodes": named("name", labels)},
+        "assignees": {"nodes": named("login", assignees)},
+    })
+}
+
+/// The tracker with work item 41 as `facts` says, and a `claude` that replays the recording.
+/// A `gh issue edit` whose change is not in `writes` fails.
+fn triage_scenario(
+    facts: serde_json::Value,
+    writes: &[&str],
+    claude: serde_json::Value,
+) -> serde_json::Value {
+    let issues = issues_with(&[(TRIAGED, facts)]);
+    let pages: serde_json::Value = serde_json::from_str(&issues).unwrap();
+    let issue = pages
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|page| {
+            page["data"]["repository"]["issues"]["nodes"]
+                .as_array()
+                .unwrap()
+        })
+        .find(|issue| issue["number"] == TRIAGED)
+        .unwrap();
+    let one = serde_json::json!({"data": {
+        "viewer": {"login": "kurokeita"}, "repository": {"issue": issue}}});
+    let mut scenario = poll_scenario(&issues, 0);
+    let gh = scenario["gh"].as_array_mut().unwrap();
+    gh.push(serde_json::json!({
+        "args": ["api", "graphql", "-F", format!("number={TRIAGED}"), "-f", "owner=kurokeita",
+                 "-f", "name=agents_farm", "-f", "operationName=OneIssue",
+                 "-f", format!("query={ISSUES_QUERY}")],
+        "stdout": one.to_string(),
+    }));
+    for write in writes {
+        let number = TRIAGED.to_string();
+        let mut args = vec!["issue", "edit", &number, "--repo", "kurokeita/agents_farm"];
+        args.extend(write.split(' '));
+        gh.push(serde_json::json!({ "args": args }));
+    }
+    scenario["claude"] = serde_json::json!({"replay": CLAUDE_RECORDING});
+    scenario["claude"]
+        .as_object_mut()
+        .unwrap()
+        .extend(claude.as_object().unwrap().clone());
+    scenario
+}
+
+fn done() -> serde_json::Value {
+    serde_json::json!({"structured_output": {"status": "done", "summary": "Tagged and briefed."}})
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+async fn wait_for(done: impl Fn() -> bool) {
+    let waiting = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("waited too long");
+}
+
+async fn read_to_stage_end(stream: &mut reqwest::Response) -> String {
+    let mut seen = String::new();
+    let reading = async {
+        while !(seen.contains("\"stage-end\"") && seen.ends_with("\n\n")) {
+            let chunk = stream.chunk().await.unwrap().expect("stream ended");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), reading)
+        .await
+        .expect("the stage never ended");
+    seen
+}
+
+struct TriageFarm {
+    host: Host,
+    data: tempfile::TempDir,
+    clone: tempfile::TempDir,
+    remote: tempfile::TempDir,
+}
+
+impl TriageFarm {
+    async fn start(scenario: &serde_json::Value) -> TriageFarm {
+        let data = tempfile::tempdir().unwrap();
+        let host = Host::start_with(data.path(), scenario.clone());
+        let clone = add_this_repo(&host).await;
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
+        git(
+            clone.path(),
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        );
+        // The project needs a github.com origin when it is saved, and git a local one from here on.
+        git(
+            clone.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                remote.path().to_str().unwrap(),
+            ],
+        );
+        git(clone.path(), &["push", "-q", "origin", "HEAD:main"]);
+        poll_until(&host, |p| p["status"] == "ok").await;
+        TriageFarm {
+            host,
+            data,
+            clone,
+            remote,
+        }
+    }
+
+    async fn plant(&self) -> (u16, serde_json::Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
+        send(
+            reqwest::Method::POST,
+            &self.host,
+            &path,
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    async fn until(&self, state: &str, active: bool) -> serde_json::Value {
+        poll_until(&self.host, |poll| {
+            item(poll, TRIAGED).is_some_and(|w| {
+                w["state"] == state && w["agentActive"] == active && w["pending"] == false
+            })
+        })
+        .await
+    }
+
+    fn worktrees(&self) -> usize {
+        git(self.clone.path(), &["worktree", "list"])
+            .lines()
+            .count()
+            - 1
+    }
+
+    fn run_file(&self, name: &str) -> std::path::PathBuf {
+        self.data.path().join("runs/1").join(name)
+    }
+}
+
+#[tokio::test]
+async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
+    for (labels, start_writes) in [
+        (vec![], vec![CLAIM]),
+        (vec!["needs-info"], vec![CLAIM]),
+        (
+            vec!["ready-for-human"],
+            vec![CLAIM, "--remove-label ready-for-human"],
+        ),
+    ] {
+        let gate = tempfile::tempdir().unwrap();
+        let until = gate.path().join("go");
+        let claude = serde_json::json!({"result": done(), "until": until});
+        let farm = TriageFarm::start(&triage_scenario(
+            facts(&labels, &[]),
+            &start_writes,
+            claude.clone(),
+        ))
+        .await;
+        // The clone falls behind the remote, so the worktree shows which one it was cut from.
+        git(
+            farm.clone.path(),
+            &["commit", "-q", "--allow-empty", "-m", "second"],
+        );
+        git(farm.clone.path(), &["push", "-q", "origin", "HEAD:main"]);
+        git(farm.clone.path(), &["reset", "-q", "--hard", "HEAD~1"]);
+
+        let (status, body) = farm.plant().await;
+
+        assert_eq!(status, 200, "{body}");
+        let poll = farm.until("triaging", true).await;
+        assert_eq!(poll["plots"], serde_json::json!([TRIAGED]));
+        assert_eq!(farm.host.tracker_writes(), start_writes);
+        let (status, body) = farm.plant().await;
+        assert_eq!(status, 409, "{body}");
+
+        wait_for(|| farm.host.calls("stdin").len() == 2).await;
+        let agent = &farm.host.calls("claude")[0];
+        let worktree = Path::new(agent["cwd"].as_str().unwrap());
+        assert!(worktree.starts_with(farm.data.path().canonicalize().unwrap()));
+        assert_eq!(
+            git(worktree, &["rev-parse", "HEAD"]),
+            git(farm.remote.path(), &["rev-parse", "main"])
+        );
+
+        farm.host.script(&triage_scenario(
+            facts(&["ready-for-agent"], &["kurokeita"]),
+            &[],
+            claude,
+        ));
+        std::fs::write(&until, "").unwrap();
+        let poll = farm.until("ready-for-agent", false).await;
+
+        assert_eq!(poll["plots"], serde_json::json!([null]));
+        assert_eq!(farm.worktrees(), 0);
+        assert!(!worktree.exists());
+        assert_eq!(farm.host.tracker_writes(), start_writes, "the claim stays");
+        assert_eq!(farm.host.calls("claude").len(), 1, "no working run follows");
+    }
+}
+
+#[tokio::test]
+async fn the_agent_gets_the_spec_s_command_prompt_and_answers() {
+    let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], serde_json::json!({}));
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+    wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
+
+    let spawn = &farm.host.calls("claude")[0];
+    assert_eq!(
+        spawn["nested"],
+        serde_json::Value::Null,
+        "CLAUDECODE is gone"
+    );
+    let args: Vec<&str> = spawn["claude"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let value = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+    assert_eq!(args[0], "-p");
+    for flag in [
+        "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
+    ] {
+        assert!(args.contains(&flag), "{flag}");
+    }
+    assert_eq!(value("--input-format"), "stream-json");
+    assert_eq!(value("--output-format"), "stream-json");
+    assert_eq!(value("--permission-prompt-tool"), "stdio");
+    assert_eq!(value("--permission-mode"), "auto");
+    assert_eq!(value("--model"), "opus");
+    assert_eq!(value("--session-id").len(), 36);
+    assert!(!args.contains(&"--effort"));
+    for denied in [
+        "Edit",
+        "Write",
+        "Bash(gh pr merge *)",
+        "Bash(gh issue close *)",
+        "Bash(git push *--force*)",
+        "Bash(git push *)",
+        "Bash(git push *--delete*)",
+        "Bash(gh api *resolveReviewThread*)",
+        "Bash(gh pr ready *)",
+    ] {
+        assert!(args.contains(&denied), "{denied}");
+    }
+
+    let stdin = farm.host.calls("stdin");
+    let prompt = stdin[0]["stdin"]["message"]["content"].as_str().unwrap();
+    assert!(
+        prompt.starts_with(
+            "/mattpocock-skills:triage Triage issue #41 of kurokeita/agents_farm \
+             (https://github.com/kurokeita/agents_farm/issues/41)"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("The run start already approved this run's branch, commits and push."),
+        "{prompt}"
+    );
+    let answer = &stdin[1]["stdin"]["response"]["response"];
+    assert_eq!(answer["behavior"], "deny");
+    assert_eq!(stdin.len(), 2);
+
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    let recording = std::fs::read_to_string(CLAUDE_RECORDING).unwrap();
+    assert_eq!(log.lines().count(), recording.lines().count());
+    assert_eq!(log.lines().next(), recording.lines().next());
+    let outcome = std::fs::read_to_string(farm.run_file("agent-1.outcome.json")).unwrap();
+    let outcome: serde_json::Value = serde_json::from_str(&outcome).unwrap();
+    assert_eq!(outcome["status"], "blocked");
+    assert!(outcome["summary"].as_str().unwrap().starts_with("Dry run"));
+}
+
+#[tokio::test]
+async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
+    for (writes, attempted) in [
+        (vec![], vec![CLAIM]),
+        (
+            vec![CLAIM, RELEASE],
+            vec![CLAIM, "--remove-label ready-for-human", RELEASE],
+        ),
+    ] {
+        let seed = facts(&["ready-for-human"], &[]);
+        let farm = TriageFarm::start(&triage_scenario(seed, &writes, serde_json::json!({}))).await;
+
+        let (status, body) = farm.plant().await;
+
+        assert_eq!(status, 502, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("unscripted call"));
+        let poll = farm.until("ready-for-human", false).await;
+        assert_eq!(poll["plots"], serde_json::json!([null]));
+        assert_eq!(farm.host.tracker_writes(), attempted);
+        assert_eq!(farm.worktrees(), 0);
+        assert!(farm.host.calls("claude").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_triage_with_no_ready_tag_releases_only_the_claim_the_run_made() {
+    for (assignees, writes) in [(vec![], vec![CLAIM, RELEASE]), (vec!["kurokeita"], vec![])] {
+        let seed = facts(&["needs-info"], &assignees);
+        let claude = serde_json::json!({"result": done()});
+        let farm = TriageFarm::start(&triage_scenario(seed, &writes, claude)).await;
+
+        let (status, body) = farm.plant().await;
+
+        assert_eq!(status, 200, "{body}");
+        farm.until("needs-info", false).await;
+        assert_eq!(farm.host.tracker_writes(), writes);
+        assert_eq!(farm.worktrees(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_stage_that_does_not_end_done_pauses_the_run() {
+    for claude in [
+        serde_json::json!({}),
+        serde_json::json!({"result": {"structured_output": {"status": "failed", "summary": "x"}}}),
+        serde_json::json!({"result": {"structured_output": null}}),
+        serde_json::json!({"result": {"is_error": true}}),
+        serde_json::json!({"result": null, "exit": 1}),
+    ] {
+        let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], claude.clone());
+        let farm = TriageFarm::start(&scenario).await;
+        let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
+            .await
+            .unwrap();
+
+        farm.plant().await;
+
+        read_to_stage_end(&mut stream).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        farm.until("triaging", true).await;
+        assert_eq!(
+            farm.host.tracker_writes(),
+            [CLAIM],
+            "the claim holds: {claude}"
+        );
+        assert_eq!(farm.worktrees(), 1, "the worktree stays: {claude}");
+        assert_eq!(farm.plant().await.0, 409);
+    }
+}
+
+#[tokio::test]
+async fn agent_events_reach_the_event_stream() {
+    let claude = serde_json::json!({"result": done()});
+    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    let farm = TriageFarm::start(&scenario).await;
+    let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
+        .await
+        .unwrap();
+
+    farm.plant().await;
+
+    let events: Vec<serde_json::Value> = read_to_stage_end(&mut stream)
+        .await
+        .split("\n\n")
+        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
+        .filter_map(|data| serde_json::from_str(data).ok())
+        .collect();
+    assert_eq!(
+        (
+            &events[0]["project"],
+            &events[0]["workItem"],
+            &events[0]["run"],
+            &events[0]["stage"]
+        ),
+        (&1.into(), &TRIAGED.into(), &1.into(), &"triage".into())
+    );
+    let mut types: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"]["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types.first(), Some(&"stage-start"));
+    assert_eq!(types.last(), Some(&"stage-end"));
+    types.sort_unstable();
+    types.dedup();
+    assert_eq!(
+        types,
+        [
+            "message",
+            "stage-end",
+            "stage-start",
+            "tool-call",
+            "tool-result"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn plant_refuses_what_triage_cannot_take() {
+    for seed in [
+        facts(&["ready-for-agent"], &[]),
+        facts(&[], &["someone"]),
+        facts(&["needs-info"], &["someone"]),
+        serde_json::json!({"state": "CLOSED", "stateReason": "COMPLETED"}),
+    ] {
+        let farm = TriageFarm::start(&triage_scenario(seed, &[], serde_json::json!({}))).await;
+        let (status, body) = farm.plant().await;
+        assert_eq!(status, 409, "{body}");
+        assert!(farm.host.tracker_writes().is_empty());
+        assert_eq!(farm.worktrees(), 0);
+    }
+}
+
+#[tokio::test]
+async fn plant_refuses_a_request_another_site_can_send() {
+    let farm = TriageFarm::start(&triage_scenario(
+        facts(&[], &[]),
+        &[CLAIM],
+        serde_json::json!({}),
+    ))
+    .await;
+    let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
+    let res = reqwest::Client::new()
+        .post(format!("{}{path}", farm.host.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 415);
+    assert!(farm.host.tracker_writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_claim_that_cannot_be_released_pauses_the_run() {
+    let claude = serde_json::json!({"result": done()});
+    let farm = TriageFarm::start(&triage_scenario(facts(&[], &[]), &[CLAIM], claude)).await;
+
+    assert_eq!(farm.plant().await.0, 200);
+
+    wait_for(|| farm.host.tracker_writes() == [CLAIM, RELEASE]).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    farm.until("triaging", true).await;
+    assert_eq!(farm.worktrees(), 1);
+}
+
+#[tokio::test]
+async fn plant_replaces_a_leftover_worktree() {
+    for registered in [true, false] {
+        let claude = serde_json::json!({"result": done()});
+        let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+        let farm = TriageFarm::start(&scenario).await;
+        let left = farm
+            .data
+            .path()
+            .join(format!("worktrees/triage-1-{TRIAGED}"));
+        if registered {
+            let path = left.to_str().unwrap();
+            git(farm.clone.path(), &["worktree", "add", "--detach", path]);
+            std::fs::remove_dir_all(&left).unwrap();
+        } else {
+            std::fs::create_dir_all(left.join("junk")).unwrap();
+        }
+
+        let (status, body) = farm.plant().await;
+
+        assert_eq!(status, 200, "{body}");
+        farm.until("needs-info", false).await;
+    }
 }

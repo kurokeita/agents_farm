@@ -20,12 +20,15 @@ export type WorkItem = {
 		| "needs-info"
 		| "ready-for-agent"
 		| "ready-for-human"
+		| "triaging"
 		| "working"
 		| "drafted"
 		| "ready-for-merge"
 		| "done";
 	owner: "mine" | "unassigned" | "other";
 	noAgent: boolean;
+	agentActive: boolean;
+	pending: boolean;
 };
 
 export type Poll = {

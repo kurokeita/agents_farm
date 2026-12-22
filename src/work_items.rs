@@ -14,24 +14,34 @@ struct Issue {
 }
 
 #[derive(Deserialize)]
-struct Page {
-    data: PageData,
+struct Page<R> {
+    data: PageData<R>,
 }
 
 #[derive(Deserialize)]
-struct PageData {
+struct PageData<R> {
     viewer: Account,
-    repository: Repository,
+    repository: R,
 }
 
 #[derive(Deserialize)]
-struct Repository {
+struct AllIssues {
     issues: Nodes<Issue>,
+}
+
+#[derive(Deserialize)]
+struct OneIssue {
+    issue: Issue,
+}
+
+pub fn from_issue(json: &str) -> Result<Option<WorkItem>, serde_json::Error> {
+    let page: Page<OneIssue> = serde_json::from_str(json)?;
+    Ok(derive(page.data.repository.issue, &page.data.viewer.login))
 }
 
 /// Parses the `--slurp` output of the poll query, an array of pages, into work items.
 pub fn from_pages(json: &str) -> Result<Vec<WorkItem>, serde_json::Error> {
-    let pages: Vec<Page> = serde_json::from_str(json)?;
+    let pages: Vec<Page<AllIssues>> = serde_json::from_str(json)?;
     let me = pages
         .first()
         .map(|p| p.data.viewer.login.clone())
@@ -72,11 +82,14 @@ pub enum State {
     NeedsInfo,
     ReadyForAgent,
     ReadyForHuman,
+    Triaging,
     Working,
     Drafted,
     ReadyForMerge,
     Done,
 }
+
+pub const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -89,14 +102,45 @@ pub enum Owner {
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkItem {
-    number: i64,
+    pub number: i64,
     title: String,
-    url: String,
+    pub url: String,
     labels: Vec<String>,
     assignees: Vec<String>,
     state: State,
-    owner: Owner,
+    pub owner: Owner,
     no_agent: bool,
+    agent_active: bool,
+    pending: bool,
+}
+
+impl WorkItem {
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.labels.iter().any(|l| l == tag)
+    }
+
+    pub fn can_be_triaged(&self) -> bool {
+        self.owner != Owner::Other
+            && matches!(
+                self.state,
+                State::New | State::NeedsInfo | State::ReadyForHuman
+            )
+    }
+
+    /// Row 5 of the rule list. Rows 0 to 3 are hard evidence and come first.
+    pub fn with_triage_run(mut self, pending: bool, active: bool) -> WorkItem {
+        self.pending = pending;
+        self.agent_active = active;
+        let outranked = matches!(
+            self.state,
+            State::Done | State::ReadyForMerge | State::Drafted
+        );
+        if (pending || active) && !outranked {
+            self.state = State::Triaging;
+            self.no_agent = false;
+        }
+        self
+    }
 }
 
 pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
@@ -106,14 +150,14 @@ pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
             w.owner != Owner::Other
                 && matches!(
                     w.state,
-                    State::Working | State::Drafted | State::ReadyForMerge
+                    State::Triaging | State::Working | State::Drafted | State::ReadyForMerge
                 )
         })
         .map(|w| w.number)
         .collect()
 }
 
-/// The rule list for GitHub, rows 0 to 3 and 6 to 10. Rows 4 and 5 need runs.
+/// The rule list for GitHub, rows 0 to 3 and 6 to 10. `with_triage_run` adds row 5.
 /// `None` is Hidden: the work item appears nowhere.
 fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
     let labels: Vec<String> = issue.labels.nodes.into_iter().map(|l| l.name).collect();
@@ -164,6 +208,8 @@ fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
         title: issue.title,
         url: issue.url,
         no_agent: state == State::Working,
+        agent_active: false,
+        pending: false,
         labels,
         assignees,
         state,
@@ -241,6 +287,31 @@ mod tests {
         assert_eq!(
             state(open(&[], &[], &[(false, "OPEN"), (true, "OPEN")])),
             Some(State::Drafted)
+        );
+    }
+
+    #[test]
+    fn row_5_a_triage_run_beats_tags_and_assignees_but_not_hard_evidence() {
+        let with_run = |issue: Issue| {
+            let item = derive(issue, "me").unwrap().with_triage_run(false, true);
+            assert!(item.agent_active);
+            (item.state, item.no_agent)
+        };
+        for issue in [
+            open(&[], &[], &[]),
+            open(&["needs-info"], &["me"], &[]),
+            open(&["ready-for-human"], &[], &[]),
+            open(&[], &["me"], &[]),
+        ] {
+            assert_eq!(with_run(issue), (State::Triaging, false));
+        }
+        assert_eq!(
+            with_run(open(&[], &[], &[(true, "OPEN")])).0,
+            State::Drafted
+        );
+        assert_eq!(
+            with_run(issue("CLOSED", None, &[], &[], &[])).0,
+            State::Done
         );
     }
 

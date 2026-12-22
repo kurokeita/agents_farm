@@ -13,10 +13,13 @@ use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
+mod agent;
 mod folders;
 mod plots;
 mod poll;
 mod projects;
+mod runs;
+mod stream;
 mod work_items;
 use projects::AppState;
 
@@ -72,11 +75,13 @@ async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse 
         let state = state.clone();
         move |_| snapshot_event(&state)
     });
+    let transcript = BroadcastStream::new(state.transcript.subscribe())
+        .filter_map(|event| Some(Event::default().event("agent").data(event.ok()?)));
     // A named event, not a comment: EventSource never shows comments to the page's watchdog.
     let heartbeats = IntervalStream::new(interval_at(Instant::now() + heartbeat, heartbeat))
         .map(|_| Event::default().event("heartbeat").data(""));
     let stream = tokio_stream::once(snapshot_event(&state))
-        .chain(changes.merge(heartbeats))
+        .chain(changes.merge(transcript).merge(heartbeats))
         .map(Ok::<_, Infallible>);
     ([("x-accel-buffering", "no")], Sse::new(stream))
 }
@@ -103,7 +108,10 @@ async fn bundle_file(uri: Uri) -> Response {
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
-    let state = AppState::new(open_db(&config), config.poll_interval);
+    let db = open_db(&config);
+    // Absolute, since git and the agents run in other folders.
+    let data_dir = config.data_dir.canonicalize().expect("find data folder");
+    let state = AppState::new(db, data_dir, config.poll_interval);
     let heartbeat = config.heartbeat;
     let events_state = state.clone();
     let app = Router::new()
@@ -114,6 +122,10 @@ async fn main() {
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
+        .route(
+            "/api/projects/{id}/work-items/{number}/triage",
+            post(runs::triage),
+        )
         .fallback(bundle_file)
         .with_state(state);
 
