@@ -115,13 +115,10 @@ async fn send(stdin: &mut ChildStdin, message: Value) -> std::io::Result<()> {
 pub async fn converse(
     mut child: Child,
     prompt: &str,
-    log: &Path,
-    mut forward: impl FnMut(Event),
+    mut log: tokio::fs::File,
+    mut forward: impl FnMut(Vec<Event>),
 ) -> Result<Outcome, String> {
     let failed = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
-    let mut log = tokio::fs::File::create(log)
-        .await
-        .map_err(failed("could not create the stream log"))?;
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut stdin = child.stdin.take();
     if let Some(stdin) = &mut stdin {
@@ -142,9 +139,15 @@ pub async fn converse(
         log.write_all(&line)
             .await
             .map_err(failed("could not write the stream log"))?;
+        // Before the event goes out, so a transcript load never lacks a line the page was sent.
+        log.flush()
+            .await
+            .map_err(failed("could not write the stream log"))?;
         match parse(&line) {
-            Line::Events(events) => events.into_iter().for_each(&mut forward),
+            Line::Events(events) if events.is_empty() => forward(vec![Event::Activity]),
+            Line::Events(events) => forward(events),
             Line::PermissionRequest { request_id, tool } => {
+                forward(vec![Event::Activity]);
                 let reason = if tool == "AskUserQuestion" {
                     NO_ANSWER
                 } else {
@@ -162,15 +165,13 @@ pub async fn converse(
             // The host answers each request at once and sends nothing else, so no question is
             // pending and nothing is unread here: the first result ends the stage.
             Line::Result(result) => {
+                forward(vec![Event::Activity]);
                 outcome.get_or_insert(result);
                 stdin = None;
             }
         }
         line.clear();
     }
-    log.flush()
-        .await
-        .map_err(failed("could not write the stream log"))?;
     let exit = child
         .wait()
         .await

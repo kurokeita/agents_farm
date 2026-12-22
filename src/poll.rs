@@ -1,10 +1,16 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
+use axum::extract::{Path as UrlPath, State};
+use axum::http::StatusCode;
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, gh, host_and_path};
+use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
+use crate::runs::LatestRun;
 use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
@@ -30,6 +36,8 @@ pub struct PollResult {
     status: Status,
     work_items: Option<Vec<WorkItem>>,
     plots: Plots,
+    /// By work item number. Empty until `with_runs`.
+    runs: BTreeMap<i64, LatestRun>,
 }
 
 impl PollResult {
@@ -40,11 +48,13 @@ impl PollResult {
             status: Status::Waiting,
             work_items: None,
             plots,
+            runs: BTreeMap::new(),
         }
     }
 
     pub fn with_runs(mut self, state: &AppState, id: i64) -> PollResult {
         self.work_items = self.work_items.map(|items| with_runs(state, id, items));
+        self.runs = state.latest_runs(id);
         self
     }
 }
@@ -70,13 +80,14 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
     let state = state.clone();
     tokio::spawn(async move {
         while let Some(tracker_url) = state.tracker_url(id) {
-            let replaced = state.polls.lock().unwrap().get(&id).map(|p| p.replaced);
+            let replaced = replaced(&state, id);
             let result = read_issues(&tracker_url).await;
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
-            record(&state, id, &tracker_url, replaced, result.ok());
-            tokio::time::sleep(state.poll_interval).await;
+            if record(&state, id, &tracker_url, replaced, result.ok()) {
+                tokio::time::sleep(state.poll_interval).await;
+            }
         }
     });
 }
@@ -106,20 +117,21 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
 }
 
 /// `None` is a failed poll: the last work items stay. A poll of an old Tracker URL is dropped.
+/// `false` when a `replace` outdated the poll, so the project needs a new read at once.
 fn record(
     state: &AppState,
     id: i64,
     tracker_url: &str,
     replaced: Option<u64>,
     work_items: Option<Vec<WorkItem>>,
-) {
+) -> bool {
     let mut polls = state.polls.lock().unwrap();
-    let Some(poll) = polls
-        .get_mut(&id)
-        .filter(|p| p.tracker_url == tracker_url && Some(p.replaced) == replaced)
-    else {
-        return;
+    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker_url == tracker_url) else {
+        return true;
     };
+    if Some(poll.replaced) != replaced {
+        return false;
+    }
     let mut next = poll.clone();
     match work_items {
         Some(items) => {
@@ -133,6 +145,11 @@ fn record(
         *poll = next;
         let _ = state.changes.send(());
     }
+    true
+}
+
+fn replaced(state: &AppState, id: i64) -> Option<u64> {
+    state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
 /// Derives again after a run changed, with the tracker facts at hand.
@@ -162,6 +179,31 @@ pub fn replace(state: &AppState, id: i64, tracker_url: &str, number: i64, item: 
         (None, Some(item)) => items.push(item),
         (None, None) => {}
     }
+}
+
+/// Refresh in the detail pane: one read of one work item, outside the project's timer.
+pub async fn refresh_one(
+    State(state): State<Arc<AppState>>,
+    UrlPath((id, number)): UrlPath<(i64, i64)>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let url = state
+        .tracker_url(id)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
+    let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
+    let tracker = Tracker::of(&url).map_err(failed)?;
+    // A run that ended during the read brought newer facts, so read again.
+    let item = loop {
+        let before = replaced(&state, id);
+        let item = tracker.read_issue(number).await.map_err(failed)?;
+        if replaced(&state, id) == before {
+            break item;
+        }
+    };
+    replace(&state, id, &url, number, item);
+    refresh(&state, id);
+    Ok(Json(json!({})))
 }
 
 pub struct Tracker {
@@ -236,10 +278,10 @@ mod tests {
         let status = || state.polls.lock().unwrap()[&1].status;
 
         replace(&state, 1, "url", 41, None);
-        record(&state, 1, "url", Some(0), Some(vec![]));
+        assert!(!record(&state, 1, "url", Some(0), Some(vec![])));
         assert!(status() == Status::Waiting);
 
-        record(&state, 1, "url", Some(1), Some(vec![]));
+        assert!(record(&state, 1, "url", Some(1), Some(vec![])));
         assert!(status() == Status::Ok);
     }
 }

@@ -1,9 +1,16 @@
 import { Button } from "@base-ui/react/button";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
-import { activeProject, navigate, useFarm, type WorkItem } from "./store";
+import {
+	activeProject,
+	navigate,
+	useFarm,
+	type WorkItem,
+	workItemInPane,
+} from "./store";
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -12,6 +19,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const poll = useFarm((s) => (active ? s.farm.polls[active.id] : undefined));
 	const farmhands = useFarm((s) => s.farm.farmhands);
 	const items = poll?.workItems ?? [];
+	const inPane = useFarm(workItemInPane);
+	const main = useRef<HTMLElement>(null);
+	const [lastOpened, setLastOpened] = useState<number>();
+	const openItem = (number: number) => {
+		setLastOpened(number);
+		navigate(`/projects/${active?.id}/work-items/${number}`);
+	};
+	const openPanel = (next: "seeds" | "warehouse") => {
+		setLastOpened(undefined);
+		setPanel(next);
+	};
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
 	const [panel, setPanel] = useState<"seeds" | "warehouse" | null>(null);
 	const open = dialog !== null || (live && projects.length === 0);
@@ -57,7 +75,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					+
 				</Button>
 			</header>
-			<main className="farm">
+			<main ref={main} className="farm">
 				{!live && (
 					<div className="banner" role="status">
 						Reconnecting to the factory…
@@ -83,18 +101,22 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							farmhands={farmhands}
 							seedsLabel={seedsLabel}
 							warehouseLabel={warehouseLabel}
-							onOpen={setPanel}
+							onOpen={openPanel}
+							onOpenItem={openItem}
 						/>
 					</div>
 				)}
 				<footer className="toolbar">
-					<Button className="pixel-button go" onClick={() => setPanel("seeds")}>
+					<Button
+						className="pixel-button go"
+						onClick={() => openPanel("seeds")}
+					>
 						<span aria-hidden="true">🌰 </span>
 						{seedsLabel}
 					</Button>
 					<Button
 						className="pixel-button"
-						onClick={() => setPanel("warehouse")}
+						onClick={() => openPanel("warehouse")}
 					>
 						<span aria-hidden="true">🏚 </span>
 						{warehouseLabel}
@@ -112,15 +134,29 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
-				open={panel === "seeds"}
+				focusItem={lastOpened}
+				open={panel === "seeds" && inPane === undefined}
 				onClose={() => setPanel(null)}
 				items={items}
+				onOpenItem={openItem}
 			/>
 			<Warehouse
-				open={panel === "warehouse"}
+				focusItem={lastOpened}
+				open={panel === "warehouse" && inPane === undefined}
 				onClose={() => setPanel(null)}
 				items={items}
+				onOpenItem={openItem}
 			/>
+			{active && inPane !== undefined && (
+				<DetailPane
+					key={`${active.id}/${inPane}`}
+					project={active}
+					number={inPane}
+					poll={poll}
+					container={main}
+					onClose={() => navigate(`/projects/${active.id}`)}
+				/>
+			)}
 			<ProjectDialog
 				key={mode === "edit" ? `edit-${active?.id}` : "add"}
 				open={open}

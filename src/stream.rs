@@ -40,6 +40,8 @@ pub enum Event {
         content: Value,
         error: bool,
     },
+    /// A line with nothing to show, such as thinking: it only proves that the agent is alive.
+    Activity,
 }
 
 #[derive(PartialEq, Debug)]

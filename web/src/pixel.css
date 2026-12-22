@@ -430,11 +430,19 @@ button.place {
 	box-shadow: 3px 3px 0 var(--ink);
 }
 
-.card a {
+.card-title {
 	display: block;
+	padding: 0;
+	font: inherit;
+	color: #2a6396;
+	text-align: left;
+	text-decoration: underline;
+	overflow-wrap: anywhere;
+	background: none;
+	border: 0;
+	cursor: pointer;
 }
 
-/* Inline-block, so the link's underline skips it. */
 .card small {
 	display: inline-block;
 	width: 100%;
@@ -447,4 +455,201 @@ button.place {
 	padding: 5px 6px;
 	font-size: 8px;
 	box-shadow: 2px 2px 0 var(--ink);
+}
+
+button.place:disabled {
+	color: inherit;
+	cursor: default;
+}
+
+.pane-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+}
+
+.pane {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	width: min(500px, 100%);
+	padding: 10px;
+	overflow: auto;
+	background: #e6cf8f;
+	border-left: 4px solid var(--ink);
+	box-shadow: -8px 0 0 rgb(0 0 0 / 20%);
+}
+
+.pane h2 {
+	margin: 4px 0;
+	overflow-wrap: anywhere;
+}
+
+.pane-actions,
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pane-actions .pixel-button {
+	margin: 0;
+}
+
+.chip {
+	padding: 0 5px;
+	font-size: 16px;
+	background: #fffbe6;
+	border: 2px solid var(--ink);
+}
+
+.chip.go {
+	background: var(--go);
+}
+
+.chip.warn {
+	background: #ffc266;
+}
+
+.pane-tabs {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.pane-tab-list {
+	display: flex;
+	flex-shrink: 0;
+	gap: 4px;
+	margin: 10px 0 8px;
+	border-bottom: 4px solid var(--ink);
+}
+
+.pane-tab-list button {
+	padding: 7px 8px;
+	font-family: var(--title-font);
+	font-size: 8px;
+	color: var(--ink);
+	background: #d9bf7a;
+	border: 3px solid var(--ink);
+	border-bottom: 0;
+	border-radius: 0;
+	cursor: pointer;
+}
+
+.pane-tab-list button[aria-selected="true"] {
+	background: var(--paper);
+	transform: translateY(4px);
+}
+
+.run-bar {
+	margin: 0;
+	padding: 8px;
+	background: var(--paper);
+	border: 3px solid var(--ink);
+	box-shadow: 4px 4px 0 var(--ink);
+}
+
+.item-content {
+	margin-bottom: 12px;
+	overflow-wrap: anywhere;
+}
+
+.item-content pre,
+.item-content table {
+	display: block;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.item-content pre {
+	padding: 6px;
+	background: #fffbe6;
+	border: 2px solid var(--ink);
+}
+
+.item-content :is(th, td) {
+	padding: 2px 6px;
+	border: 2px solid var(--ink);
+}
+
+.image-placeholder {
+	display: inline-block;
+	padding: 6px 8px;
+	background: #fffbe6;
+	border: 3px dashed var(--ink);
+}
+
+.transcript {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 240px;
+}
+
+.transcript-list {
+	flex: 1;
+	min-height: 0;
+	margin: 12px 0 4px;
+	padding: 8px;
+	overflow: auto;
+	font-size: 17px;
+	line-height: 1.1;
+	color: #b6f08a;
+	background: #1b2b12;
+	border: 3px solid var(--ink);
+}
+
+.transcript-rows {
+	position: relative;
+}
+
+.transcript-row {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	padding-bottom: 8px;
+}
+
+.transcript-row p {
+	margin: 0;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.transcript-row .capped {
+	max-height: 200px;
+	overflow: auto;
+}
+
+.transcript-row .error {
+	color: #ffb3a0;
+}
+
+.transcript-row .boundary {
+	color: #ffc266;
+}
+
+.card-title:focus-visible,
+:is(.card, .pane) a:focus-visible,
+.pane [role="tab"]:focus-visible,
+.pane [role="tabpanel"]:focus-visible,
+.transcript-list:focus-visible {
+	outline: 3px dashed var(--ink);
+	outline-offset: 2px;
+}
+
+.transcript-row .capped:focus-visible {
+	outline: 3px dashed #b6f08a;
+	outline-offset: -3px;
 }

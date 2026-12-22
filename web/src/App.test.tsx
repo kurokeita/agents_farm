@@ -281,6 +281,7 @@ function workItem(
 		number,
 		title: `Item ${number}`,
 		url: `https://github.com/acme/widgets/issues/${number}`,
+		body: "",
 		labels: [],
 		assignees: owner === "unassigned" ? [] : ["someone"],
 		state,
@@ -300,7 +301,7 @@ function polled(
 		farm: {
 			farmhands,
 			projects: [widgets],
-			polls: { "1": { status, workItems, plots } },
+			polls: { "1": { status, workItems, plots, runs: {} } },
 		},
 		path: "/projects/1",
 	});
@@ -342,7 +343,12 @@ test.each([
 	}));
 	const drafted = [workItem(40, "drafted"), workItem(41, "drafted")];
 	polled(drafted, "ok", [40, 41]);
-	const poll: Poll = { status: "ok", workItems: drafted, plots: [40] };
+	const poll: Poll = {
+		status: "ok",
+		workItems: drafted,
+		plots: [40],
+		runs: {},
+	};
 	act(() =>
 		useFarm.setState({
 			farm: { farmhands, projects: [widgets], polls: { "1": poll } },

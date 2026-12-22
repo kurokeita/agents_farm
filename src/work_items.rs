@@ -6,6 +6,8 @@ struct Issue {
     number: i64,
     title: String,
     url: String,
+    #[serde(default)]
+    body: String,
     state: String,
     state_reason: Option<String>,
     labels: Nodes<Label>,
@@ -105,6 +107,8 @@ pub struct WorkItem {
     pub number: i64,
     title: String,
     pub url: String,
+    // shortcut: every snapshot carries every body; load it on its own once a project's snapshot is slow.
+    body: String,
     labels: Vec<String>,
     assignees: Vec<String>,
     state: State,
@@ -207,6 +211,7 @@ fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
         number: issue.number,
         title: issue.title,
         url: issue.url,
+        body: issue.body,
         no_agent: state == State::Working,
         agent_active: false,
         pending: false,

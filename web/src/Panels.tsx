@@ -1,7 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
-import type { WorkItem } from "./store";
+import { postCommand, type WorkItem } from "./store";
 
 const SEED_GROUPS = [
 	{ state: "new", label: "New", plant: "Plant…" },
@@ -19,7 +19,17 @@ const NO_WORK_YET = "Working runs are not built yet";
 export const isSeed = (item: WorkItem) =>
 	SEED_GROUPS.some((group) => group.state === item.state);
 
-type PanelProps = { open: boolean; onClose: () => void; items: WorkItem[] };
+type OpenItem = (number: number) => void;
+type PanelProps = {
+	open: boolean;
+	onClose: () => void;
+	items: WorkItem[];
+	onOpenItem: OpenItem;
+	/** The card that gets the focus when the panel returns from the detail pane. */
+	focusItem: number | undefined;
+};
+
+const cardId = (number: number | undefined) => `card-${number}`;
 
 function Panel({
 	icon,
@@ -28,21 +38,25 @@ function Panel({
 	className,
 	open,
 	onClose,
+	focusItem,
 	children,
-}: {
+}: Pick<PanelProps, "open" | "onClose" | "focusItem"> & {
 	icon: string;
 	title: string;
 	close: string;
 	className: string;
-	open: boolean;
-	onClose: () => void;
 	children: ReactNode;
 }) {
 	return (
 		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop" />
-				<Dialog.Popup className={`dialog panel ${className}`}>
+				<Dialog.Popup
+					className={`dialog panel ${className}`}
+					initialFocus={() =>
+						document.getElementById(cardId(focusItem)) ?? true
+					}
+				>
 					<Dialog.Title>
 						<span aria-hidden="true">{icon} </span>
 						{title}
@@ -61,22 +75,31 @@ function Card({
 	item,
 	icon,
 	note,
+	onOpenItem,
 	children,
 }: {
 	item: WorkItem;
+	onOpenItem: OpenItem;
 	icon?: string;
 	note?: string;
 	children?: ReactNode;
 }) {
 	return (
 		<li className="card">
-			<a href={item.url} target="_blank" rel="noreferrer">
-				<small>
-					{icon && <span aria-hidden="true">{icon} </span>}#{item.number}
-					{note}
-				</small>{" "}
+			<small>
+				{icon && <span aria-hidden="true">{icon} </span>}
+				<a href={item.url} target="_blank" rel="noreferrer">
+					#{item.number}
+				</a>
+				{note}
+			</small>{" "}
+			<Button
+				id={cardId(item.number)}
+				className="card-title"
+				onClick={() => onOpenItem(item.number)}
+			>
 				{item.title}
-			</a>
+			</Button>
 			{children}
 		</li>
 	);
@@ -122,6 +145,7 @@ function PlantDialog({
 export function SeedBag({
 	projectId,
 	items,
+	onOpenItem,
 	...props
 }: PanelProps & { projectId: number | undefined }) {
 	const [error, setError] = useState<string>();
@@ -130,19 +154,8 @@ export function SeedBag({
 	async function triage(seed: WorkItem) {
 		setAsking(undefined);
 		setError(undefined);
-		try {
-			const res = await fetch(
-				`/api/projects/${projectId}/work-items/${seed.number}/triage`,
-				{
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: "{}",
-				},
-			);
-			if (!res.ok) setError(`#${seed.number}: ${(await res.json()).error}`);
-		} catch {
-			setError(`#${seed.number}: Could not reach the factory.`);
-		}
+		const failure = await postCommand(projectId, seed.number, "triage");
+		if (failure) setError(`#${seed.number}: ${failure}`);
 	}
 
 	return (
@@ -168,7 +181,7 @@ export function SeedBag({
 							</h3>
 							<ul className="cards">
 								{seeds.map((seed) => (
-									<Card key={seed.number} item={seed}>
+									<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
 										{seed.owner === "other" ? (
 											<small>Not yours to plant</small>
 										) : (
@@ -206,7 +219,7 @@ export function SeedBag({
 	);
 }
 
-export function Warehouse({ items, ...props }: PanelProps) {
+export function Warehouse({ items, onOpenItem, ...props }: PanelProps) {
 	const done = items
 		.filter((w) => w.state === "done")
 		.sort((a, b) => b.number - a.number);
@@ -223,6 +236,7 @@ export function Warehouse({ items, ...props }: PanelProps) {
 					<Card
 						key={w.number}
 						item={w}
+						onOpenItem={onOpenItem}
 						icon="📦"
 						note={w.owner === "other" ? " · done · read-only" : " · done"}
 					/>

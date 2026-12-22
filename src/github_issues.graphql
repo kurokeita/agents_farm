@@ -19,6 +19,7 @@ fragment TrackerFacts on Issue {
   number
   title
   url
+  body
   state
   stateReason
   labels(first: 100) { nodes { name } }

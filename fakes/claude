@@ -3,8 +3,8 @@
 //   {"claude": {"replay": "/path/to/recording.jsonl", "result": {}, "until": "/path/to/file", "exit": 0}}
 // After the first stdin line it replays the recording. A control request in it waits for the
 // host's answer. "result" overrides fields of the last line, and `null` for "result" leaves that
-// line out. "until" holds the last line back until that file exists. It exits only once the host
-// closes stdin, as the real CLI does. Every call and stdin line lands in calls.jsonl beside the scenario.
+// line out. "until" holds the last line back until that file exists. "delay" waits that many
+// milliseconds after each line. It exits only once the host closes stdin, as the real CLI does. Every call and stdin line lands in calls.jsonl beside the scenario.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -36,12 +36,14 @@ const lines = readFileSync(scenario.replay, "utf8").trim().split("\n");
 const last = lines.pop();
 for (const line of lines) {
 	process.stdout.write(`${line}\n`);
+	if (scenario.delay) await new Promise((resolve) => setTimeout(resolve, scenario.delay));
 	const message = JSON.parse(line);
 	if (message.type !== "control_request") continue;
 	const answer = await nextLine();
 	if (answer.response?.request_id !== message.request_id) process.exit(97);
 }
 while (scenario.until && !existsSync(scenario.until)) {
+	if (process.stdin.readableEnded) process.exit(98);
 	await new Promise((resolve) => setTimeout(resolve, 20));
 }
 if (scenario.result !== null) {

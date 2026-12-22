@@ -9,10 +9,19 @@ export type Project = {
 	repoUrl: string;
 };
 
+export type Run = {
+	id: number;
+	stage: string;
+	state: "running" | "paused" | "stopped" | "finished";
+	agent: number;
+};
+
 export type WorkItem = {
 	number: number;
 	title: string;
 	url: string;
+	/** Markdown as the tracker holds it, so never safe to show unsanitized. */
+	body: string;
 	labels: string[];
 	assignees: string[];
 	state:
@@ -35,6 +44,8 @@ export type Poll = {
 	status: "waiting" | "failed" | "ok";
 	workItems: WorkItem[] | null;
 	plots: (number | null)[];
+	/** The latest run by work item number. Known before the first poll returns. */
+	runs: Record<string, Run>;
 };
 
 export type BusyFarmhand = {
@@ -83,7 +94,40 @@ export function upsertProject(project: Project) {
 	});
 }
 
+function route(path: string) {
+	const match = /^\/projects\/(\d+)(?:\/work-items\/(\d+))?$/.exec(path);
+	return { project: Number(match?.[1]), workItem: Number(match?.[2]) };
+}
+
 export function activeProject({ farm, path }: FarmState): Project | undefined {
-	const id = Number(/^\/projects\/(\d+)$/.exec(path)?.[1]);
+	const id = route(path).project;
 	return farm.projects.find((p) => p.id === id) ?? farm.projects[0];
+}
+
+export function workItemInPane(state: FarmState): number | undefined {
+	const { project, workItem } = route(state.path);
+	return activeProject(state)?.id === project && workItem
+		? workItem
+		: undefined;
+}
+
+/** Sends a command on one work item. The answer is the error to show, if any. */
+export async function postCommand(
+	projectId: number | undefined,
+	number: number,
+	command: "triage" | "refresh",
+): Promise<string | undefined> {
+	try {
+		const res = await fetch(
+			`/api/projects/${projectId}/work-items/${number}/${command}`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: "{}",
+			},
+		);
+		return res.ok ? undefined : (await res.json()).error;
+	} catch {
+		return "Could not reach the factory.";
+	}
 }

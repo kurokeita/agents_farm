@@ -1,0 +1,367 @@
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import {
+	type Poll,
+	type Project,
+	type Run,
+	useFarm,
+	type WorkItem,
+} from "./store";
+import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
+
+const widgets: Project = {
+	id: 1,
+	name: "Widgets",
+	tracker: "github",
+	trackerUrl: "https://github.com/acme/widgets",
+	clonePath: "/work/widgets",
+	repoUrl: "https://github.com/acme/widgets.git",
+};
+const url = "https://github.com/acme/widgets/issues/7";
+const running = { id: 3, stage: "triage", state: "running", agent: 5 } as const;
+
+function item(changes: Partial<WorkItem> = {}): WorkItem {
+	return {
+		number: 7,
+		title: "Add a farewell",
+		url,
+		body: "",
+		labels: [],
+		assignees: [],
+		state: "new",
+		owner: "unassigned",
+		noAgent: false,
+		agentActive: false,
+		pending: false,
+		...changes,
+	};
+}
+
+/** With no work item, the tracker has not answered since the factory started. */
+function show(
+	workItem: WorkItem | null,
+	{ path = "/projects/1/work-items/7", run }: { path?: string; run?: Run } = {},
+) {
+	const poll: Poll = {
+		status: workItem ? "ok" : "failed",
+		workItems: workItem && [workItem],
+		plots: workItem?.state === "triaging" ? [7] : [null],
+		runs: run ? { "7": run } : {},
+	};
+	history.replaceState(null, "", path);
+	useFarm.setState({
+		live: true,
+		path,
+		farm: {
+			projects: [widgets],
+			polls: { "1": poll },
+			farmhands: { limit: 12, busy: [] },
+		},
+	});
+	render(<App reconnect={() => {}} />);
+}
+
+const pane = () => screen.getByRole("dialog", { name: "Add a farewell" });
+const openTranscriptTab = () =>
+	fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
+
+let loaded: () => Response | Promise<Response>;
+const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => loaded());
+const transcriptOf = (events: LoggedEvent[], lastEventAt = Date.now()) => {
+	loaded = () => Response.json({ events, lastEventAt });
+};
+const live = (line: number, event: LoggedEvent["event"], agent = 5) =>
+	act(async () => {
+		onAgentEvent({ agent, line, event });
+		await new Promise(requestAnimationFrame);
+	});
+const start: LoggedEvent = { line: 0, event: { type: "stage-start" } };
+
+beforeEach(() => {
+	// jsdom lays nothing out, and a virtual list with no height renders no row.
+	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+	fetchMock.mockClear();
+	vi.stubGlobal("fetch", fetchMock);
+	transcriptOf([start]);
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+test("the seed bag opens the pane, puts it in the URL and comes back on close", async () => {
+	show(item(), { path: "/projects/1" });
+	fireEvent.click(screen.getAllByRole("button", { name: "Seed bag · 1" })[0]);
+	fireEvent.click(screen.getByRole("button", { name: "Add a farewell" }));
+
+	expect(location.pathname).toBe("/projects/1/work-items/7");
+	await waitFor(() =>
+		expect(pane()).toContainElement(document.activeElement as HTMLElement),
+	);
+	expect(screen.queryByRole("dialog", { name: /^Seed bag/ })).toBeNull();
+
+	fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+	expect(location.pathname).toBe("/projects/1");
+	expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toBeVisible();
+	await waitFor(() =>
+		expect(
+			screen.getByRole("button", { name: "Add a farewell" }),
+		).toHaveFocus(),
+	);
+});
+
+test("a run shows before the tracker's first answer", async () => {
+	show(null, { run: running });
+	const waiting = screen.getByRole("dialog", { name: "#7" });
+	expect(waiting).toHaveTextContent("Waiting for the tracker…");
+	expect(waiting).toHaveTextContent("RUNNING at triage");
+	openTranscriptTab();
+	expect(await screen.findByRole("log")).toHaveTextContent("triage started");
+});
+
+test("a warehouse row opens the pane, and its number links to the tracker", () => {
+	show(item({ state: "done" }), { path: "/projects/1" });
+	fireEvent.click(screen.getAllByRole("button", { name: "Warehouse · 1" })[0]);
+	expect(screen.getByRole("link", { name: "#7" })).toHaveAttribute("href", url);
+	fireEvent.click(screen.getByRole("button", { name: "Add a farewell" }));
+	expect(pane()).toBeVisible();
+});
+
+test("a plot opens the pane, and a click on the background closes it", async () => {
+	show(item({ state: "triaging" }), { path: "/projects/1", run: running });
+	fireEvent.click(screen.getByRole("button", { name: /#7 Add a farewell/ }));
+	expect(pane()).toBeVisible();
+
+	const backdrop = document.querySelector(".pane-backdrop") as HTMLElement;
+	fireEvent.pointerDown(backdrop);
+	fireEvent.mouseDown(backdrop);
+	fireEvent.click(backdrop);
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(location.pathname).toBe("/projects/1");
+});
+
+test("an unknown project in the URL opens no work item of another one", () => {
+	show(item(), { path: "/projects/9/work-items/7" });
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a work item the tracker no longer shows says so", () => {
+	show(item(), { path: "/projects/1/work-items/8" });
+	expect(screen.getByRole("dialog", { name: "#8" })).toHaveTextContent(
+		"not among this project's work items",
+	);
+});
+
+test("content is sanitized Markdown whose links open safely in a new tab", () => {
+	const body = [
+		"**Bold** [docs](https://example.com/x) [near](/acme/widgets/wiki)",
+		'<script>window.hacked = 1</script><p style="position:fixed" class="dialog-backdrop" onclick="x()">raw</p>',
+		"<style>body{display:none}</style>",
+		"[bad](javascript:alert(1))",
+	].join("\n\n");
+	show(item({ body }));
+	const content = pane().querySelector(".item-content") as HTMLElement;
+
+	expect(within(content).getByText("Bold").tagName).toBe("STRONG");
+	const docs = within(content).getByRole("link", { name: "docs" });
+	expect(docs).toHaveAttribute("href", "https://example.com/x");
+	expect(docs).toHaveAttribute("target", "_blank");
+	expect(docs).toHaveAttribute("rel", "noopener");
+	expect(within(content).getByRole("link", { name: "near" })).toHaveAttribute(
+		"href",
+		"https://github.com/acme/widgets/wiki",
+	);
+	expect(within(content).queryByRole("link", { name: "bad" })).toBeNull();
+	expect(content.querySelector("script, style, [onclick]")).toBeNull();
+	const raw = within(content).getByText("raw");
+	expect(raw.getAttributeNames()).toEqual([]);
+});
+
+test("an image is a placeholder that links to the work item", () => {
+	const body =
+		'![Mockup](https://example.com/a.png)\n\n<img src="https://example.com/b.png"><video src="https://example.com/c.mp4"></video>';
+	show(item({ body }));
+	expect(pane().querySelector("img, video, [src]")).toBeNull();
+	for (const name of [/Mockup/, /^🖼 Image/]) {
+		const link = screen.getByRole("link", { name });
+		expect(link).toHaveAttribute("href", url);
+		expect(link).toHaveAttribute("target", "_blank");
+		expect(link).toHaveAttribute("rel", "noopener");
+	}
+});
+
+test("Refresh asks for one reread and shows why one failed", async () => {
+	show(item());
+	loaded = () => Response.json({ error: "HTTP 401" }, { status: 502 });
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	expect(fetchMock).toHaveBeenCalledWith(
+		"/api/projects/1/work-items/7/refresh",
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+		},
+	);
+	expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 401");
+});
+
+test("the run bar shows a chip for the stage and the time since the last event", async () => {
+	transcriptOf([start], Date.now() - 125_000);
+	show(item({ state: "triaging" }), { run: running });
+	const bar = screen.getByRole("group", { name: "Run" });
+	expect(within(bar).getAllByRole("listitem")).toHaveLength(1);
+	expect(within(bar).getByRole("listitem")).toHaveTextContent("triage");
+	await waitFor(() => expect(bar).toHaveTextContent("last event 2m 5s ago"));
+
+	await live(1, { type: "activity" });
+	expect(bar).toHaveTextContent("last event 0s ago");
+});
+
+test("the transcript shows messages, tool calls, results and stage boundaries", async () => {
+	transcriptOf([
+		start,
+		{ line: 1, event: { type: "message", role: "user", text: "Triage #7" } },
+		{
+			line: 2,
+			event: {
+				type: "tool-call",
+				id: "a",
+				name: "Bash",
+				input: { command: "ls" },
+			},
+		},
+		{
+			line: 3,
+			event: {
+				type: "tool-result",
+				id: "a",
+				content: [{ type: "text", text: "README.md" }],
+				error: true,
+			},
+		},
+		{
+			line: 4,
+			event: {
+				type: "stage-end",
+				outcome: { status: "blocked", summary: "No access" },
+			},
+		},
+	]);
+	show(item(), { run: { ...running, state: "paused" } });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	for (const text of [
+		"triage started",
+		"Triage #7",
+		"Bash",
+		'"command": "ls"',
+		"Error",
+		"README.md",
+		"triage ended: blocked",
+		"No access",
+	]) {
+		expect(log).toHaveTextContent(text);
+	}
+	expect(fetchMock).toHaveBeenCalledWith("/api/agents/5/transcript");
+});
+
+test("tokens grow one message until the whole message replaces them", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(1, { type: "text", text: "Hel" });
+	await live(2, { type: "text", text: "lo" }, 99);
+	await live(2, { type: "text", text: "lo wor" });
+	expect(log).toHaveTextContent("Hello wor");
+	const rows = log.querySelectorAll("[data-index]").length;
+	await live(3, { type: "message", role: "assistant", text: "Hello world" });
+	expect(log.textContent?.match(/Hello wor/g)).toHaveLength(1);
+	expect(log).toHaveTextContent("Hello world");
+	expect(log.querySelectorAll("[data-index]")).toHaveLength(rows);
+});
+
+test("events that arrive during the load are neither lost nor shown twice", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(item(), { run: running });
+	openTranscriptTab();
+	const message = (line: number, text: string): LoggedEvent => ({
+		line,
+		event: { type: "message", role: "assistant", text },
+	});
+	await live(1, message(1, "first").event);
+	await live(2, message(2, "second").event);
+	await act(async () =>
+		answer(
+			Response.json({ events: [start, message(1, "first")], lastEventAt: 1 }),
+		),
+	);
+	const log = await screen.findByRole("log");
+	expect(log.textContent?.match(/first/g)).toHaveLength(1);
+	expect(log).toHaveTextContent("second");
+
+	transcriptOf([start, message(1, "first"), message(2, "second")]);
+	await act(() => loadTranscript());
+	expect(log.textContent?.match(/second/g)).toHaveLength(1);
+});
+
+test("two events of one line both show when a frame falls between them", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(1, { type: "message", role: "assistant", text: "Reading." });
+	await live(1, { type: "tool-call", id: "a", name: "Glob", input: {} });
+	expect(log).toHaveTextContent("Reading.");
+	expect(log).toHaveTextContent("Glob");
+});
+
+test("a load that ends in an open message still covers its later lines", async () => {
+	const call: LoggedEvent = {
+		line: 3,
+		event: { type: "tool-call", id: "a", name: "Glob", input: {} },
+	};
+	transcriptOf([start, call, { line: 2, event: { type: "text", text: "Hm" } }]);
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(call.line, call.event);
+	expect(log.textContent?.match(/Glob/g)).toHaveLength(1);
+});
+
+test("a deleted stream log shows as a deleted transcript", async () => {
+	loaded = () =>
+		Response.json({ error: "transcript deleted" }, { status: 410 });
+	show(item(), { run: { ...running, state: "finished" } });
+	openTranscriptTab();
+	expect(await screen.findByText("transcript deleted")).toBeVisible();
+	expect(screen.queryByRole("log")).toBeNull();
+});
+
+test("a work item with no run says so in the Transcript tab", () => {
+	show(item());
+	openTranscriptTab();
+	expect(
+		screen.getByText("No agent has worked on this item yet."),
+	).toBeVisible();
+	expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("arrow keys move between the tabs", async () => {
+	show(item());
+	const overview = screen.getByRole("tab", { name: "Overview" });
+	await waitFor(() =>
+		expect(pane()).toContainElement(document.activeElement as HTMLElement),
+	);
+	act(() => overview.focus());
+	fireEvent.keyDown(overview, { key: "ArrowRight" });
+	const transcript = screen.getByRole("tab", { name: "Transcript" });
+	await waitFor(() => expect(transcript).toHaveFocus());
+});
