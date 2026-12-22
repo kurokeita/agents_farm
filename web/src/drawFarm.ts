@@ -1,20 +1,22 @@
 import { CROP_COLORS, CROPS } from "./cropArt";
 import {
 	BARN,
+	BARN_GATE,
 	fieldAt,
 	type PlotView,
-	POND,
 	plotAt,
-	REST_BED,
+	pondAt,
 	type Rect,
+	restBedAt,
 	SCENE_WIDTH,
-	SHED,
 	sceneHeight,
+	shedAt,
+	shedGateAt,
 } from "./scene";
 
 type Pen = CanvasRenderingContext2D;
 
-const SHADOW = "rgba(20,32,10,.35)";
+export const SHADOW = "rgba(20,32,10,.35)";
 const TRIM = "#f3ead8";
 const POST = "#3a2616";
 const RAIL = "#6f4c2c";
@@ -22,7 +24,7 @@ const DARK = "#2d1a10";
 const STRAW = "#e0b64e";
 const LEAF_DARK = "#1f4d1d";
 
-function box(
+export function box(
 	g: Pen,
 	x: number,
 	y: number,
@@ -182,8 +184,7 @@ function drawBarn(g: Pen) {
 	}
 }
 
-function drawShed(g: Pen) {
-	const { x, y, w, h } = SHED;
+function drawShed(g: Pen, { x, y, w, h }: Rect) {
 	const middle = x + w / 2;
 	oval(g, middle + 2, y + h, w / 2 + 3, 3, SHADOW);
 	box(g, x, y + 10, w, h - 10, POST);
@@ -221,18 +222,18 @@ function drawFence(g: Pen, { x, y, w, h }: Rect, gates: number[] = []) {
 	}
 }
 
-function drawRestBed(g: Pen) {
-	const { x, y, w, h } = REST_BED;
+function drawRestBed(g: Pen, bed: Rect) {
+	const { x, y, w, h } = bed;
 	box(g, x, y, w, h, "#c2a35a");
-	speckle(g, REST_BED, 3, 7, ["#d8bb6c", "#a4843f", "#e6cc84", "#b99a55"]);
+	speckle(g, bed, 3, 7, ["#d8bb6c", "#a4843f", "#e6cc84", "#b99a55"]);
 	drawFence(g, { x: x - 2, y, w: w + 4, h });
 }
 
-function drawPond(g: Pen) {
-	const rx = POND.w / 2;
-	const ry = POND.h / 2;
-	const cx = POND.x + rx;
-	const cy = POND.y + ry;
+function drawPond(g: Pen, pond: Rect) {
+	const rx = pond.w / 2;
+	const ry = pond.h / 2;
+	const cx = pond.x + rx;
+	const cy = pond.y + ry;
 	oval(g, cx, cy + 1, rx + 4, ry + 3, "#8e7a4c");
 	oval(g, cx, cy + 1, rx + 2, ry + 2, "#3d5a22");
 	oval(g, cx, cy, rx, ry, "#2f6fa8");
@@ -248,10 +249,16 @@ function drawPond(g: Pen) {
 	}
 }
 
-function drawCrop(g: Pen, rows: string[], left: number, ground: number) {
+export function drawGrid(
+	g: Pen,
+	rows: string[],
+	colors: Record<string, string>,
+	left: number,
+	ground: number,
+) {
 	rows.forEach((row, y) => {
 		[...row].forEach((pixel, x) => {
-			const color = CROP_COLORS[pixel];
+			const color = colors[pixel];
 			if (color) box(g, left + x, ground - rows.length + y, 1, 1, color);
 		});
 	});
@@ -279,42 +286,47 @@ function drawPlot(g: Pen, index: number, view: PlotView) {
 	for (let row = 0; row < 4; row++) {
 		for (let column = 0; column < 6; column++) {
 			const left = x + 4 + column * 9 + (row % 2) * 2;
-			drawCrop(g, CROPS[view.step], left, y + 4 + row * 7);
+			drawGrid(g, CROPS[view.step], CROP_COLORS, left, y + 4 + row * 7);
 		}
 	}
 }
 
-export function drawFarm(canvas: HTMLCanvasElement, plots: PlotView[]) {
+export function drawFarm(
+	canvas: HTMLCanvasElement,
+	plots: PlotView[],
+	limit: number,
+) {
 	const g = canvas.getContext("2d");
 	if (!g) return;
-	const height = sceneHeight(plots.length);
+	const height = sceneHeight(plots.length, limit);
 	canvas.width = SCENE_WIDTH;
 	canvas.height = height;
 
-	const field = fieldAt(plots.length);
+	const field = fieldAt(plots.length, limit);
+	const bed = restBedAt(limit);
+	const shed = shedAt(limit);
 	const lane = BARN.x + BARN.w / 2 - 5;
-	const barnGate = BARN.y + BARN.h + 10;
-	const shedGate = SHED.y + 24;
-	const shedSide = SHED.x + SHED.w;
+	const shedGate = shedGateAt(limit);
+	const shedSide = shed.x + shed.w;
 	drawMeadow(g, height);
 	drawPath(g, {
 		x: lane,
 		y: BARN.y + BARN.h,
 		w: 10,
-		h: REST_BED.y - BARN.y - BARN.h,
+		h: bed.y - BARN.y - BARN.h,
 	});
-	drawPath(g, { x: lane, y: barnGate - 4, w: field.x + 7 - lane, h: 9 });
+	drawPath(g, { x: lane, y: BARN_GATE - 4, w: field.x + 7 - lane, h: 9 });
 	drawPath(g, {
 		x: shedSide,
 		y: shedGate - 4,
 		w: field.x + 6 - shedSide,
 		h: 8,
 	});
-	drawRestBed(g);
-	drawPond(g);
+	drawRestBed(g, bed);
+	drawPond(g, pondAt(limit));
 	drawBarn(g);
-	drawShed(g);
-	drawFence(g, field, [barnGate, shedGate]);
+	drawShed(g, shed);
+	drawFence(g, field, [BARN_GATE, shedGate]);
 	plots.forEach((view, i) => {
 		drawPlot(g, i, view);
 	});

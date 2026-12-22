@@ -110,7 +110,14 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
     let snapshot: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(
         snapshot,
-        serde_json::json!({"farm": {"projects": [], "polls": {}}, "inbox": []})
+        serde_json::json!({
+            "farm": {
+                "projects": [],
+                "polls": {},
+                "farmhands": {"limit": 12, "busy": []},
+            },
+            "inbox": [],
+        })
     );
     assert_eq!(events[1].0, "heartbeat");
 }

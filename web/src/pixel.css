@@ -149,6 +149,12 @@ a {
 	image-rendering: pixelated;
 }
 
+.world .farmhands {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
 .place {
 	position: absolute;
 	padding: 0;
