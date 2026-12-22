@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::plots::{Plots, settle};
 use crate::projects::{AppState, gh, host_and_path};
-use crate::work_items::{WorkItem, from_pages};
+use crate::work_items::{WorkItem, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
 
@@ -15,7 +16,7 @@ pub enum Status {
     Ok,
 }
 
-/// The latest poll of one project, in memory only. Any status but `Ok` is the stale mark.
+/// The latest poll of one project. Only its plots are stored. Any status but `Ok` is the stale mark.
 #[derive(Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PollResult {
@@ -23,11 +24,25 @@ pub struct PollResult {
     tracker_url: String,
     status: Status,
     work_items: Option<Vec<WorkItem>>,
+    plots: Plots,
+}
+
+impl PollResult {
+    fn waiting(tracker_url: &str, plots: Plots) -> PollResult {
+        PollResult {
+            tracker_url: tracker_url.into(),
+            status: Status::Waiting,
+            work_items: None,
+            plots,
+        }
+    }
 }
 
 /// Polls one project until it is gone. The sleep follows the poll, so polls never overlap.
 pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
-    reset(state, id, tracker_url);
+    let plots = state.plots(id).expect("read plots");
+    let poll = PollResult::waiting(tracker_url, plots);
+    state.polls.lock().unwrap().insert(id, poll);
     let state = state.clone();
     tokio::spawn(async move {
         while let Some(tracker_url) = state.tracker_url(id) {
@@ -42,12 +57,16 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
 }
 
 pub fn reset(state: &AppState, id: i64, tracker_url: &str) {
-    let waiting = PollResult {
-        tracker_url: tracker_url.into(),
-        status: Status::Waiting,
-        work_items: None,
-    };
-    state.polls.lock().unwrap().insert(id, waiting);
+    let mut polls = state.polls.lock().unwrap();
+    let poll = PollResult::waiting(tracker_url, vec![None]);
+    store_plots(state, id, &poll.plots);
+    polls.insert(id, poll);
+}
+
+fn store_plots(state: &AppState, id: i64, plots: &[Option<i64>]) {
+    if let Err(e) = state.save_plots(id, plots) {
+        eprintln!("could not store the plots of project {id}: {e}");
+    }
 }
 
 /// `None` is a failed poll: the last work items stay. A poll of an old Tracker URL is dropped.
@@ -60,6 +79,7 @@ fn record(state: &AppState, id: i64, tracker_url: &str, work_items: Option<Vec<W
         Some(items) => PollResult {
             tracker_url: tracker_url.into(),
             status: Status::Ok,
+            plots: settle(&poll.plots, &plot_holders(&items)),
             work_items: Some(items),
         },
         None => PollResult {
@@ -68,6 +88,9 @@ fn record(state: &AppState, id: i64, tracker_url: &str, work_items: Option<Vec<W
         },
     };
     if *poll != next {
+        if poll.plots != next.plots {
+            store_plots(state, id, &next.plots);
+        }
         *poll = next;
         let _ = state.changes.send(());
     }

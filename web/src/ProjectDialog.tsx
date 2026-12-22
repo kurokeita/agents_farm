@@ -159,7 +159,7 @@ function ProjectForm({
 				</Button>
 				<Button
 					type="submit"
-					className="pixel-button"
+					className="pixel-button go"
 					disabled={saving || !clonePath}
 				>
 					Save

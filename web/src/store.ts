@@ -31,6 +31,7 @@ export type WorkItem = {
 export type Poll = {
 	status: "waiting" | "failed" | "ok";
 	workItems: WorkItem[] | null;
+	plots: (number | null)[];
 };
 
 export type Snapshot = {

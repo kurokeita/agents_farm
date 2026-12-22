@@ -1,0 +1,95 @@
+import type { Poll, WorkItem } from "./store";
+
+export type GrowthStep =
+	| "triage"
+	| "verify"
+	| "implement"
+	| "browser-check"
+	| "simplify"
+	| "review"
+	| "judge"
+	| "fix"
+	| "final-browser-check"
+	| "draft-pr"
+	| "summary"
+	| "drafted"
+	| "ready-for-merge";
+
+export type PlotView = {
+	step: GrowthStep | null;
+	title: string;
+	state: string;
+} | null;
+
+export type Rect = { x: number; y: number; w: number; h: number };
+
+// Every size is in art pixels, one canvas pixel each. `.world` in pixel.css repeats SCENE_WIDTH.
+export const SCENE_WIDTH = 540;
+export const BARN: Rect = { x: 46, y: 34, w: 68, h: 58 };
+export const REST_BED: Rect = { x: 20, y: 130, w: 122, h: 52 };
+export const POND: Rect = { x: 44, y: 211, w: 72, h: 30 };
+export const SHED: Rect = { x: 56, y: 268, w: 48, h: 36 };
+
+const PLOTS_PER_ROW = 4;
+const ROW_PITCH = 68;
+const COLUMN_PITCH = 88;
+// Four rows reach down to the shed, so both paths always lead into the field.
+const MIN_FIELD_ROWS = 4;
+
+export function plotAt(index: number): Rect {
+	return {
+		x: 182 + (index % PLOTS_PER_ROW) * COLUMN_PITCH,
+		y: 48 + Math.floor(index / PLOTS_PER_ROW) * ROW_PITCH,
+		w: 56,
+		h: 30,
+	};
+}
+
+export function signAt(index: number): Rect {
+	const plot = plotAt(index);
+	return { x: plot.x - 18, y: plot.y + plot.h, w: 78, h: 20 };
+}
+
+export function fieldAt(plotCount: number): Rect {
+	const rows = Math.max(MIN_FIELD_ROWS, Math.ceil(plotCount / PLOTS_PER_ROW));
+	return {
+		x: 160,
+		y: 26,
+		w: PLOTS_PER_ROW * COLUMN_PITCH + 10,
+		h: rows * ROW_PITCH + 10,
+	};
+}
+
+export function sceneHeight(plotCount: number): number {
+	const field = fieldAt(plotCount);
+	return field.y + field.h + 40;
+}
+
+const IN_PROGRESS: Partial<
+	Record<WorkItem["state"], { step: GrowthStep; label: string }>
+> = {
+	// With no run, Working proves only that work began, so the crop shows the first working stage.
+	working: { step: "verify", label: "Working" },
+	drafted: { step: "drafted", label: "Drafted" },
+	"ready-for-merge": { step: "ready-for-merge", label: "Ready-for-merge" },
+};
+
+export function plotViews(poll: Poll | undefined): PlotView[] {
+	return (poll?.plots ?? [null]).map((number) => {
+		if (number === null) return null;
+		const item = poll?.workItems?.find((w) => w.number === number);
+		const growth = item && IN_PROGRESS[item.state];
+		if (!growth) {
+			return {
+				step: null,
+				title: `#${number}`,
+				state: "Waiting for the tracker",
+			};
+		}
+		return {
+			step: growth.step,
+			title: `#${number} ${item.title}`,
+			state: item.noAgent ? `${growth.label} · no agent` : growth.label,
+		};
+	});
+}

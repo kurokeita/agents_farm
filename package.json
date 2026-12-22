@@ -18,6 +18,8 @@
 	},
 	"dependencies": {
 		"@base-ui/react": "1.9.0",
+		"@fontsource/press-start-2p": "5.3.1",
+		"@fontsource/vt323": "5.3.1",
 		"react": "19.3.1",
 		"react-dom": "19.3.1",
 		"zustand": "5.1.0"

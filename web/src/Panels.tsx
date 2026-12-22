@@ -10,6 +10,9 @@ const SEED_GROUPS = [
 	{ state: "ready-for-agent", label: "Ready-for-agent" },
 ] as const;
 
+export const isSeed = (item: WorkItem) =>
+	SEED_GROUPS.some((group) => group.state === item.state);
+
 type PanelProps = { open: boolean; onClose: () => void; items: WorkItem[] };
 
 function Panel({

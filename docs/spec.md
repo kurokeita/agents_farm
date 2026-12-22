@@ -1566,7 +1566,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Removing a project stops its polling.
 - On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, and the derived work items, Hidden ones left out. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
 ### Refresh of one work item
@@ -1775,7 +1775,12 @@ The farm is the v1 view of a project.
 ### The scene
 
 - The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
-- The scene holds a fenced field of plots, the rest bed, a barn and a shed.
+- The look follows variant N, Farm scene, of the `prototype/board-layout` branch.
+- The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
+- The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
+- The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
+- The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
+- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
 - The field has four plots to a row and grows downward.
 - Plots are not grouped by local state.
@@ -1788,7 +1793,9 @@ The farm is the v1 view of a project.
 - Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge.
-- A sign under each plot shows the title, the local state and the flag of its work item.
+- A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
+- A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
+- Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
 - A bubble with a `!` above a plot means the run waits on the dev.
 - A rework run that waits for a farmhand shows as waiting on its plot.
 - Clicking a plot's soil or its sign opens the detail pane for that work item.

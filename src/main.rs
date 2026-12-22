@@ -14,6 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod folders;
+mod plots;
 mod poll;
 mod projects;
 mod work_items;

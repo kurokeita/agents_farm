@@ -1,8 +1,9 @@
 import { Button } from "@base-ui/react/button";
 import { useState } from "react";
-import { SeedBag, Warehouse } from "./Panels";
+import { Farm } from "./Farm";
+import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
-import { activeProject, navigate, useFarm } from "./store";
+import { activeProject, navigate, useFarm, type WorkItem } from "./store";
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -14,28 +15,30 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const [panel, setPanel] = useState<"seeds" | "warehouse" | null>(null);
 	const open = dialog !== null || (live && projects.length === 0);
 	const mode = dialog ?? "add";
+	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
+		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
+	const seedsLabel = counted("Seed bag", isSeed);
+	const warehouseLabel = counted("Warehouse", (w) => w.state === "done");
 
 	return (
 		<>
-			<header className="top-bar" role="tablist" aria-label="Projects">
-				{projects.map((p) => (
-					<Button
-						key={p.id}
-						role="tab"
-						aria-selected={p.id === active?.id}
-						className="pixel-button tab"
-						onClick={() => navigate(`/projects/${p.id}`)}
-					>
-						{p.name}
-					</Button>
-				))}
-				<Button
-					className="pixel-button"
-					aria-label="Add project"
-					onClick={() => setDialog("add")}
-				>
-					+
-				</Button>
+			<header className="top-bar">
+				<h1>
+					<span aria-hidden="true">🌻 </span>agents_farm
+				</h1>
+				<div className="tabs" role="tablist" aria-label="Projects">
+					{projects.map((p) => (
+						<Button
+							key={p.id}
+							role="tab"
+							aria-selected={p.id === active?.id}
+							className="pixel-button tab"
+							onClick={() => navigate(`/projects/${p.id}`)}
+						>
+							{p.name}
+						</Button>
+					))}
+				</div>
 				{active && (
 					<Button
 						className="pixel-button"
@@ -45,6 +48,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						⚙
 					</Button>
 				)}
+				<Button
+					className="pixel-button"
+					aria-label="Add project"
+					onClick={() => setDialog("add")}
+				>
+					+
+				</Button>
 			</header>
 			<main className="farm">
 				{!live && (
@@ -62,19 +72,39 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							: "Waiting for the first poll…"}
 					</div>
 				)}
-				{active && <h1>{active.name}</h1>}
+				{active && (
+					<div className="scene">
+						<Farm
+							name={active.name}
+							poll={poll}
+							seedsLabel={seedsLabel}
+							warehouseLabel={warehouseLabel}
+							onOpen={setPanel}
+						/>
+					</div>
+				)}
+				<footer className="toolbar">
+					<Button className="pixel-button go" onClick={() => setPanel("seeds")}>
+						<span aria-hidden="true">🌰 </span>
+						{seedsLabel}
+					</Button>
+					<Button
+						className="pixel-button"
+						onClick={() => setPanel("warehouse")}
+					>
+						<span aria-hidden="true">🏚 </span>
+						{warehouseLabel}
+					</Button>
+					<a
+						className="source"
+						href="https://github.com/kurokeita/agents_farm"
+						target="_blank"
+						rel="noreferrer"
+					>
+						Source
+					</a>
+				</footer>
 			</main>
-			<footer className="toolbar">
-				<Button className="pixel-button" onClick={() => setPanel("seeds")}>
-					Seed bag
-				</Button>
-				<Button className="pixel-button" onClick={() => setPanel("warehouse")}>
-					Warehouse
-				</Button>
-				<a className="source" href="https://github.com/kurokeita/agents_farm">
-					Source
-				</a>
-			</footer>
 			<SeedBag
 				open={panel === "seeds"}
 				onClose={() => setPanel(null)}

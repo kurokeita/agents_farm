@@ -1,75 +1,236 @@
 :root {
 	--ink: #2b1d0e;
-	--paper: #f4e4bc;
-	--grass: #5a8f3a;
-	--warn: #c8553d;
-	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+	--paper: #f8e8b0;
+	--wood: #c98f4e;
+	--sign: #7a4a22;
+	--sign-text: #fff7d6;
+	--go: #8fd45e;
+	--warn: #f08a6c;
+	--forest: #2f6b27;
+	--title-font: "Press Start 2P", monospace;
+	font:
+		20px / 1.15 "VT323",
+		monospace;
 	color: var(--ink);
-	background: var(--grass);
-	image-rendering: pixelated;
+	background: var(--forest);
+}
+
+* {
+	box-sizing: border-box;
 }
 
 body {
 	margin: 0;
 }
 
-.farm {
-	padding: 16px;
+#root {
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+	isolation: isolate;
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--title-font);
+	line-height: 1.6;
+}
+
+h1 {
+	margin: 0;
+	font-size: 14px;
+}
+
+h2 {
+	margin: 0 0 8px;
+	font-size: 11px;
+}
+
+h3 {
+	margin: 12px 0 4px;
+	font-size: 9px;
+}
+
+a {
+	color: #2a6396;
 }
 
 .banner {
+	position: absolute;
+	top: 12px;
+	left: 50%;
+	z-index: 1;
 	display: flex;
 	gap: 12px;
 	align-items: center;
+	width: max-content;
+	max-width: 90vw;
 	padding: 8px 12px;
-	background: var(--paper);
-	border: 4px solid var(--ink);
+	background: #ffc266;
+	border: 3px solid var(--ink);
 	box-shadow: 4px 4px 0 var(--ink);
+	transform: translateX(-50%);
 }
 
 .pixel-button {
-	font: inherit;
-	padding: 4px 10px;
-	color: var(--paper);
-	background: var(--warn);
-	border: 4px solid var(--ink);
+	padding: 8px 10px;
+	font-family: var(--title-font);
+	font-size: 9px;
+	line-height: 1.15;
+	color: var(--ink);
+	background: var(--paper);
+	border: 3px solid var(--ink);
 	border-radius: 0;
-	box-shadow: inset -4px -4px 0 rgb(0 0 0 / 25%);
+	box-shadow: 3px 3px 0 var(--ink);
 	cursor: pointer;
 }
 
 .pixel-button:active {
-	box-shadow: inset 4px 4px 0 rgb(0 0 0 / 25%);
+	box-shadow: none;
+	transform: translate(3px, 3px);
+}
+
+.pixel-button:disabled {
+	cursor: default;
+	opacity: 0.4;
 }
 
 .pixel-button:focus-visible {
-	outline: 4px dashed var(--ink);
-	outline-offset: 2px;
+	outline: 3px dashed var(--ink);
+	outline-offset: 4px;
+}
+
+.pixel-button.go,
+.tab[aria-selected="true"] {
+	background: var(--go);
 }
 
 .top-bar {
-	position: fixed;
-	inset: 0 0 auto;
-	z-index: 1;
 	display: flex;
-	gap: 8px;
-	padding: 8px 16px;
-	background: var(--paper);
+	flex-wrap: wrap;
+	gap: 12px;
+	align-items: center;
+	padding: 8px 12px;
+	background: var(--wood);
 	border-bottom: 4px solid var(--ink);
+	box-shadow: inset 0 -6px 0 #a8733a;
 }
 
-.tab[aria-selected="true"] {
-	background: var(--ink);
+.tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
 }
 
 .farm {
-	padding-top: 72px;
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+.scene {
+	height: 100%;
+	overflow: auto;
+}
+
+/* --art is one art pixel: the scene is 540 of them wide, 3 CSS pixels each at full size. */
+.world {
+	--art: calc(100cqw / 540);
+	position: relative;
+	width: clamp(1080px, 100%, 1620px);
+	margin: 0 auto;
+	container-type: inline-size;
+}
+
+.world canvas {
+	display: block;
+	width: 100%;
+	image-rendering: pixelated;
+}
+
+.place {
+	position: absolute;
+	padding: 0;
+	font: inherit;
+	background: none;
+	border: 0;
+}
+
+button.place {
+	cursor: pointer;
+}
+
+.place:focus-visible {
+	outline: 4px dashed var(--sign-text);
+	outline-offset: 4px;
+}
+
+.name-sign,
+.plot-sign {
+	position: absolute;
+	color: var(--sign-text);
+	text-align: center;
+	white-space: nowrap;
+	background: var(--sign);
+	border: var(--art) solid var(--ink);
+}
+
+.name-sign {
+	top: 100%;
+	left: 50%;
+	padding: 0 8px;
+	font-size: calc(var(--art) * 6);
+	line-height: 1.15;
+	transform: translateX(-50%);
+}
+
+.plot-sign {
+	right: 0;
+	bottom: 0;
+	left: 0;
+	padding: 2px 5px;
+	font-size: calc(var(--art) * 6.67);
+	line-height: 1.15;
+	border-bottom-width: calc(var(--art) * 2);
+}
+
+.plot-sign b,
+.plot-sign small {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.plot-sign small {
+	font-size: calc(var(--art) * 5.33);
+	color: #f3dca0;
+}
+
+.toolbar {
+	position: absolute;
+	bottom: 16px;
+	left: 50%;
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	padding: 10px;
+	white-space: nowrap;
+	background: var(--wood);
+	border: 4px solid var(--ink);
+	box-shadow: 4px 4px 0 var(--ink);
+	transform: translateX(-50%);
+}
+
+.toolbar .source {
+	font-size: 16px;
+	color: var(--ink);
 }
 
 .dialog-backdrop {
 	position: fixed;
 	inset: 0;
-	background: rgb(0 0 0 / 40%);
+	background: rgb(0 0 0 / 50%);
 }
 
 .dialog {
@@ -77,9 +238,9 @@ body {
 	top: 50%;
 	left: 50%;
 	width: min(480px, 90vw);
-	padding: 16px;
+	padding: 14px;
 	background: var(--paper);
-	border: 4px solid var(--ink);
+	border: 3px solid var(--ink);
 	box-shadow: 4px 4px 0 var(--ink);
 	transform: translate(-50%, -50%);
 }
@@ -95,52 +256,48 @@ body {
 }
 
 .pixel-input {
-	font: inherit;
+	min-width: 0;
 	padding: 4px 8px;
+	font: inherit;
 	color: var(--ink);
-	background: #fff8e4;
-	border: 4px solid var(--ink);
+	background: #fffbe6;
+	border: 3px solid var(--ink);
 	border-radius: 0;
 }
 
 .pixel-input:focus-visible,
 .pixel-option[data-highlighted] {
-	outline: 4px dashed var(--ink);
+	outline: 3px dashed var(--ink);
 	outline-offset: 2px;
 }
 
 .pixel-popup {
 	padding: 4px;
 	background: var(--paper);
-	border: 4px solid var(--ink);
+	border: 3px solid var(--ink);
 	box-shadow: 4px 4px 0 var(--ink);
-}
-
-.pixel-option {
-	padding: 4px 8px;
-	cursor: pointer;
 }
 
 .form-error,
 .form-warning {
 	margin: 0;
 	padding: 4px 8px;
-	border: 4px solid var(--ink);
+	border: 3px solid var(--ink);
 }
 
 .form-error {
-	color: var(--paper);
 	background: var(--warn);
 }
 
 .form-warning {
-	background: #f2c14e;
+	background: #ffc266;
 }
 
 .form-actions {
 	display: flex;
-	gap: 8px;
+	gap: 12px;
 	justify-content: flex-end;
+	margin-top: 8px;
 }
 
 .path-row {
@@ -173,38 +330,18 @@ body {
 .pixel-option {
 	display: block;
 	width: 100%;
+	padding: 4px 8px;
 	font: inherit;
 	color: inherit;
 	text-align: left;
 	background: none;
 	border: 0;
+	cursor: pointer;
 }
 
 .pixel-option:focus-visible {
-	outline: 4px dashed var(--ink);
-	outline-offset: 2px;
-}
-
-.toolbar {
-	position: fixed;
-	inset: auto 0 0;
-	z-index: 1;
-	display: flex;
-	gap: 8px;
-	align-items: center;
-	padding: 8px 16px;
-	background: var(--paper);
-	border-top: 4px solid var(--ink);
-}
-
-.toolbar .source {
-	margin-left: auto;
-	font-size: 12px;
-	color: var(--ink);
-}
-
-.farm {
-	padding-bottom: 72px;
+	outline: 3px dashed var(--ink);
+	outline-offset: -3px;
 }
 
 .panel {
@@ -219,7 +356,8 @@ body {
 
 .badge {
 	margin-left: 8px;
-	padding: 0 4px;
-	font-size: 12px;
+	padding: 0 5px;
+	font-size: 16px;
+	background: #fffbe6;
 	border: 2px solid var(--ink);
 }
