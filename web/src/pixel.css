@@ -207,6 +207,14 @@ body {
 	padding-bottom: 72px;
 }
 
+.scene {
+	display: block;
+	/* Keeps the sign text readable when a narrow window shrinks the canvas. */
+	image-rendering: auto;
+	max-width: 100%;
+	margin: 0 auto;
+}
+
 .panel {
 	max-height: 80vh;
 	overflow-y: auto;

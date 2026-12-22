@@ -1,5 +1,6 @@
 import { Button } from "@base-ui/react/button";
 import { useState } from "react";
+import { Farm } from "./Farm";
 import { SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import { activeProject, navigate, useFarm } from "./store";
@@ -62,7 +63,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							: "Waiting for the first poll…"}
 					</div>
 				)}
-				{active && <h1>{active.name}</h1>}
+				{active && <Farm name={active.name} poll={poll} onOpen={setPanel} />}
 			</main>
 			<footer className="toolbar">
 				<Button className="pixel-button" onClick={() => setPanel("seeds")}>

@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { BARN, REST_BED, SCENE_WIDTH, SHED, sceneHeight } from "./scene";
 import { type Poll, type Project, useFarm, type WorkItem } from "./store";
 
 const widgets: Project = {
@@ -283,7 +284,10 @@ function workItem(
 
 function polled(workItems: WorkItem[] | null, status: Poll["status"] = "ok") {
 	useFarm.setState({
-		farm: { projects: [widgets], polls: { "1": { status, workItems } } },
+		farm: {
+			projects: [widgets],
+			polls: { "1": { status, workItems, plots: [null] } },
+		},
 		path: "/projects/1",
 	});
 	render(<App reconnect={() => {}} />);
@@ -333,6 +337,26 @@ test("the warehouse lists Done work items, newest first, linked to the tracker",
 		"href",
 		"https://github.com/acme/widgets/issues/3",
 	);
+});
+
+test("clicking the barn and the shed opens their panels at any canvas size", () => {
+	polled([]);
+	const farm = screen.getByRole("img", { name: "Farm of Widgets" });
+	vi.spyOn(farm, "getBoundingClientRect").mockReturnValue(
+		new DOMRect(10, 20, SCENE_WIDTH * 2, sceneHeight(1) * 2),
+	);
+	const click = (at: { x: number; y: number }) =>
+		fireEvent.click(farm, {
+			clientX: 10 + (at.x + 5) * 2,
+			clientY: 20 + (at.y + 5) * 2,
+		});
+
+	click(REST_BED);
+	expect(screen.queryByRole("dialog")).toBeNull();
+	click(BARN);
+	expect(screen.getByRole("dialog", { name: "Warehouse" })).toBeVisible();
+	click(SHED);
+	expect(screen.getByRole("dialog", { name: "Seed bag" })).toBeVisible();
 });
 
 test("a failed poll shows the stale banner, the first poll too", () => {
