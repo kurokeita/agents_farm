@@ -65,13 +65,15 @@ pub struct BusyFarmhand {
     planted: bool,
 }
 
-/// The latest run of a work item, with its latest agent.
+/// A run as the detail pane lists it, with its latest agent.
 #[derive(Serialize, Clone, PartialEq, Debug)]
-pub struct LatestRun {
+#[serde(rename_all = "camelCase")]
+pub struct ListedRun {
     id: i64,
     stage: String,
     state: String,
     agent: i64,
+    last_event_at: Option<u64>,
 }
 
 fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
@@ -157,27 +159,35 @@ impl AppState {
             .unwrap()
     }
 
-    pub fn latest_runs(&self, project_id: i64) -> BTreeMap<i64, LatestRun> {
+    /// Every run of the project by work item number, the newest first.
+    pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db
             .prepare(
                 "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
                  FROM runs r JOIN agents a ON a.run_id = r.id
-                 WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id",
+                 WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
             )
             .unwrap();
-        stmt.query_map([project_id], |r| {
-            let run = LatestRun {
-                id: r.get(1)?,
-                stage: r.get(2)?,
-                state: r.get(3)?,
-                agent: r.get(4)?,
-            };
-            Ok((r.get(0)?, run))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        let rows = stmt
+            .query_map([project_id], |r| {
+                let (id, agent) = (r.get(1)?, r.get(4)?);
+                let run = ListedRun {
+                    id,
+                    stage: r.get(2)?,
+                    state: r.get(3)?,
+                    agent,
+                    last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
+                };
+                Ok((r.get(0)?, run))
+            })
+            .unwrap();
+        let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
+        for row in rows {
+            let (work_item, run) = row.unwrap();
+            runs.entry(work_item).or_default().push(run);
+        }
+        runs
     }
 
     /// The agent's run, and whether its process was ever started.

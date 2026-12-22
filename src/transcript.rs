@@ -28,11 +28,17 @@ impl AgentFiles {
         }
     }
 
+    /// When the stream log last grew, in milliseconds since the Unix epoch.
+    pub fn last_event_at(&self) -> std::io::Result<u64> {
+        let written = std::fs::metadata(&self.log)?.modified()?;
+        let since_epoch = written.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Ok(since_epoch.as_millis() as u64)
+    }
+
     /// The events the stream carried, by their line. Tokens of a finished message are left out.
     fn read(&self) -> std::io::Result<Value> {
-        let log = File::open(&self.log)?;
-        let written = log.metadata()?.modified()?;
-        let mut log = BufReader::new(log);
+        let last_event_at = self.last_event_at()?;
+        let mut log = BufReader::new(File::open(&self.log)?);
         let mut events = vec![(0, Event::StageStart)];
         let mut open_message = Vec::new();
         let mut line = Vec::new();
@@ -64,8 +70,7 @@ impl AgentFiles {
             .into_iter()
             .map(|(line, event)| json!({"line": line, "event": event}))
             .collect();
-        let last_event_at = written.duration_since(UNIX_EPOCH).unwrap_or_default();
-        Ok(json!({"events": events, "lastEventAt": last_event_at.as_millis() as u64}))
+        Ok(json!({"events": events, "lastEventAt": last_event_at}))
     }
 }
 

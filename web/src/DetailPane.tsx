@@ -3,12 +3,14 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Tabs } from "@base-ui/react/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+	Fragment,
 	type RefObject,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { type Poll, postCommand, type Run, type WorkItem } from "./store";
 import { renderMarkdown } from "./trackerContent";
 import { type Entry, openTranscript, useTranscript } from "./transcript";
@@ -30,14 +32,15 @@ function ago(since: number, now: number) {
 	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
 }
 
-function LastEvent() {
-	const lastEventAt = useTranscript((s) => s.lastEventAt);
+function LastEvent({ run }: { run: Run }) {
+	const seen = useTranscript((s) => s.lastEvents[run.agent]);
+	const lastEventAt = Math.max(run.lastEventAt ?? 0, seen ?? 0);
 	const [, tick] = useState(0);
 	useEffect(() => {
 		const timer = setInterval(() => tick((n) => n + 1), 1000);
 		return () => clearInterval(timer);
 	}, []);
-	return lastEventAt === null
+	return lastEventAt === 0
 		? null
 		: ` · last event ${ago(lastEventAt, Date.now())}`;
 }
@@ -49,6 +52,21 @@ const RUN_STATES = {
 	finished: { label: "✔ FINISHED", chip: "" },
 };
 
+function RunSummary({ run }: { run: Run }) {
+	const { label, chip } = RUN_STATES[run.state];
+	return (
+		<>
+			<span className="chips">
+				<span className={`chip ${chip}`}>{run.stage}</span>
+			</span>
+			<b>
+				{label} at {run.stage}
+			</b>
+			<LastEvent run={run} />
+		</>
+	);
+}
+
 function RunBar({ run, noAgent }: { run?: Run; noAgent?: boolean }) {
 	if (!run) {
 		return (
@@ -59,18 +77,10 @@ function RunBar({ run, noAgent }: { run?: Run; noAgent?: boolean }) {
 			</p>
 		);
 	}
-	const { stage, state } = run;
-	const { label, chip } = RUN_STATES[state];
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields
 		<div className="run-bar" role="group" aria-label="Run">
-			<ul className="chips">
-				<li className={`chip ${chip}`}>{stage}</li>
-			</ul>
-			<b>
-				{label} at {stage}
-			</b>
-			<LastEvent />
+			<RunSummary run={run} />
 		</div>
 	);
 }
@@ -81,7 +91,48 @@ function resultText(content: unknown): string {
 	return content.map((part) => part.text ?? `[${part.type}]`).join("\n");
 }
 
-function EntryRow({ entry, stage }: { entry: Entry; stage: string }) {
+type Fold = { open: boolean; onToggle: (row: HTMLElement) => void };
+
+function FoldedRow({
+	label,
+	line,
+	text,
+	kind,
+	open,
+	onToggle,
+}: Fold & {
+	label: string;
+	line: string;
+	text: string;
+	kind: "factory" | "thinking" | "tool-call" | "tool-result" | "error";
+}) {
+	return (
+		<div className={kind}>
+			<Button
+				className="fold"
+				aria-expanded={open}
+				onClick={(e) => onToggle(e.currentTarget)}
+			>
+				<span aria-hidden="true">{open ? "▾" : "▸"} </span>
+				<b>{label}</b> {line}
+			</Button>
+			{open && <p>{text}</p>}
+		</div>
+	);
+}
+
+const firstLine = (text: string) => text.trim().split("\n", 1)[0];
+
+function callLine(input: unknown): string {
+	const { description } = (input ?? {}) as { description?: unknown };
+	return typeof description === "string" ? description : JSON.stringify(input);
+}
+
+function EntryRow({
+	entry,
+	stage,
+	...fold
+}: Fold & { entry: Entry; stage: string }) {
 	switch (entry.type) {
 		case "stage-start":
 			return <p className="boundary">── {stage} started ──</p>;
@@ -98,29 +149,52 @@ function EntryRow({ entry, stage }: { entry: Entry; stage: string }) {
 					<b>Agent</b> {entry.text}▌
 				</p>
 			);
+		case "thinking":
+			return (
+				<FoldedRow
+					{...fold}
+					label="Thinking"
+					line={fold.open ? "" : firstLine(entry.text)}
+					text={entry.text.trim()}
+					kind="thinking"
+				/>
+			);
 		case "message":
 			return entry.role === "assistant" ? (
 				<p>
 					<b>Agent</b> {entry.text}
 				</p>
 			) : (
-				<p className="capped">
-					<b>Factory</b> {entry.text}
-				</p>
+				<FoldedRow
+					{...fold}
+					label="Factory"
+					line={firstLine(entry.text)}
+					text={entry.text}
+					kind="factory"
+				/>
 			);
 		case "tool-call":
 			return (
-				<p className="capped">
-					<b>▸ {entry.name}</b> {JSON.stringify(entry.input, null, 1)}
-				</p>
+				<FoldedRow
+					{...fold}
+					label={entry.name}
+					line={callLine(entry.input)}
+					text={JSON.stringify(entry.input, null, 1)}
+					kind="tool-call"
+				/>
 			);
-		case "tool-result":
+		case "tool-result": {
+			const text = resultText(entry.content);
 			return (
-				<p className={entry.error ? "capped error" : "capped"}>
-					<b>◂ {entry.error ? "Error" : "Result"}</b>{" "}
-					{resultText(entry.content)}
-				</p>
+				<FoldedRow
+					{...fold}
+					label={entry.error ? "Error" : "Result"}
+					line={firstLine(text)}
+					text={text}
+					kind={entry.error ? "error" : "tool-result"}
+				/>
 			);
+		}
 	}
 }
 
@@ -136,6 +210,19 @@ function TranscriptList({ stage }: { stage: string }) {
 		followOnAppend: true,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
+	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+	function toggle(index: number, row: HTMLElement) {
+		const before = row.getBoundingClientRect().top;
+		const next = new Set(open);
+		if (!next.delete(index)) next.add(index);
+		flushSync(() => setOpen(next));
+		// At its end the list scrolls by what a row grew, which would hide the row just opened.
+		const measured = row.closest<HTMLElement>(".transcript-row");
+		flushSync(() => list.resizeItem(index, measured?.offsetHeight ?? 0));
+		const moved = row.getBoundingClientRect().top - before;
+		// Through the list, so it also drops a scroll to the end that is still under way.
+		list.scrollToOffset((box.current?.scrollTop ?? 0) + moved);
+	}
 	return (
 		<div
 			ref={box}
@@ -154,7 +241,12 @@ function TranscriptList({ stage }: { stage: string }) {
 						className="transcript-row"
 						style={{ transform: `translateY(${start}px)` }}
 					>
-						<EntryRow entry={entries[index]} stage={stage} />
+						<EntryRow
+							entry={entries[index]}
+							stage={stage}
+							open={open.has(index)}
+							onToggle={(row) => toggle(index, row)}
+						/>
 					</div>
 				))}
 			</div>
@@ -162,9 +254,10 @@ function TranscriptList({ stage }: { stage: string }) {
 	);
 }
 
-function TranscriptTab({ run }: { run?: Run }) {
-	const status = useTranscript((s) => s.status);
-	if (!run) return <p>No agent has worked on this item yet.</p>;
+function RunTranscript({ run }: { run: Run }) {
+	const status = useTranscript((s) =>
+		s.agent === run.agent ? s.status : "loading",
+	);
 	if (status === "ready")
 		return <TranscriptList key={run.agent} stage={run.stage} />;
 	return (
@@ -206,14 +299,18 @@ function Refresh({ projectId, number }: { projectId: number; number: number }) {
 
 function PaneTabs({
 	item,
-	run,
+	runs,
+	openRun,
+	onOpenRun,
 	missing,
 }: {
 	item?: WorkItem;
-	run?: Run;
+	runs: Run[];
+	openRun?: Run;
+	onOpenRun: (id: number | null) => void;
 	missing: string;
 }) {
-	const runBar = <RunBar run={run} noAgent={item?.noAgent} />;
+	const runBar = <RunBar run={runs[0]} noAgent={item?.noAgent} />;
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">
@@ -229,8 +326,30 @@ function PaneTabs({
 				{runBar}
 			</Tabs.Panel>
 			<Tabs.Panel value="transcript" className="transcript">
-				{runBar}
-				<TranscriptTab run={run} />
+				{runs.length === 0 && (
+					<>
+						{runBar}
+						<p>No agent has worked on this item yet.</p>
+					</>
+				)}
+				{runs.map((run) => {
+					const open = run.id === openRun?.id;
+					return (
+						<Fragment key={run.id}>
+							<Button
+								className="run-bar"
+								aria-expanded={open}
+								onClick={() => onOpenRun(open ? null : run.id)}
+							>
+								<span aria-hidden="true">{open ? "▾" : "▸"}</span>
+								<span>
+									<RunSummary run={run} />
+								</span>
+							</Button>
+							{open && <RunTranscript run={run} />}
+						</Fragment>
+					);
+				})}
 			</Tabs.Panel>
 		</Tabs.Root>
 	);
@@ -250,8 +369,12 @@ export function DetailPane({
 	onClose: () => void;
 }) {
 	const item = poll?.workItems?.find((w) => w.number === number);
-	const run = poll?.runs[number];
-	const agent = run?.agent;
+	const runs = poll?.runs[number] ?? [];
+	/** Undefined follows the latest run, and null is none. */
+	const [chosen, setChosen] = useState<number | null>();
+	const openRun =
+		chosen === undefined ? runs[0] : runs.find((r) => r.id === chosen);
+	const agent = openRun?.agent;
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -282,7 +405,9 @@ export function DetailPane({
 					</div>
 					<PaneTabs
 						item={item}
-						run={run}
+						runs={runs}
+						openRun={openRun}
+						onOpenRun={setChosen}
 						missing={
 							poll?.workItems
 								? "It is not among this project's work items."

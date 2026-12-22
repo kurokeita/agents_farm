@@ -91,9 +91,14 @@ test.beforeEach(async () => {
 	for (const fake of ["gh", "claude"]) {
 		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
 	}
+	const growing = Array.from({ length: 250 }, (_, i) => `growing line ${i}\n`);
+	const output = Array.from({ length: 80 }, (_, i) => `output ${i}`).join("\n");
+	const result = { type: "tool_result", tool_use_id: "a", content: output };
 	const lines = [
 		...Array.from({ length: 60 }, (_, i) => says(`Finished message ${i}`)),
-		...Array.from({ length: 250 }, (_, i) => token(`growing line ${i}\n`)),
+		...growing.map(token),
+		says(growing.join("")),
+		{ type: "user", message: { content: [result] } },
 		{ type: "result" },
 	];
 	writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
@@ -166,6 +171,39 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await expect(log).toContainText("growing line 249");
 	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 	expect((await log.innerText()).match(/growing line 249/g)).toHaveLength(1);
+
+	const result = log.getByRole("button", { name: "Result output 0" });
+	const top = async () => (await result.boundingBox())?.y ?? Number.NaN;
+	const folded = await top();
+	await result.focus();
+	await page.keyboard.press("Enter");
+	await expect(log).toContainText("output 79");
+	await page.waitForTimeout(200);
+	expect(Math.abs((await top()) - folded)).toBeLessThan(5);
+	await page.keyboard.press("Enter");
+	await expect(log).not.toContainText("output 79");
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+	// The list still scrolls to its end for some frames after it mounts.
+	await pane.getByRole("tab", { name: "Overview" }).click();
+	const moved = await pane.evaluate(async (pane) => {
+		const frame = () => new Promise(requestAnimationFrame);
+		pane.querySelector<HTMLElement>("[role=tab]:last-child")?.click();
+		let row: HTMLElement | undefined;
+		while (!row) {
+			await frame();
+			row = [...pane.querySelectorAll<HTMLElement>(".fold")].pop();
+		}
+		const button = row;
+		const list = pane.querySelector("[role=log]") as HTMLElement;
+		const top = () =>
+			button.getBoundingClientRect().top - list.getBoundingClientRect().top;
+		const before = top();
+		button.click();
+		for (let i = 0; i < 20; i++) await frame();
+		return Math.abs(top() - before);
+	});
+	expect(moved).toBeLessThan(5);
 
 	await log.focus();
 	await page.keyboard.press("Home");

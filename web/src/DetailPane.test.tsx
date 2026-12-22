@@ -26,7 +26,13 @@ const widgets: Project = {
 	repoUrl: "https://github.com/acme/widgets.git",
 };
 const url = "https://github.com/acme/widgets/issues/7";
-const running = { id: 3, stage: "triage", state: "running", agent: 5 } as const;
+const running: Run = {
+	id: 3,
+	stage: "triage",
+	state: "running",
+	agent: 5,
+	lastEventAt: null,
+};
 
 function item(changes: Partial<WorkItem> = {}): WorkItem {
 	return {
@@ -48,13 +54,17 @@ function item(changes: Partial<WorkItem> = {}): WorkItem {
 /** With no work item, the tracker has not answered since the factory started. */
 function show(
 	workItem: WorkItem | null,
-	{ path = "/projects/1/work-items/7", run }: { path?: string; run?: Run } = {},
+	{
+		path = "/projects/1/work-items/7",
+		run,
+		older = [],
+	}: { path?: string; run?: Run; older?: Run[] } = {},
 ) {
 	const poll: Poll = {
 		status: workItem ? "ok" : "failed",
 		workItems: workItem && [workItem],
 		plots: workItem?.state === "triaging" ? [7] : [null],
-		runs: run ? { "7": run } : {},
+		runs: run ? { "7": [run, ...older] } : {},
 	};
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -217,25 +227,62 @@ test("the run bar shows a chip for the stage and the time since the last event",
 	transcriptOf([start], Date.now() - 125_000);
 	show(item({ state: "triaging" }), { run: running });
 	const bar = screen.getByRole("group", { name: "Run" });
-	expect(within(bar).getAllByRole("listitem")).toHaveLength(1);
-	expect(within(bar).getByRole("listitem")).toHaveTextContent("triage");
+	expect(within(bar).getByText("triage")).toHaveClass("chip");
 	await waitFor(() => expect(bar).toHaveTextContent("last event 2m 5s ago"));
 
 	await live(1, { type: "activity" });
 	expect(bar).toHaveTextContent("last event 0s ago");
 });
 
-test("the transcript shows messages, tool calls, results and stage boundaries", async () => {
+test("every run has a header, and only the latest is open until another is clicked", async () => {
+	const old: Run = {
+		id: 2,
+		stage: "implement",
+		state: "stopped",
+		agent: 4,
+		lastEventAt: Date.now() - 3_600_000,
+	};
+	show(item(), { run: running, older: [old] });
+	openTranscriptTab();
+	expect(await screen.findByRole("log")).toHaveTextContent("triage started");
+	const [latest, older] = within(screen.getByRole("tabpanel")).getAllByRole(
+		"button",
+		{ name: /last event|RUNNING/ },
+	);
+	expect(latest).toHaveTextContent("RUNNING at triage");
+	expect(latest).toHaveAttribute("aria-expanded", "true");
+	expect(older).toHaveTextContent("STOPPED at implement · last event 1h 0m");
+	expect(older).toHaveAttribute("aria-expanded", "false");
+	expect(fetchMock).not.toHaveBeenCalledWith("/api/agents/4/transcript");
+
+	transcriptOf([start], old.lastEventAt ?? 0);
+	fireEvent.click(older);
+	await waitFor(() =>
+		expect(screen.getByRole("log")).toHaveTextContent("implement started"),
+	);
+	expect(latest).toHaveAttribute("aria-expanded", "false");
+	await live(1, { type: "activity" });
+	expect(latest).toHaveTextContent("last event 0s ago");
+	expect(older).toHaveTextContent("last event 1h 0m");
+
+	fireEvent.click(older);
+	expect(screen.queryByRole("log")).toBeNull();
+});
+
+test("the transcript folds the prompt, tool calls and results to one line each", async () => {
 	transcriptOf([
 		start,
-		{ line: 1, event: { type: "message", role: "user", text: "Triage #7" } },
+		{
+			line: 1,
+			event: { type: "message", role: "user", text: "\nTriage #7\nBe brief" },
+		},
 		{
 			line: 2,
 			event: {
 				type: "tool-call",
 				id: "a",
 				name: "Bash",
-				input: { command: "ls" },
+				input: { command: "ls", description: "List the files" },
 			},
 		},
 		{
@@ -243,7 +290,7 @@ test("the transcript shows messages, tool calls, results and stage boundaries", 
 			event: {
 				type: "tool-result",
 				id: "a",
-				content: [{ type: "text", text: "README.md" }],
+				content: [{ type: "text", text: "README.md\nsrc" }],
 				error: true,
 			},
 		},
@@ -258,17 +305,22 @@ test("the transcript shows messages, tool calls, results and stage boundaries", 
 	show(item(), { run: { ...running, state: "paused" } });
 	openTranscriptTab();
 	const log = await screen.findByRole("log");
-	for (const text of [
-		"triage started",
-		"Triage #7",
-		"Bash",
-		'"command": "ls"',
-		"Error",
-		"README.md",
-		"triage ended: blocked",
-		"No access",
-	]) {
+	for (const text of ["triage started", "triage ended: blocked", "No access"]) {
 		expect(log).toHaveTextContent(text);
+	}
+	for (const [line, rest] of [
+		["Factory Triage #7", "Be brief"],
+		["Bash List the files", '"command": "ls"'],
+		["Error README.md", "src"],
+	]) {
+		const row = within(log).getByRole("button", { name: line });
+		expect(row).toHaveAttribute("aria-expanded", "false");
+		expect(log).not.toHaveTextContent(rest);
+		fireEvent.click(row);
+		expect(row).toHaveAttribute("aria-expanded", "true");
+		expect(log).toHaveTextContent(rest);
+		fireEvent.click(row);
+		expect(log).not.toHaveTextContent(rest);
 	}
 	expect(fetchMock).toHaveBeenCalledWith("/api/agents/5/transcript");
 });
@@ -311,6 +363,19 @@ test("events that arrive during the load are neither lost nor shown twice", asyn
 	transcriptOf([start, message(1, "first"), message(2, "second")]);
 	await act(() => loadTranscript());
 	expect(log.textContent?.match(/second/g)).toHaveLength(1);
+});
+
+test("the agent's thinking folds to its first line", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(1, { type: "thinking", text: "Is it a bug?\nThe log says so." });
+	const row = within(log).getByRole("button", { name: /^Thinking/ });
+	expect(row).toHaveTextContent("Thinking Is it a bug?");
+	expect(log).not.toHaveTextContent("The log says so.");
+	fireEvent.click(row);
+	expect(log).toHaveTextContent("The log says so.");
+	expect(log.textContent?.match(/Is it a bug/g)).toHaveLength(1);
 });
 
 test("two events of one line both show when a frame falls between them", async () => {

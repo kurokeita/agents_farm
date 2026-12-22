@@ -14,6 +14,7 @@ export type Run = {
 	stage: string;
 	state: "running" | "paused" | "stopped" | "finished";
 	agent: number;
+	lastEventAt: number | null;
 };
 
 export type WorkItem = {
@@ -44,8 +45,8 @@ export type Poll = {
 	status: "waiting" | "failed" | "ok";
 	workItems: WorkItem[] | null;
 	plots: (number | null)[];
-	/** The latest run by work item number. Known before the first poll returns. */
-	runs: Record<string, Run>;
+	/** The runs by work item number, newest first. Known before the first poll returns. */
+	runs: Record<string, Run[]>;
 };
 
 export type BusyFarmhand = {

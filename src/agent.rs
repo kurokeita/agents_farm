@@ -88,6 +88,12 @@ pub fn spawn_read_only(worktree: &Path, session_id: &str, model: &str) -> std::i
         .args(["--include-partial-messages", "--replay-user-messages"])
         .args(["--permission-prompt-tool", "stdio"])
         .args(["--session-id", session_id])
+        // Thinking arrives empty without the summaries, which the docs promise only for interactive
+        // sessions. The style wins over the dev's own, so a terse one never thins out a transcript.
+        .args([
+            "--settings",
+            r#"{"outputStyle":"Explanatory","showThinkingSummaries":true}"#,
+        ])
         .args(["--permission-mode", "auto"])
         .args(["--model", model])
         .args(["--json-schema", &outcome_schema()])

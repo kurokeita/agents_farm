@@ -40,7 +40,11 @@ pub enum Event {
         content: Value,
         error: bool,
     },
-    /// A line with nothing to show, such as thinking: it only proves that the agent is alive.
+    /// A summary of the agent's thinking.
+    Thinking {
+        text: String,
+    },
+    /// A line with nothing to show, such as empty thinking: it only proves that the agent is alive.
     Activity,
 }
 
@@ -65,6 +69,9 @@ fn block_event(role: &str, block: &Value) -> Option<Event> {
             role: role.into(),
             text: text(&block["text"]),
         }),
+        "thinking" => Some(text(&block["thinking"]))
+            .filter(|text| !text.is_empty())
+            .map(|text| Event::Thinking { text }),
         "tool_use" => Some(Event::ToolCall {
             id: text(&block["id"]),
             name: text(&block["name"]),
@@ -199,6 +206,21 @@ mod tests {
             delta(json!({"type": "input_json_delta", "partial_json": "{"})),
             Line::Events(vec![])
         );
+    }
+
+    #[test]
+    fn thinking_is_shown_only_when_it_has_text() {
+        let block = |thinking: &str| {
+            parsed(json!({"type": "assistant", "message": {"content": [
+                {"type": "thinking", "thinking": thinking, "signature": "x"}]}}))
+        };
+        assert_eq!(
+            block("Is it a bug?"),
+            Line::Events(vec![Event::Thinking {
+                text: "Is it a bug?".into()
+            }])
+        );
+        assert_eq!(block(""), Line::Events(vec![]));
     }
 
     #[test]

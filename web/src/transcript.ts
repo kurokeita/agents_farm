@@ -5,6 +5,7 @@ export type AgentEvent =
 	| { type: "stage-end"; outcome: { status: string; summary: string } }
 	| { type: "text"; text: string }
 	| { type: "message"; role: string; text: string }
+	| { type: "thinking"; text: string }
 	| { type: "tool-call"; id: string; name: string; input: unknown }
 	| { type: "tool-result"; id: string; content: unknown; error: boolean }
 	| { type: "activity" };
@@ -20,20 +21,19 @@ type Transcript = {
 	agent: number | undefined;
 	status: "loading" | "ready" | "deleted" | "failed";
 	entries: Entry[];
-	lastEventAt: number | null;
+	/** By agent, and also for those whose transcript is not open. */
+	lastEvents: Record<number, number | null>;
 };
 
-const CLOSED: Transcript = {
+export const useTranscript = create<Transcript>(() => ({
 	agent: undefined,
 	status: "loading",
 	entries: [],
-	lastEventAt: null,
-};
-
-export const useTranscript = create<Transcript>(() => CLOSED);
+	lastEvents: {},
+}));
 
 let waiting: LoggedEvent[] = [];
-let lastArrival = 0;
+let arrivals: Record<number, number> = {};
 let lastLoadedLine = -1;
 let load = 0;
 let loading = false;
@@ -59,19 +59,23 @@ function append(entries: Entry[], events: LoggedEvent[]): Entry[] {
 
 function applyWaiting() {
 	frame = 0;
-	if (loading || waiting.length === 0) return;
+	if (loading) return;
 	const fresh = waiting.filter((e) => e.line > lastLoadedLine);
+	const arrived = arrivals;
 	waiting = [];
+	arrivals = {};
 	useTranscript.setState((s) => ({
-		entries: s.status === "ready" ? append(s.entries, fresh) : s.entries,
-		lastEventAt: Math.max(s.lastEventAt ?? 0, lastArrival),
+		entries:
+			s.status === "ready" && fresh.length > 0
+				? append(s.entries, fresh)
+				: s.entries,
+		lastEvents: { ...s.lastEvents, ...arrived },
 	}));
 }
 
 export function onAgentEvent({ agent, line, event }: LiveEvent) {
-	if (agent !== useTranscript.getState().agent) return;
-	waiting.push({ line, event });
-	lastArrival = Date.now();
+	if (agent === useTranscript.getState().agent) waiting.push({ line, event });
+	arrivals[agent] = Date.now();
 	if (frame === 0) frame = requestAnimationFrame(applyWaiting);
 }
 
@@ -90,7 +94,12 @@ export async function loadTranscript() {
 				events: LoggedEvent[];
 				lastEventAt: number | null;
 			};
-			next = { status: "ready", entries: append([], events), lastEventAt };
+			const { lastEvents } = useTranscript.getState();
+			next = {
+				status: "ready",
+				entries: append([], events),
+				lastEvents: { ...lastEvents, [agent]: lastEventAt },
+			};
 			if (thisLoad === load) {
 				lastLoadedLine = events.reduce((max, e) => Math.max(max, e.line), -1);
 			}
@@ -108,8 +117,9 @@ export async function loadTranscript() {
 
 export function openTranscript(agent: number | undefined) {
 	load += 1;
+	loading = false;
 	waiting = [];
 	lastLoadedLine = -1;
-	useTranscript.setState({ ...CLOSED, agent });
+	useTranscript.setState({ agent, status: "loading", entries: [] });
 	loadTranscript();
 }

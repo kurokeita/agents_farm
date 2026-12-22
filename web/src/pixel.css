@@ -559,6 +559,18 @@ button.place:disabled {
 	box-shadow: 4px 4px 0 var(--ink);
 }
 
+button.run-bar {
+	display: flex;
+	flex-shrink: 0;
+	gap: 8px;
+	margin-bottom: 10px;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	border-radius: 0;
+}
+
 .item-content {
 	margin-bottom: 12px;
 	overflow-wrap: anywhere;
@@ -597,9 +609,8 @@ button.place:disabled {
 }
 
 .transcript-list {
-	flex: 1;
-	min-height: 0;
-	margin: 12px 0 4px;
+	flex: 1 0 240px;
+	margin: 2px 0 14px;
 	padding: 8px;
 	overflow: auto;
 	font-size: 17px;
@@ -627,20 +638,64 @@ button.place:disabled {
 	white-space: pre-wrap;
 }
 
-.transcript-row .capped {
-	max-height: 200px;
-	overflow: auto;
+.transcript-row .fold {
+	display: block;
+	width: 100%;
+	padding: 0;
+	overflow: hidden;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+	background: none;
+	border: 0;
 }
 
 .transcript-row .error {
 	color: #ffb3a0;
 }
 
+.transcript-row .thinking {
+	color: #8fae7c;
+}
+
 .transcript-row .boundary {
 	color: #ffc266;
 }
 
+.transcript-row b {
+	display: inline-block;
+	padding: 0 6px;
+	margin-right: 3px;
+	color: #1b2b12;
+	background: #fffbe6;
+}
+
+.transcript-row .factory b {
+	background: #ffc266;
+}
+
+.transcript-row .thinking b {
+	background: #c9b3f5;
+}
+
+.transcript-row .tool-call b {
+	background: #b6f08a;
+}
+
+.transcript-row .tool-result b {
+	color: #b6f08a;
+	background: #3a5a28;
+}
+
+.transcript-row .error b {
+	background: #ffb3a0;
+}
+
 .card-title:focus-visible,
+button.run-bar:focus-visible,
 :is(.card, .pane) a:focus-visible,
 .pane [role="tab"]:focus-visible,
 .pane [role="tabpanel"]:focus-visible,
@@ -649,7 +704,7 @@ button.place:disabled {
 	outline-offset: 2px;
 }
 
-.transcript-row .capped:focus-visible {
+.transcript-row .fold:focus-visible {
 	outline: 3px dashed #b6f08a;
 	outline-offset: -3px;
 }

@@ -1110,6 +1110,11 @@ async fn the_agent_gets_the_spec_s_command_prompt_and_answers() {
     assert_eq!(value("--output-format"), "stream-json");
     assert_eq!(value("--permission-prompt-tool"), "stdio");
     assert_eq!(value("--permission-mode"), "auto");
+    let settings: serde_json::Value = serde_json::from_str(value("--settings")).unwrap();
+    assert_eq!(
+        settings,
+        serde_json::json!({"outputStyle": "Explanatory", "showThinkingSummaries": true})
+    );
     assert_eq!(value("--model"), "opus");
     assert_eq!(value("--session-id").len(), 36);
     assert!(!args.contains(&"--effort"));
@@ -1392,10 +1397,19 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     assert_eq!(lines_and_events(events), lines_and_events(&live));
     assert!(loaded["lastEventAt"].as_u64().unwrap() > 1_700_000_000_000);
 
+    farm.until("needs-info", false).await;
+    assert_eq!(farm.plant().await.0, 200);
+    farm.until("needs-info", false).await;
+    let second = reqwest::get(format!("{}/api/agents/2/transcript", farm.host.base));
+    let second: serde_json::Value = second.await.unwrap().json().await.unwrap();
+    let run = |id: i64, last_event_at: &serde_json::Value| {
+        serde_json::json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
+            "lastEventAt": last_event_at})
+    };
     let runs = serde_json::json!({TRIAGED.to_string():
-        {"id": 1, "stage": "triage", "state": "finished", "agent": 1}});
+        [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
     let poll = farm.until("needs-info", false).await;
-    assert_eq!(poll["runs"], runs);
+    assert_eq!(poll["runs"], runs, "newest first");
     let offline = Host::start(farm.data.path());
     let poll = poll_until(&offline, |p| p["status"] == "failed").await;
     assert!(poll["workItems"].is_null());

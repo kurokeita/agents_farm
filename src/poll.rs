@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
-use crate::runs::LatestRun;
+use crate::runs::ListedRun;
 use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
@@ -37,7 +37,7 @@ pub struct PollResult {
     work_items: Option<Vec<WorkItem>>,
     plots: Plots,
     /// By work item number. Empty until `with_runs`.
-    runs: BTreeMap<i64, LatestRun>,
+    runs: BTreeMap<i64, Vec<ListedRun>>,
 }
 
 impl PollResult {
@@ -54,7 +54,7 @@ impl PollResult {
 
     pub fn with_runs(mut self, state: &AppState, id: i64) -> PollResult {
         self.work_items = self.work_items.map(|items| with_runs(state, id, items));
-        self.runs = state.latest_runs(id);
+        self.runs = state.listed_runs(id);
         self
     }
 }
