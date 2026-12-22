@@ -1,0 +1,20 @@
+query($owner: String!, $name: String!, $endCursor: String) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        title
+        url
+        state
+        stateReason
+        labels(first: 100) { nodes { name } }
+        assignees(first: 10) { nodes { login } }
+        closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+          nodes { number isDraft state }
+        }
+      }
+    }
+  }
+}
