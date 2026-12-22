@@ -4,8 +4,10 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 
-use crate::stream::{Event, Line, Outcome, parse};
+use crate::stream::{Asking, Event, Line, Outcome, parse};
 
 /// One entry per action of the spec's deny list. Rules match command text: a guard rail, not a boundary.
 const DENIED_COMMANDS: [&[&str]; 7] = [
@@ -62,10 +64,10 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
     ],
 ];
 
-const NO_ANSWER: &str = "Nobody can answer questions in this run yet. Go on with your own \
-    recommendation. If only the reporter can supply the answer, end the triage as needs-info.";
 const NO_PERMISSION: &str = "The factory grants no permission prompts. Go on without this call, \
     or end with a blocked outcome that names it.";
+const UNREADABLE_QUESTION: &str = "The factory could not read the questions, so the dev has not \
+    seen them. Ask again with 1 to 4 questions, each with its text, header and options.";
 
 fn outcome_schema() -> String {
     json!({
@@ -118,11 +120,26 @@ async fn send(stdin: &mut ChildStdin, message: Value) -> std::io::Result<()> {
     stdin.write_all(format!("{message}\n").as_bytes()).await
 }
 
+async fn respond(
+    stdin: &mut Option<ChildStdin>,
+    request_id: String,
+    response: Value,
+) -> Result<(), String> {
+    let Some(stdin) = stdin else { return Ok(()) };
+    let answer = json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": request_id, "response": response}});
+    send(stdin, answer)
+        .await
+        .map_err(|e| format!("could not answer the agent: {e}"))
+}
+
+/// `ask` posts the questions of one request. What it returns gets the input with the answers.
 pub async fn converse(
     mut child: Child,
     prompt: &str,
     mut log: tokio::fs::File,
     mut forward: impl FnMut(Vec<Event>),
+    mut ask: impl FnMut(Asking) -> Result<oneshot::Receiver<Value>, String>,
 ) -> Result<Outcome, String> {
     let failed = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
@@ -135,13 +152,25 @@ pub async fn converse(
             .map_err(failed("could not send the prompt"))?;
     }
     let mut outcome = None;
+    let mut open_questions = JoinSet::new();
     let mut line = Vec::new();
-    while stdout
-        .read_until(b'\n', &mut line)
-        .await
-        .map_err(failed("could not read the agent's output"))?
-        > 0
-    {
+    loop {
+        tokio::select! {
+            // An answer can cut this read short. What it read stays in `line` for the next one.
+            read = stdout.read_until(b'\n', &mut line) => {
+                read.map_err(failed("could not read the agent's output"))?;
+            }
+            Some(Ok((request_id, answered))) = open_questions.join_next() => {
+                if let Ok(input) = answered {
+                    let response = json!({"behavior": "allow", "updatedInput": input});
+                    respond(&mut stdin, request_id, response).await?;
+                }
+                continue;
+            }
+        }
+        if line.is_empty() {
+            break;
+        }
         log.write_all(&line)
             .await
             .map_err(failed("could not write the stream log"))?;
@@ -152,28 +181,31 @@ pub async fn converse(
         match parse(&line) {
             Line::Events(events) if events.is_empty() => forward(vec![Event::Activity]),
             Line::Events(events) => forward(events),
-            Line::PermissionRequest { request_id, tool } => {
+            // No answer can reach the agent after its result closed stdin.
+            Line::Asking(_) if stdin.is_none() => forward(vec![Event::Activity]),
+            Line::Asking(asking) => {
                 forward(vec![Event::Activity]);
-                let reason = if tool == "AskUserQuestion" {
-                    NO_ANSWER
-                } else {
-                    NO_PERMISSION
-                };
-                let answer = json!({"type": "control_response", "response": {
-                    "subtype": "success", "request_id": request_id,
-                    "response": {"behavior": "deny", "message": reason}}});
-                if let Some(stdin) = &mut stdin {
-                    send(stdin, answer)
-                        .await
-                        .map_err(failed("could not answer the agent"))?;
-                }
+                let request_id = asking.request_id.clone();
+                let answered = ask(asking)?;
+                open_questions.spawn(async move { (request_id, answered.await) });
             }
-            // The host answers each request at once and sends nothing else, so no question is
-            // pending and nothing is unread here: the first result ends the stage.
+            Line::UnreadableQuestion { request_id } => {
+                forward(vec![Event::Activity]);
+                let response = json!({"behavior": "deny", "message": UNREADABLE_QUESTION});
+                respond(&mut stdin, request_id, response).await?;
+            }
+            Line::PermissionRequest { request_id } => {
+                forward(vec![Event::Activity]);
+                let response = json!({"behavior": "deny", "message": NO_PERMISSION});
+                respond(&mut stdin, request_id, response).await?;
+            }
             Line::Result(result) => {
                 forward(vec![Event::Activity]);
-                outcome.get_or_insert(result);
-                stdin = None;
+                // With a question open, the agent goes on after the answer to another result.
+                if open_questions.is_empty() {
+                    outcome.get_or_insert(result);
+                    stdin = None;
+                }
             }
         }
         line.clear();

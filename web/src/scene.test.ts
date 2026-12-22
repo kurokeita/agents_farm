@@ -33,43 +33,59 @@ function workItem(
 
 test("a triage run shows the triage crop, pending until its writes are through", () => {
 	const triaging = workItem(5, "triaging");
-	const views = plotViews({
-		status: "ok",
-		plots: [5, 6],
-		runs: {},
-		workItems: [
-			{ ...triaging, agentActive: true },
-			{ ...triaging, number: 6, pending: true },
-		],
-	});
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [5, 6, 8],
+			runs: {},
+			workItems: [
+				{ ...triaging, agentActive: true },
+				{ ...triaging, number: 6, pending: true },
+				{ ...triaging, number: 8, agentActive: true },
+			],
+		},
+		[8],
+	);
 	expect(views).toEqual([
 		{
 			step: "triage",
 			title: "#5 Item 5",
 			state: "Triaging · agent active",
 			faded: false,
+			waitingOnDev: false,
 		},
 		{
 			step: "triage",
 			title: "#6 Item 5",
 			state: "Writing to tracker…",
 			faded: true,
+			waitingOnDev: false,
+		},
+		{
+			step: "triage",
+			title: "#8 Item 5",
+			state: "Triaging · waiting on you",
+			faded: false,
+			waitingOnDev: true,
 		},
 	]);
 });
 
 test("each plot shows the growth step and the sign of its own work item", () => {
-	const views = plotViews({
-		status: "ok",
-		plots: [9, null, 4, 7],
-		runs: {},
-		workItems: [
-			workItem(4, "drafted"),
-			workItem(7, "ready-for-merge"),
-			workItem(9, "working", true),
-			workItem(12, "new"),
-		],
-	});
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [9, null, 4, 7],
+			runs: {},
+			workItems: [
+				workItem(4, "drafted"),
+				workItem(7, "ready-for-merge"),
+				workItem(9, "working", true),
+				workItem(12, "new"),
+			],
+		},
+		[],
+	);
 	expect(views).toMatchObject([
 		{ step: "verify", title: "#9 Item 9", state: "Working · no agent" },
 		null,
@@ -80,12 +96,15 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 
 test("a stored plot shows its number before the first poll returns", () => {
 	expect(
-		plotViews({
-			status: "waiting",
-			plots: [null, 41],
-			workItems: null,
-			runs: {},
-		}),
+		plotViews(
+			{
+				status: "waiting",
+				plots: [null, 41],
+				workItems: null,
+				runs: {},
+			},
+			[],
+		),
 	).toMatchObject([
 		null,
 		{ step: null, title: "#41", state: "Waiting for the tracker" },
@@ -93,7 +112,7 @@ test("a stored plot shows its number before the first poll returns", () => {
 });
 
 test("a project with no poll yet shows one empty plot", () => {
-	expect(plotViews(undefined)).toEqual([null]);
+	expect(plotViews(undefined, [])).toEqual([null]);
 });
 
 test("four plots to a row, and the scene grows downward", () => {

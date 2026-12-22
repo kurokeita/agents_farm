@@ -549,6 +549,18 @@ fn poll_scenario(issues: &str, exit: i32) -> serde_json::Value {
 }
 
 async fn poll_until(host: &Host, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let first_poll = |snapshot: &serde_json::Value| {
+        let polls = snapshot["farm"]["polls"].as_object()?;
+        polls.values().next().cloned()
+    };
+    let snapshot = snapshot_until(host, |s| first_poll(s).is_some_and(|p| done(&p))).await;
+    first_poll(&snapshot).unwrap()
+}
+
+async fn snapshot_until(
+    host: &Host,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
     let mut res = reqwest::get(format!("{}/api/events", host.base))
         .await
         .unwrap();
@@ -567,11 +579,8 @@ async fn poll_until(host: &Host, done: impl Fn(&serde_json::Value) -> bool) -> s
                 continue;
             };
             let snapshot: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
-            let poll = snapshot["farm"]["polls"]
-                .as_object()
-                .and_then(|p| p.values().next().cloned());
-            if let Some(poll) = poll.filter(|p| done(p)) {
-                return poll;
+            if done(&snapshot) {
+                return snapshot;
             }
         }
     }
@@ -846,8 +855,8 @@ fn facts(labels: &[&str], assignees: &[&str]) -> serde_json::Value {
     })
 }
 
-/// The tracker with work item 41 as `facts` says, and a `claude` that replays the recording.
-/// A `gh issue edit` whose change is not in `writes` fails.
+/// The tracker with work item 41 as `facts` says, and a `claude` that replays the recording and
+/// asks nothing, unless `claude` says otherwise. A `gh issue edit` whose change is not in `writes` fails.
 fn triage_scenario(
     facts: serde_json::Value,
     writes: &[&str],
@@ -882,7 +891,7 @@ fn triage_scenario(
         args.extend(write.split(' '));
         gh.push(serde_json::json!({ "args": args }));
     }
-    scenario["claude"] = serde_json::json!({"replay": CLAUDE_RECORDING});
+    scenario["claude"] = serde_json::json!({"replay": CLAUDE_RECORDING, "asks": false});
     scenario["claude"]
         .as_object_mut()
         .unwrap()
@@ -1009,6 +1018,225 @@ impl TriageFarm {
     fn run_file(&self, name: &str) -> std::path::PathBuf {
         self.data.path().join("runs/1").join(name)
     }
+
+    /// A farm whose planted agent writes `lines` and then ends done.
+    async fn asked(lines: &[serde_json::Value]) -> TriageFarm {
+        let scenario =
+            |claude| triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+        let farm = TriageFarm::start(&scenario(serde_json::json!({}))).await;
+        let replay = farm.host.fakes.path().join("replay");
+        let result = serde_json::json!({"type": "result", "subtype": "success"});
+        let lines: Vec<_> = lines
+            .iter()
+            .chain([&result])
+            .map(|l| l.to_string())
+            .collect();
+        std::fs::write(&replay, lines.join("\n")).unwrap();
+        farm.host.script(&scenario(
+            serde_json::json!({"replay": replay, "asks": true, "result": done()}),
+        ));
+        assert_eq!(farm.plant().await.0, 200);
+        farm
+    }
+
+    async fn inbox_of(&self, count: usize) -> Vec<serde_json::Value> {
+        let has_count = |s: &serde_json::Value| s["inbox"].as_array().unwrap().len() == count;
+        let snapshot = snapshot_until(&self.host, has_count).await;
+        snapshot["inbox"].as_array().unwrap().clone()
+    }
+
+    async fn answer(&self, entry: &serde_json::Value, answers: &[&str]) -> u16 {
+        answer(&self.host, entry, answers).await
+    }
+
+    fn control_responses(&self) -> Vec<serde_json::Value> {
+        let stdin = self.host.calls("stdin");
+        stdin[1..].iter().map(|c| c["stdin"].clone()).collect()
+    }
+}
+
+async fn answer(host: &Host, entry: &serde_json::Value, answers: &[&str]) -> u16 {
+    let path = format!("/api/inbox/{}/answer", entry["id"]);
+    let body = serde_json::json!({ "answers": answers });
+    send(reqwest::Method::POST, host, &path, &body).await.0
+}
+
+fn request(id: &str, tool: &str, input: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type": "control_request", "request_id": id,
+        "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}})
+}
+
+fn question(text: &str, multi_select: bool) -> serde_json::Value {
+    let option = |label| serde_json::json!({"label": label, "description": ""});
+    serde_json::json!({"question": text, "header": "Pick", "multiSelect": multi_select,
+        "options": [option("One"), option("Two")]})
+}
+
+fn allowed(
+    request: &str,
+    input: &serde_json::Value,
+    answers: serde_json::Value,
+) -> serde_json::Value {
+    let mut updated = input.clone();
+    updated["answers"] = answers;
+    serde_json::json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": request,
+        "response": {"behavior": "allow", "updatedInput": updated}}})
+}
+
+#[tokio::test]
+async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
+    let claude = serde_json::json!({"asks": true, "result": done()});
+    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+
+    let entries = farm.inbox_of(1).await;
+
+    let entry = &entries[0];
+    assert!(entry["createdAt"].as_u64().unwrap() > 1_700_000_000_000);
+    assert_eq!(
+        *entry,
+        serde_json::json!({
+            "id": entry["id"], "createdAt": entry["createdAt"],
+            "kind": "question", "project": 1, "workItem": TRIAGED,
+            "run": 1, "stage": "triage", "agent": 1,
+            "title": "Question from triage · Farewell", "body": "Should the farewell say Bye or Goodbye?",
+            "options": [
+                {"label": "Bye", "description": "Short, informal farewell."},
+                {"label": "Goodbye", "description": "Fuller, more formal farewell."},
+            ],
+            "multiSelect": false,
+        })
+    );
+    let poll = farm.until("triaging", true).await;
+    assert_eq!(poll["runs"][TRIAGED.to_string()][0]["state"], "running");
+    assert_eq!(
+        busy_farmhands(&farm.host).await,
+        TriageFarm::farmhand(true),
+        "the farmhand stands still"
+    );
+    assert!(farm.control_responses().is_empty());
+
+    assert_eq!(farm.answer(entry, &[" "]).await, 400);
+    assert_eq!(farm.answer(entry, &["Bye"]).await, 200);
+
+    farm.inbox_of(0).await;
+    farm.until("needs-info", false).await;
+    let asked = serde_json::json!({"questions": [{
+        "question": "Should the farewell say Bye or Goodbye?", "header": "Farewell",
+        "options": entry["options"], "multiSelect": false}]});
+    assert_eq!(
+        farm.control_responses(),
+        [allowed(
+            "f742aa99-304e-449a-8e10-7bdad5473fc4",
+            &asked,
+            serde_json::json!({"Should the farewell say Bye or Goodbye?": "Bye"})
+        )]
+    );
+    assert_eq!(farm.answer(entry, &["Bye"]).await, 404, "it closed");
+}
+
+#[tokio::test]
+async fn every_question_of_a_request_is_an_entry_and_one_response_answers_them_all() {
+    let input = serde_json::json!({"questions": [
+        question("Which?", false), question("Which ones?", true), question("Why?", false)]});
+    let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
+
+    let entries = farm.inbox_of(3).await;
+
+    let shown: Vec<_> = entries
+        .iter()
+        .map(|e| (e["body"].as_str().unwrap(), e["multiSelect"] == true))
+        .collect();
+    assert_eq!(
+        shown,
+        [("Which?", false), ("Which ones?", true), ("Why?", false)]
+    );
+    assert_eq!(farm.answer(&entries[1], &["One", "Two"]).await, 200);
+    assert_eq!(farm.answer(&entries[2], &["Because I say so"]).await, 200);
+    let left = farm.inbox_of(1).await;
+    assert_eq!(left[0]["id"], entries[0]["id"]);
+    assert!(farm.control_responses().is_empty(), "one is still open");
+    assert_eq!(farm.answer(&entries[0], &["Two"]).await, 200);
+
+    farm.until("needs-info", false).await;
+    let answers = serde_json::json!({
+        "Which?": "Two", "Which ones?": "One, Two", "Why?": "Because I say so"});
+    assert_eq!(farm.control_responses(), [allowed("ask", &input, answers)]);
+}
+
+#[tokio::test]
+async fn any_other_tool_and_an_unreadable_question_are_denied_and_the_run_goes_on() {
+    let command = serde_json::json!({"command": "rm -r build"});
+    let farm = TriageFarm::asked(&[
+        request("a", "Bash", &command),
+        request(
+            "b",
+            "AskUserQuestion",
+            &serde_json::json!({"questions": []}),
+        ),
+    ])
+    .await;
+
+    farm.until("needs-info", false).await;
+
+    let responses = farm.control_responses();
+    assert_eq!(responses.len(), 2);
+    for (response, (id, reason)) in responses
+        .iter()
+        .zip([("a", "no permission prompts"), ("b", "Ask again")])
+    {
+        assert_eq!(response["response"]["request_id"], id);
+        let decision = &response["response"]["response"];
+        assert_eq!(decision["behavior"], "deny");
+        assert!(decision["message"].as_str().unwrap().contains(reason));
+    }
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_result_does_not_end_the_stage_while_a_question_is_open() {
+    let input = serde_json::json!({"questions": [question("Which?", false)]});
+    let failed = serde_json::json!({"type": "result", "subtype": "error_during_execution"});
+    let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input), failed]).await;
+    let entries = farm.inbox_of(1).await;
+    wait_for(|| {
+        std::fs::read_to_string(farm.run_file("agent-1.jsonl"))
+            .is_ok_and(|log| log.contains("error_during_execution"))
+    })
+    .await;
+
+    assert_eq!(farm.answer(&entries[0], &["One"]).await, 200);
+
+    farm.until("needs-info", false).await;
+}
+
+#[tokio::test]
+async fn a_question_closes_when_its_agent_dies() {
+    let input = serde_json::json!({"questions": [question("Which?", false)]});
+    let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
+    let entries = farm.inbox_of(1).await;
+    let pid = farm.host.calls("claude")[0]["pid"].to_string();
+
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+
+    farm.inbox_of(0).await;
+    assert_eq!(farm.answer(&entries[0], &["One"]).await, 404);
+}
+
+#[tokio::test]
+async fn an_open_question_is_stored_but_cannot_be_answered_after_a_restart() {
+    let input = serde_json::json!({"questions": [question("Which?", false)]});
+    let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
+    let entries = farm.inbox_of(1).await;
+
+    drop(farm.host);
+    let restarted = Host::start(farm.data.path());
+
+    let snapshot = snapshot_until(&restarted, |_| true).await;
+    assert_eq!(snapshot["inbox"], serde_json::json!(entries));
+    assert_eq!(answer(&restarted, &entries[0], &["One"]).await, 409);
 }
 
 #[tokio::test]
@@ -1052,7 +1280,7 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
             "a refused Plant takes no farmhand"
         );
 
-        wait_for(|| farm.host.calls("stdin").len() == 2).await;
+        wait_for(|| farm.host.calls("stdin").len() == 1).await;
         let agent = &farm.host.calls("claude")[0];
         let worktree = Path::new(agent["cwd"].as_str().unwrap());
         assert!(worktree.starts_with(farm.data.path().canonicalize().unwrap()));
@@ -1079,7 +1307,7 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
 }
 
 #[tokio::test]
-async fn the_agent_gets_the_spec_s_command_prompt_and_answers() {
+async fn the_agent_gets_the_spec_s_command_and_prompt() {
     let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], serde_json::json!({}));
     let farm = TriageFarm::start(&scenario).await;
     farm.plant().await;
@@ -1145,13 +1373,12 @@ async fn the_agent_gets_the_spec_s_command_prompt_and_answers() {
         prompt.contains("The run start already approved this run's branch, commits and push."),
         "{prompt}"
     );
-    let answer = &stdin[1]["stdin"]["response"]["response"];
-    assert_eq!(answer["behavior"], "deny");
-    assert_eq!(stdin.len(), 2);
+    assert!(prompt.contains("AskUserQuestion"), "{prompt}");
 
     let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
     let recording = std::fs::read_to_string(CLAUDE_RECORDING).unwrap();
-    assert_eq!(log.lines().count(), recording.lines().count());
+    let asked = 1;
+    assert_eq!(log.lines().count(), recording.lines().count() - asked);
     assert_eq!(log.lines().next(), recording.lines().next());
     let outcome = std::fs::read_to_string(farm.run_file("agent-1.outcome.json")).unwrap();
     let outcome: serde_json::Value = serde_json::from_str(&outcome).unwrap();

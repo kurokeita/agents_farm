@@ -1,7 +1,8 @@
 import { Button } from "@base-ui/react/button";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
+import { InboxPanel } from "./Inbox";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import {
@@ -26,12 +27,19 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(number);
 		navigate(`/projects/${active?.id}/work-items/${number}`);
 	};
-	const openPanel = (next: "seeds" | "warehouse") => {
+	const openPanel = (next: "seeds" | "warehouse" | "inbox") => {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
+	const inbox = useFarm((s) => s.inbox);
+	useEffect(() => {
+		document.title =
+			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
+	}, [inbox.length]);
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
-	const [panel, setPanel] = useState<"seeds" | "warehouse" | null>(null);
+	const [panel, setPanel] = useState<"seeds" | "warehouse" | "inbox" | null>(
+		null,
+	);
 	const open = dialog !== null || (live && projects.length === 0);
 	const mode = dialog ?? "add";
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
@@ -107,6 +115,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</div>
 				)}
 				<footer className="toolbar">
+					<Button className="pixel-button" onClick={() => openPanel("inbox")}>
+						<span aria-hidden="true">✉ </span>
+						{`Inbox (${inbox.length})`}
+					</Button>
 					<Button
 						className="pixel-button go"
 						onClick={() => openPanel("seeds")}
@@ -131,6 +143,15 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</a>
 				</footer>
 			</main>
+			<InboxPanel
+				open={panel === "inbox" && inPane === undefined}
+				entries={inbox}
+				container={main}
+				onClose={() => setPanel(null)}
+				onOpen={({ project, workItem }) =>
+					navigate(`/projects/${project}/work-items/${workItem}`)
+				}
+			/>
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}

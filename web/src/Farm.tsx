@@ -74,13 +74,16 @@ export function Farm({
 		[joinedPhases, still],
 	);
 	const plots = useMemo(() => {
-		const views: (PlotView | undefined)[] = plotViews(poll);
+		const waitingOnDev = farmhands.busy
+			.filter((b) => b.project === project && b.waitingOnDev)
+			.map((b) => b.workItem);
+		const views: (PlotView | undefined)[] = plotViews(poll, waitingOnDev);
 		while (views.length < phases.length) views.push(null);
 		return views.map((view, i) => {
 			if (phases[i] === "unbuilt" || phases[i] === "gone") return undefined;
 			return phases[i] === "unplanted" ? null : view;
 		});
-	}, [poll, phases]);
+	}, [poll, phases, farmhands, project]);
 	const height = sceneHeight(plots.length, limit);
 
 	useEffect(() => {
@@ -150,7 +153,10 @@ export function Farm({
 						disabled={!view || !number}
 						onClick={() => number && onOpenItem(number)}
 					>
-						<span className="plot-sign" title={view?.title}>
+						<span
+							className={view?.waitingOnDev ? "plot-sign warn" : "plot-sign"}
+							title={view?.title}
+						>
 							{view && <b>{view.title}</b>}
 							<small>{view ? view.state : "Bare soil"}</small>
 						</span>

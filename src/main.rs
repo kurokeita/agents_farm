@@ -15,6 +15,7 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod agent;
 mod folders;
+mod inbox;
 mod plots;
 mod poll;
 mod projects;
@@ -135,6 +136,7 @@ async fn main() {
             post(poll::refresh_one),
         )
         .route("/api/agents/{agent}/transcript", get(transcript::load))
+        .route("/api/inbox/{id}/answer", post(inbox::answer))
         .fallback(bundle_file)
         .with_state(state);
 

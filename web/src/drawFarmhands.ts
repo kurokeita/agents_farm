@@ -1,6 +1,12 @@
 import { box, drawGrid, drawPlot, SHADOW } from "./drawFarm";
 import { EXTRAS, HATS, LOOKS, type Pose, TRIM_COLORS } from "./farmhandArt";
-import { buildingAt, farmhandsAt, lookOf, type Scene } from "./farmhands";
+import {
+	buildingAt,
+	farmhandsAt,
+	lookOf,
+	plotsWaitingOnDev,
+	type Scene,
+} from "./farmhands";
 import { drawFish } from "./fish";
 import { plotAt } from "./scene";
 
@@ -14,6 +20,22 @@ const SEED = [
 ];
 const SEED_COLORS = { d: "#5c3a1c", g: "#e9c34a", w: "#fff2a8", c: "#b5803f" };
 const Z = ["zzz", ".z.", "zzz"];
+const BUBBLE = [
+	"ddddddddddd",
+	"dwwwwwwwwwd",
+	"dwwwwwwwwwd",
+	"dwwwwdwwwwd",
+	"dwwwwdwwwwd",
+	"dwwwwdwwwwd",
+	"dwwwwdwwwwd",
+	"dwwwwwwwwwd",
+	"dwwwwdwwwwd",
+	"dwwwwwwwwwd",
+	"ddddddddddd",
+	"....dd.....",
+	"....dd.....",
+];
+const BUBBLE_COLORS = { d: "#2b1d0e", w: "#ffc266" };
 
 function shade(hex: string, amount: number) {
 	const channels = [1, 3, 5].map((i) =>
@@ -87,5 +109,10 @@ export function drawFarmhands(
 		const drift = Math.floor((now * 3 + id) % 4);
 		drawGrid(g, Z, { z: "#f4f1e8" }, left + 14, ground - 13 - drift);
 		drawGrid(g, Z, { z: "#f4f1e8" }, left + 17, ground - 17 - drift);
+	}
+	const bounce = Math.round(Math.abs(Math.sin(now * 3)) * 2);
+	for (const plot of plotsWaitingOnDev(scene)) {
+		const { x, y, w } = plotAt(plot);
+		drawGrid(g, BUBBLE, BUBBLE_COLORS, x + w - 6, y - 1 - bounce);
 	}
 }

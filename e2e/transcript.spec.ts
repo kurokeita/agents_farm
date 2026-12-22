@@ -188,7 +188,7 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await pane.getByRole("tab", { name: "Overview" }).click();
 	const moved = await pane.evaluate(async (pane) => {
 		const frame = () => new Promise(requestAnimationFrame);
-		pane.querySelector<HTMLElement>("[role=tab]:last-child")?.click();
+		pane.querySelector<HTMLElement>("[role=tab]:nth-child(2)")?.click();
 		let row: HTMLElement | undefined;
 		while (!row) {
 			await frame();

@@ -20,6 +20,7 @@ export type PlotView = {
 	title: string;
 	state: string;
 	faded: boolean;
+	waitingOnDev: boolean;
 } | null;
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -99,15 +100,21 @@ const IN_PROGRESS: Partial<
 	"ready-for-merge": { step: "ready-for-merge", label: "Ready-for-merge" },
 };
 
-function signText(item: WorkItem, label: string) {
+function signText(item: WorkItem, label: string, waitingOnDev: boolean) {
 	if (item.pending) return "Writing to tracker…";
+	if (waitingOnDev) return `${label} · waiting on you`;
 	if (item.agentActive) return `${label} · agent active`;
 	return item.noAgent ? `${label} · no agent` : label;
 }
 
-export function plotViews(poll: Poll | undefined): PlotView[] {
+/** `itemsWaitingOnDev` holds work item numbers. */
+export function plotViews(
+	poll: Poll | undefined,
+	itemsWaitingOnDev: number[],
+): PlotView[] {
 	return (poll?.plots ?? [null]).map((number) => {
 		if (number === null) return null;
+		const waitingOnDev = itemsWaitingOnDev.includes(number);
 		const item = poll?.workItems?.find((w) => w.number === number);
 		const growth = item && IN_PROGRESS[item.state];
 		if (!growth) {
@@ -116,13 +123,15 @@ export function plotViews(poll: Poll | undefined): PlotView[] {
 				title: `#${number}`,
 				state: "Waiting for the tracker",
 				faded: false,
+				waitingOnDev,
 			};
 		}
 		return {
 			step: growth.step,
 			title: `#${number} ${item.title}`,
-			state: signText(item, growth.label),
+			state: signText(item, growth.label, waitingOnDev),
 			faded: item.pending,
+			waitingOnDev,
 		};
 	});
 }
