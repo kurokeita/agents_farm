@@ -18,10 +18,9 @@ export function RunSettingsDialog({
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
-	const defaults = useFarm((s) => s.runDefaults);
 	const [command, setCommand] = useState(only ?? "triage");
 	const [settings, setSettings] = useState<RunSettings>({
-		...defaults,
+		...useFarm.getState().runDefaults,
 		// shortcut: off in every project, until a project can name a browser skill.
 		browserChecks: false,
 		instructionFiles: [],
