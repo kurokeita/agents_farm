@@ -14,6 +14,8 @@ export type Run = {
 	stage: string;
 	state: "running" | "paused" | "stopped" | "finished";
 	agent: number;
+	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
+	interrupted: boolean;
 	lastEventAt: number | null;
 };
 
@@ -60,21 +62,35 @@ export type BusyFarmhand = {
 
 export type Farmhands = { limit: number; busy: BusyFarmhand[] };
 
-export type InboxEntry = {
+type EntryBase = {
 	id: number;
-	kind: "question";
 	project: number;
-	workItem: number;
-	run: number;
-	stage: string;
-	agent: number;
+	/** Null for a Notice about the project itself, as are the run, its stage and its agent. */
+	workItem: number | null;
+	run: number | null;
+	stage: string | null;
+	agent: number | null;
 	createdAt: number;
 	title: string;
-	/** Markdown from the agent, so never safe to show unsanitized. */
+	/** Markdown from the agent or a CLI, so never safe to show unsanitized. */
 	body: string;
+};
+
+export type QuestionEntry = EntryBase & {
+	kind: "question";
 	options: { label: string; description: string }[];
 	multiSelect: boolean;
 };
+
+export type RunCommand = "pause" | "stop" | "retry";
+
+export type NoticeEntry = EntryBase & {
+	kind: "notice";
+	reason: string;
+	actions: RunCommand[];
+};
+
+export type InboxEntry = QuestionEntry | NoticeEntry;
 
 export type Snapshot = {
 	farm: {
@@ -84,6 +100,7 @@ export type Snapshot = {
 	};
 	/** The oldest first. */
 	inbox: InboxEntry[];
+	trackerWrites: boolean;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -98,6 +115,7 @@ type FarmState = Snapshot & {
 export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
+	trackerWrites: true,
 	live: false,
 	path: location.pathname,
 	drafts: {},
@@ -176,6 +194,12 @@ export async function postCommand(
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
 	return (await request(url, "POST", {})).error;
 }
+
+export const commandRun = async (
+	run: number,
+	command: RunCommand,
+	data: { note?: string },
+) => (await request(`/api/runs/${run}/${command}`, "POST", data)).error;
 
 export const answerQuestion = async (entry: number, answers: string[]) =>
 	(await request(`/api/inbox/${entry}/answer`, "POST", { answers })).error;

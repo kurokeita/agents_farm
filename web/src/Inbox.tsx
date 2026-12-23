@@ -3,35 +3,24 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { type RefObject, useState } from "react";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
+import { RunActions } from "./RunActions";
 import {
 	answerQuestion,
 	type Draft,
 	type InboxEntry,
+	type QuestionEntry,
 	saveDraft,
 	useFarm,
 } from "./store";
 
-type OpenItem = (entry: InboxEntry) => void;
+type OpenItem = (id: number, project: number, workItem: number) => void;
 
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
 
-/** An answered entry goes away with the focused button, so its panel takes the focus. */
-const passFocusOn = (entry: HTMLLIElement) => () => {
-	if (entry.contains(document.activeElement))
-		entry.closest<HTMLElement>("[tabindex]")?.focus();
-};
-
-function Question({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
-	const project = useFarm((s) =>
-		s.farm.projects.find((p) => p.id === entry.project),
-	);
-	const item = useFarm((s) =>
-		s.farm.polls[entry.project]?.workItems?.find(
-			(w) => w.number === entry.workItem,
-		),
-	);
+function Question({ entry }: { entry: QuestionEntry }) {
 	const draft = useFarm((s) => s.drafts[entry.id]) ?? NO_DRAFT;
 	const { chosen, text } = draft;
 	const [busy, setBusy] = useState(false);
@@ -60,24 +49,7 @@ function Question({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
 	}
 
 	return (
-		<li ref={passFocusOn} className="card entry">
-			{onOpen && (
-				<small>
-					{project?.name} ·{" "}
-					<Button
-						id={openId(entry.id)}
-						className="card-title"
-						onClick={() => onOpen(entry)}
-					>
-						Open #{entry.workItem} {item?.title}
-					</Button>
-				</small>
-			)}
-			<b>{entry.title}</b>
-			<ItemContent
-				body={entry.body}
-				url={item?.url ?? project?.trackerUrl ?? ""}
-			/>
+		<>
 			<form
 				aria-label={entry.title}
 				onSubmit={(e) => {
@@ -122,6 +94,49 @@ function Question({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
 				</div>
 			</form>
 			<FormError error={error} />
+		</>
+	);
+}
+
+function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
+	const { id, workItem, run } = entry;
+	const project = useFarm((s) =>
+		s.farm.projects.find((p) => p.id === entry.project),
+	);
+	const item = useFarm((s) =>
+		s.farm.polls[entry.project]?.workItems?.find((w) => w.number === workItem),
+	);
+	return (
+		<li
+			ref={passFocusOn}
+			className={workItem === null ? "card entry bad" : "card entry"}
+		>
+			{onOpen && (
+				<small>
+					{project?.name}
+					{workItem !== null && (
+						<>
+							{" · "}
+							<Button
+								id={openId(id)}
+								className="card-title"
+								onClick={() => onOpen(id, entry.project, workItem)}
+							>
+								Open #{workItem} {item?.title}
+							</Button>
+						</>
+					)}
+				</small>
+			)}
+			<b>{entry.title}</b>
+			<ItemContent
+				body={entry.body}
+				url={item?.url ?? project?.trackerUrl ?? ""}
+			/>
+			{entry.kind === "question" && <Question entry={entry} />}
+			{entry.kind === "notice" && run !== null && (
+				<RunActions run={run} actions={entry.actions} />
+			)}
 		</li>
 	);
 }
@@ -137,7 +152,7 @@ export function InboxEntries({
 	return (
 		<ul className="cards">
 			{entries.map((entry) => (
-				<Question key={entry.id} entry={entry} onOpen={onOpen} />
+				<Entry key={entry.id} entry={entry} onOpen={onOpen} />
 			))}
 		</ul>
 	);

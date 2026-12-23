@@ -1,5 +1,6 @@
 import {
 	act,
+	cleanup,
 	fireEvent,
 	render,
 	screen,
@@ -18,8 +19,10 @@ const running: Run = {
 	stage: "triage",
 	state: "running",
 	agent: 5,
+	interrupted: false,
 	lastEventAt: null,
 };
+const pausedByDev: Run = { ...running, state: "paused", interrupted: true };
 
 /** With no work item, the tracker has not answered since the factory started. */
 function show(
@@ -45,6 +48,7 @@ function show(
 			polls: { "1": poll },
 			farmhands: { limit: 12, busy: [] },
 		},
+		inbox: [],
 	});
 	render(<App reconnect={() => {}} />);
 }
@@ -55,8 +59,12 @@ const openTranscriptTab = () =>
 
 let loaded: () => Response | Promise<Response>;
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => loaded());
-const transcriptOf = (events: LoggedEvent[], lastEventAt = Date.now()) => {
-	loaded = () => Response.json({ events, lastEventAt });
+const transcriptOf = (
+	events: LoggedEvent[],
+	lastEventAt = Date.now(),
+	earlier: LoggedEvent[] = [],
+) => {
+	loaded = () => Response.json({ earlier, events, lastEventAt });
 };
 const live = (line: number, event: LoggedEvent["event"], agent = 5) =>
 	act(async () => {
@@ -97,8 +105,8 @@ test("a run shows before the tracker's first answer", async () => {
 	show(null, { run: running });
 	const waiting = screen.getByRole("dialog", { name: "#7" });
 	expect(waiting).toHaveTextContent("Waiting for the tracker…");
-	expect(waiting).toHaveTextContent("RUNNING at triage");
 	openTranscriptTab();
+	expect(waiting).toHaveTextContent("RUNNING at triage");
 	expect(await screen.findByRole("log")).toHaveTextContent("triage started");
 });
 
@@ -191,6 +199,8 @@ test("Refresh asks for one reread and shows why one failed", async () => {
 test("the run bar shows a chip for the stage and the time since the last event", async () => {
 	transcriptOf([start], Date.now() - 125_000);
 	show(item({ state: "triaging" }), { run: running });
+	expect(screen.queryByRole("group", { name: "Run" })).toBeNull();
+	openTranscriptTab();
 	const bar = screen.getByRole("group", { name: "Run" });
 	expect(within(bar).getByText("triage")).toHaveClass("chip");
 	await waitFor(() => expect(bar).toHaveTextContent("last event 2m 5s ago"));
@@ -205,6 +215,7 @@ test("every run has a header, and only the latest is open until another is click
 		stage: "implement",
 		state: "stopped",
 		agent: 4,
+		interrupted: false,
 		lastEventAt: Date.now() - 3_600_000,
 	};
 	show(item(), { run: running, older: [old] });
@@ -234,6 +245,33 @@ test("every run has a header, and only the latest is open until another is click
 
 	fireEvent.click(older);
 	expect(screen.queryByRole("log")).toBeNull();
+});
+
+test("the transcript keeps what earlier agents of the run did, and says how each went on", async () => {
+	const says = (line: number, text: string): LoggedEvent => ({
+		line,
+		event: { type: "message", role: "assistant", text },
+	});
+	const ends = (status: string, summary: string): LoggedEvent => ({
+		line: 9,
+		event: { type: "stage-end", outcome: { status, summary } },
+	});
+	transcriptOf([start, says(1, "Third.")], Date.now(), [
+		...[start, says(1, "First."), ends("interrupted", "Interrupted.")],
+		...[start, says(1, "Second."), ends("failed", "It broke.")],
+	]);
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(2, { type: "text", text: "Live." });
+	const parts = [
+		...["triage started", "First.", "triage interrupted by you"],
+		...["triage resumed", "Second.", "triage ended: failed", "It broke."],
+		...["triage retried", "Third.", "Live."],
+	];
+	const places = parts.map((part) => log.textContent?.indexOf(part) ?? -1);
+	expect(places).not.toContain(-1);
+	expect(places).toEqual([...places].sort((a, b) => a - b));
 });
 
 test("the transcript folds the prompt, tool calls and results to one line each", async () => {
@@ -319,7 +357,11 @@ test("events that arrive during the load are neither lost nor shown twice", asyn
 	await live(2, message(2, "second").event);
 	await act(async () =>
 		answer(
-			Response.json({ events: [start, message(1, "first")], lastEventAt: 1 }),
+			Response.json({
+				earlier: [],
+				events: [start, message(1, "first")],
+				lastEventAt: 1,
+			}),
 		),
 	);
 	const log = await screen.findByRole("log");
@@ -395,4 +437,124 @@ test("arrow keys move between the tabs", async () => {
 	fireEvent.keyDown(overview, { key: "ArrowRight" });
 	const transcript = screen.getByRole("tab", { name: "Transcript" });
 	await waitFor(() => expect(transcript).toHaveFocus());
+});
+
+const posted = () =>
+	fetchMock.mock.calls
+		.filter(([url]) => url.startsWith("/api/runs/"))
+		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+
+const becomes = (state: Run["state"]) =>
+	act(() =>
+		useFarm.setState((s) => ({
+			farm: {
+				...s.farm,
+				polls: {
+					"1": { ...s.farm.polls["1"], runs: { "7": [{ ...running, state }] } },
+				},
+			},
+		})),
+	);
+
+test("a running run offers Pause and Stop", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
+	expect(bar.queryByRole("textbox")).toBeNull();
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }));
+	await act(async () => {});
+	fireEvent.click(bar.getByRole("button", { name: "Stop" }));
+	await act(async () => {});
+	expect(posted()).toEqual([
+		["/api/runs/3/pause", {}],
+		["/api/runs/3/stop", {}],
+	]);
+});
+
+test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {
+	show(item(), { run: pausedByDev });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.getByRole("button", { name: "Resume" })).toBeVisible();
+	becomes("paused");
+	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
+	expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
+});
+
+test("a paused run takes a note that outlives a look at another tab", async () => {
+	show(item(), { run: pausedByDev });
+	openTranscriptTab();
+	const bar = () => within(screen.getByRole("group", { name: "Run" }));
+	expect(bar().queryByRole("button", { name: "Pause" })).toBeNull();
+	fireEvent.change(bar().getByRole("textbox"), {
+		target: { value: "Use S3." },
+	});
+	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	openTranscriptTab();
+	expect(bar().getByRole("textbox")).toHaveValue("Use S3.");
+	fireEvent.click(bar().getByRole("button", { name: "Resume" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/retry", { note: "Use S3." }]]);
+	expect(bar().getByRole("textbox")).toHaveValue("");
+});
+
+test("the transcript tab has each run's own actions, and a note for the latest only", async () => {
+	const old: Run = { ...pausedByDev, id: 2, agent: 4 };
+	show(item(), {
+		run: pausedByDev,
+		older: [old, { ...old, id: 1, state: "stopped" }],
+	});
+	openTranscriptTab();
+	const [latest, older, ended] = screen
+		.getAllByRole("group", { name: "Run" })
+		.map((card) => within(card));
+	expect(latest.getByRole("button", { name: "Stop" })).toBeVisible();
+	expect(older.getByRole("button", { name: "Resume" })).toBeVisible();
+	expect(older.queryByRole("textbox")).toBeNull();
+	expect(ended.getAllByRole("button")).toHaveLength(1);
+
+	fireEvent.change(latest.getByRole("textbox"), {
+		target: { value: "Go on." },
+	});
+	fireEvent.click(latest.getByRole("button", { name: "Resume" }));
+	fireEvent.click(older.getByRole("button", { name: "Stop" }));
+	await act(async () => {});
+	expect(posted()).toEqual([
+		["/api/runs/3/retry", { note: "Go on." }],
+		["/api/runs/2/stop", {}],
+	]);
+});
+
+test("the pane keeps the focus when a run action goes away", () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	act(() => screen.getByRole("button", { name: "Pause" }).focus());
+	becomes("paused");
+	expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+	expect(screen.getByRole("tabpanel", { name: "Transcript" })).toHaveFocus();
+});
+
+test("a run that ended offers no run action", () => {
+	for (const state of ["stopped", "finished"] as const) {
+		show(item(), { run: { ...running, state } });
+		openTranscriptTab();
+		const bar = within(screen.getByRole("group", { name: "Run" }));
+		expect(bar.getByRole("button")).toHaveAttribute("aria-expanded");
+		cleanup();
+	}
+});
+
+test("a failed Stop shows its error although the run is paused by then", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(item(), { run: running });
+	openTranscriptTab();
+	fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+	becomes("paused");
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
+	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
 });

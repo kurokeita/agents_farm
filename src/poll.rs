@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
+use crate::tracker_writes;
 use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
@@ -87,7 +88,7 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
-            if record(&state, id, &tracker_url, replaced, result.ok()) {
+            if record(&state, id, &tracker_url, replaced, result) {
                 tokio::select! {
                     () = tokio::time::sleep(state.poll_interval) => {}
                     () = repoll.notified() => {}
@@ -125,14 +126,14 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
     }
 }
 
-/// `None` is a failed poll: the last work items stay. A poll of an old Tracker URL is dropped.
+/// After a failed poll the last work items stay. A poll of an old Tracker URL is dropped.
 /// `false` when a `replace` outdated the poll, so the project needs a new read at once.
 fn record(
     state: &AppState,
     id: i64,
     tracker_url: &str,
     replaced: Option<u64>,
-    work_items: Option<Vec<WorkItem>>,
+    work_items: Result<Vec<WorkItem>, String>,
 ) -> bool {
     let mut polls = state.polls.lock().unwrap();
     let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker_url == tracker_url) else {
@@ -141,14 +142,17 @@ fn record(
     if Some(poll.replaced) != replaced {
         return false;
     }
+    if let Err(e) = state.report_poll(id, work_items.as_ref().err().map(String::as_str)) {
+        eprintln!("could not store the poll notice of project {id}: {e}");
+    }
     let mut next = poll.clone();
     match work_items {
-        Some(items) => {
+        Ok(items) => {
             next.status = Status::Ok;
             next.work_items = Some(items);
             settle_plots(state, id, &mut next);
         }
-        None => next.status = Status::Failed,
+        Err(_) => next.status = Status::Failed,
     }
     if *poll != next {
         *poll = next;
@@ -255,11 +259,16 @@ impl Tracker {
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
     }
 
-    pub async fn edit(&self, number: i64, change: &[&str]) -> Result<(), String> {
+    /// `false` when tracker writes are off, so nothing was written.
+    pub async fn edit(&self, number: i64, change: &[&str]) -> Result<bool, String> {
+        if !tracker_writes::are_on() {
+            eprintln!("tracker writes are off, skipped on #{number}: {change:?}");
+            return Ok(false);
+        }
         let (number, repo) = (number.to_string(), self.repo());
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
-        let edited = gh(&args).await.map(drop);
+        let edited = gh(&args).await.map(|_| true);
         // GitHub asks for at least one second between mutating requests.
         tokio::time::sleep(Duration::from_secs(1)).await;
         edited
@@ -281,16 +290,16 @@ mod tests {
     #[test]
     fn a_poll_that_began_before_a_replace_is_dropped() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        let state = AppState::new(db, "unused".into(), Duration::ZERO);
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO);
         let poll = PollResult::waiting("url", vec![None]);
         state.polls.lock().unwrap().insert(1, poll);
         let status = || state.polls.lock().unwrap()[&1].status;
 
         replace(&state, 1, "url", 41, None);
-        assert!(!record(&state, 1, "url", Some(0), Some(vec![])));
+        assert!(!record(&state, 1, "url", Some(0), Ok(vec![])));
         assert!(status() == Status::Waiting);
 
-        assert!(record(&state, 1, "url", Some(1), Some(vec![])));
+        assert!(record(&state, 1, "url", Some(1), Ok(vec![])));
         assert!(status() == Status::Ok);
     }
 }

@@ -7,6 +7,19 @@ pub enum Status {
     Done,
     Blocked,
     Failed,
+    /// By the dev's Pause or Stop. An agent never reports it.
+    Interrupted,
+}
+
+impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Done => "done",
+            Status::Blocked => "blocked",
+            Status::Failed => "failed",
+            Status::Interrupted => "interrupted",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -46,6 +59,16 @@ pub enum Event {
     },
     /// A line with nothing to show, such as empty thinking: it only proves that the agent is alive.
     Activity,
+}
+
+impl Event {
+    pub fn is_from_the_agent(&self) -> bool {
+        match self {
+            Event::Message { role, .. } => role == "assistant",
+            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Deserialize, PartialEq, Debug)]

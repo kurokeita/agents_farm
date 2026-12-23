@@ -36,7 +36,7 @@ impl AgentFiles {
     }
 
     /// The events the stream carried, by their line. Tokens of a finished message are left out.
-    fn read(&self) -> std::io::Result<Value> {
+    fn read(&self) -> std::io::Result<(Vec<Value>, u64)> {
         let last_event_at = self.last_event_at()?;
         let mut log = BufReader::new(File::open(&self.log)?);
         let mut events = vec![(0, Event::StageStart)];
@@ -66,12 +66,29 @@ impl AgentFiles {
             let outcome: Outcome = serde_json::from_slice(&outcome)?;
             events.push((number + 1, Event::StageEnd { outcome }));
         }
-        let events: Vec<Value> = events
+        let events = events
             .into_iter()
             .map(|(line, event)| json!({"line": line, "event": event}))
             .collect();
-        Ok(json!({"events": events, "lastEventAt": last_event_at}))
+        Ok((events, last_event_at))
     }
+}
+
+/// `files` is `None` for an agent that has not started yet.
+fn read_all(earlier: &[AgentFiles], files: Option<AgentFiles>) -> std::io::Result<Value> {
+    let mut before = vec![];
+    for files in earlier {
+        match files.read() {
+            Ok((events, _)) => before.extend(events),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => eprintln!("left {} out of a transcript: {e}", files.log.display()),
+        }
+    }
+    let (events, last_event_at) = files.map(|f| f.read()).transpose()?.unzip();
+    Ok(
+        json!({"earlier": before, "events": events.unwrap_or_default(),
+        "lastEventAt": last_event_at}),
+    )
 }
 
 pub async fn load(
@@ -82,10 +99,13 @@ pub async fn load(
         .run_of(agent)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such agent"))?;
     let files = AgentFiles::of(&state, run, agent);
-    if !spawned && !files.log.exists() && !files.outcome.exists() {
-        return Ok(Json(json!({"events": [], "lastEventAt": null})));
-    }
-    let read = tokio::task::spawn_blocking(move || files.read())
+    let started = spawned || files.log.exists() || files.outcome.exists();
+    let earlier = state.earlier_agents(agent);
+    let earlier: Vec<_> = earlier
+        .into_iter()
+        .map(|agent| AgentFiles::of(&state, run, agent))
+        .collect();
+    let read = tokio::task::spawn_blocking(move || read_all(&earlier, started.then_some(files)))
         .await
         .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     read.map(Json).map_err(|e| match e.kind() {

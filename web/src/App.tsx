@@ -41,6 +41,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setPanel(next);
 	};
 	const inbox = useFarm((s) => s.inbox);
+	const trackerWrites = useFarm((s) => s.trackerWrites);
 	useEffect(() => {
 		document.title =
 			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
@@ -71,6 +72,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							className="pixel-button tab"
 							onClick={() => navigate(`/projects/${p.id}`)}
 						>
+							{inbox.some((e) => e.project === p.id && e.workItem === null) && (
+								<span role="img" aria-label="Tracker problem">
+									!{" "}
+								</span>
+							)}
 							{p.name}
 						</Button>
 					))}
@@ -91,6 +97,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				>
 					+
 				</Button>
+				{!trackerWrites && (
+					<span className="chip warn" role="status">
+						Tracker writes off
+					</span>
+				)}
 			</header>
 			<main ref={main} className="farm">
 				{!live && (
@@ -169,7 +180,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				container={main}
 				focusEntry={lastOpened}
 				onClose={() => setPanel(null)}
-				onOpen={({ id, project, workItem }) => {
+				onOpen={(id, project, workItem) => {
 					setLastOpened(id);
 					navigate(`/projects/${project}/work-items/${workItem}`);
 				}}

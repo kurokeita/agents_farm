@@ -16,7 +16,9 @@ export type LoggedEvent = { line: number; event: AgentEvent };
 export type LiveEvent = LoggedEvent & { agent: number };
 
 /** A `text` entry is the message in progress. It is always the last one of its stage. */
-export type Entry = Exclude<AgentEvent, { type: "activity" }>;
+export type Entry =
+	| Exclude<AgentEvent, { type: "activity" | "stage-start" }>
+	| { type: "stage-start"; how: "started" | "resumed" | "retried" };
 
 type Transcript = {
 	agent: number | undefined;
@@ -45,7 +47,12 @@ function append(entries: Entry[], events: LoggedEvent[]): Entry[] {
 	for (const { event } of events) {
 		if (event.type === "activity") continue;
 		const last = next.at(-1);
-		if (last?.type !== "text" || event.type === "stage-end") {
+		if (event.type === "stage-start") {
+			const interrupted =
+				last?.type === "stage-end" && last.outcome.status === "interrupted";
+			const again = interrupted ? "resumed" : "retried";
+			next.push({ type: "stage-start", how: last ? again : "started" });
+		} else if (last?.type !== "text" || event.type === "stage-end") {
 			next.push(event);
 		} else if (event.type === "text") {
 			next[next.length - 1] = { type: "text", text: last.text + event.text };
@@ -88,17 +95,19 @@ export async function loadTranscript() {
 	const thisLoad = load;
 	loading = true;
 	const { body, status } = await request<{
+		/** From the agents before this one, whose lines count from the start again. */
+		earlier: LoggedEvent[];
 		events: LoggedEvent[];
 		lastEventAt: number | null;
 	}>(`/api/agents/${agent}/transcript`);
 	if (thisLoad !== load) return;
 	loading = false;
 	if (body) {
-		const { events, lastEventAt } = body;
+		const { earlier, events, lastEventAt } = body;
 		lastLoadedLine = events.reduce((max, e) => Math.max(max, e.line), -1);
 		useTranscript.setState(({ lastEvents }) => ({
 			status: "ready",
-			entries: append([], events),
+			entries: append([], [...earlier, ...events]),
 			lastEvents: { ...lastEvents, [agent]: lastEventAt },
 		}));
 	} else {
