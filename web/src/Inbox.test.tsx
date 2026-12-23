@@ -292,6 +292,17 @@ test("the keyboard still reaches a pinned inbox after its work item closes", asy
 	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
 });
 
+test("a pinned inbox waits for the first snapshot before it says that it is empty", () => {
+	show([]);
+	fireEvent.click(within(openInbox(0)).getByRole("button", { name: "Pin" }));
+	cleanup();
+	useFarm.setState({ live: false });
+	render(<App reconnect={() => {}} />);
+	expect(screen.queryByText("Nothing waits on you.")).toBeNull();
+	act(() => useFarm.setState({ live: true }));
+	expect(screen.getByText("Nothing waits on you.")).toBeVisible();
+});
+
 test("a seed bag returns after a pinned inbox closes, but not after Open", async () => {
 	show([greeting]);
 	const seed = item({ number: 8, title: "A seed" });

@@ -116,7 +116,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<main ref={main} className="farm">
 				<InboxPanel
 					open={shownPanel === "inbox"}
-					pinned={inboxPinned}
+					pinned={inboxPinned && wasLive}
 					onPin={(pinned) => {
 						pinInbox(pinned);
 						// Unpinned, it stays open over the farm.
