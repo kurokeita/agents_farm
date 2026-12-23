@@ -292,6 +292,41 @@ test("the keyboard still reaches a pinned inbox after its work item closes", asy
 	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
 });
 
+test("a seed bag returns after a pinned inbox closes, but not after Open", async () => {
+	show([greeting]);
+	const seed = item({ number: 8, title: "A seed" });
+	act(() =>
+		useFarm.setState(({ farm }) => {
+			const poll = { ...farm.polls[1], workItems: [seed] };
+			return { farm: { ...farm, polls: { ...farm.polls, 1: poll } } };
+		}),
+	);
+	const seedBag = { name: /^Seed bag/ };
+	const button = (name: string | RegExp) =>
+		screen.getByRole("button", { name, hidden: true });
+	const openSeed = async () => {
+		fireEvent.click(screen.getAllByRole("button", seedBag)[0]);
+		const bag = await screen.findByRole("dialog", seedBag);
+		fireEvent.click(within(bag).getByRole("button", { name: /A seed/ }));
+		return screen.findByRole("dialog", { name: "A seed" });
+	};
+	const closePane = (pane: HTMLElement) =>
+		fireEvent.click(within(pane).getByRole("button", { name: "Close" }));
+	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+
+	const pane = await openSeed();
+	fireEvent.click(button("Close the inbox"));
+	closePane(pane);
+	const bag = await screen.findByRole("dialog", seedBag);
+	fireEvent.click(within(bag).getByRole("button", { name: /^Close/ }));
+
+	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+	await openSeed();
+	fireEvent.click(button(/^Open #9/));
+	closePane(await screen.findByRole("dialog", { name: "Add a greeting" }));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
 test("the Inbox tab shows only its own work item's entries, with the same controls", async () => {
 	const second = { ...farewell, id: 3, title: "Tone" };
 	const elsewhere = { ...farewell, id: 4, project: 2, title: "Elsewhere" };

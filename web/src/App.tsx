@@ -127,9 +127,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					focusEntry={lastOpened}
 					onClose={() => {
 						pinInbox(false);
-						setPanel(null);
+						// Another panel may wait behind the detail pane.
+						setPanel((panel) => (panel === "inbox" ? null : panel));
 					}}
 					onOpen={(id, project, workItem) => {
+						setPanel(inboxPinned ? null : "inbox");
 						setLastOpened(id);
 						navigate(`/projects/${project}/work-items/${workItem}`);
 					}}
