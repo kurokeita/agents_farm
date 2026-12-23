@@ -2929,7 +2929,9 @@ async fn a_moved_item_is_pending_in_its_target_state_and_then_settles_with_no_po
         let first_pending = stream.find(|_, data| {
             let snapshot: Value = serde_json::from_str(data).ok()?;
             let poll = snapshot["farm"]["polls"].as_object()?.values().next()?;
-            item(poll, TRIAGED).filter(|w| w["pending"] == true).cloned()
+            item(poll, TRIAGED)
+                .filter(|w| w["pending"] == true)
+                .cloned()
         });
         let before_its_target_is_known = &first_pending.await["state"];
         assert_eq!(before_its_target_is_known, "working");
