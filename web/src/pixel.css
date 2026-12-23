@@ -65,7 +65,7 @@ a {
 	gap: 12px;
 	align-items: center;
 	width: max-content;
-	max-width: 90vw;
+	max-width: 90%;
 	padding: 8px 12px;
 	background: #ffc266;
 	border: 3px solid var(--ink);
