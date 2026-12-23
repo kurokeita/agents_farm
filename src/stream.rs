@@ -9,6 +9,9 @@ pub enum Status {
     Failed,
     /// By the dev's Pause or Stop. An agent never reports it.
     Interrupted,
+    /// An agent never reports it. Only the Notice tells it from a failure.
+    #[serde(rename(serialize = "failed"), skip_deserializing)]
+    MissingSkill,
 }
 
 impl Status {
@@ -18,6 +21,7 @@ impl Status {
             Status::Blocked => "blocked",
             Status::Failed => "failed",
             Status::Interrupted => "interrupted",
+            Status::MissingSkill => "missing skill",
         }
     }
 }
@@ -29,8 +33,6 @@ pub struct Outcome {
     /// Of the Draft PR stage.
     #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
-    #[serde(skip)]
-    pub skill_is_missing: bool,
 }
 
 impl Outcome {
@@ -39,7 +41,6 @@ impl Outcome {
             status,
             summary: summary.into(),
             pull_request: None,
-            skill_is_missing: false,
         }
     }
 
@@ -49,10 +50,7 @@ impl Outcome {
              ended it before it began. Install or enable the skill for this project, then retry \
              the stage."
         );
-        Outcome {
-            skill_is_missing: true,
-            ..Outcome::new(Status::Failed, summary)
-        }
+        Outcome::new(Status::MissingSkill, summary)
     }
 
     pub fn interrupted() -> Outcome {

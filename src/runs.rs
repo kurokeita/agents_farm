@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{self, Spawn};
 use crate::branch;
-use crate::inbox::{self, Asker, MISSING_SKILL, RUN_FINISHED};
+use crate::inbox::{self, Asker, RUN_FINISHED};
 use crate::poll::{self, PollResult, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
@@ -455,12 +455,12 @@ impl AppState {
     }
 
     /// `notice` is its reason and body.
-    fn pause_run(&self, run: &Run, notice: Option<(&str, &str)>) -> rusqlite::Result<()> {
+    fn pause_run(&self, run: &Run, notice: Option<(Status, &str)>) -> rusqlite::Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute("UPDATE runs SET state = 'paused' WHERE id = ?1", [run.id])?;
         if let Some((reason, body)) = notice {
-            inbox::insert_notice(&tx, &run.asker(), reason, body)?;
+            inbox::insert_notice(&tx, &run.asker(), reason.name(), body)?;
         }
         tx.commit()
     }
@@ -841,13 +841,11 @@ async fn run_stages(
         halts.push(halt);
     }
     let stopped = halts.iter().any(|h| h.stop);
-    let ended_badly = matches!(outcome.status, Status::Failed | Status::Blocked);
-    let reason = if outcome.skill_is_missing {
-        MISSING_SKILL
-    } else {
-        outcome.status.name()
-    };
-    let notice = ended_badly.then_some((reason, outcome.summary.as_str()));
+    let ended_badly = matches!(
+        outcome.status,
+        Status::Failed | Status::Blocked | Status::MissingSkill
+    );
+    let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
     let result = if stopped {
         stop_run(&state, &run, notice).await
     } else {
@@ -868,7 +866,7 @@ async fn run_stages(
                     if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
                         eprintln!("could not write the outcome of run {}: {e}", run.id);
                     }
-                    state.pause_run(&run, Some((Status::Failed.name(), &e)))
+                    state.pause_run(&run, Some((Status::Failed, &e)))
                 }
             }
         } else {
@@ -887,7 +885,11 @@ async fn run_stages(
 
 /// An error leaves the run paused, so it still remembers a claim that was not released. `notice` is
 /// for that case.
-async fn stop_run(state: &AppState, run: &Run, notice: Option<(&str, &str)>) -> Result<(), String> {
+async fn stop_run(
+    state: &AppState,
+    run: &Run,
+    notice: Option<(Status, &str)>,
+) -> Result<(), String> {
     let ended = wind_up(state, run, true).await;
     let stored = match &ended {
         Ok(()) => state.end_run(run, "stopped", None),
@@ -1129,11 +1131,10 @@ async fn run_agent(
                 .ask(&asker, asking)
                 .map_err(|e| format!("could not store the question: {e}"))
         };
-        let skill = run.stage.skill();
         let result = agent::converse(
             &mut child,
             &prompt,
-            skill,
+            run.stage.skill(),
             log,
             &forward,
             ask,
