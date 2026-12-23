@@ -22,6 +22,7 @@ const running: Run = {
 	agent: 5,
 	interrupted: false,
 	lastEventAt: null,
+	feedback: [],
 };
 const working: Run = {
 	...running,
@@ -226,6 +227,7 @@ test("every run has a header, and only the latest is open until another is click
 		state: "stopped",
 		agent: 4,
 		interrupted: false,
+		feedback: [],
 		lastEventAt: Date.now() - 3_600_000,
 	};
 	show(item(), { run: running, older: [old] });
@@ -672,6 +674,95 @@ test("a run that ended offers no run action", () => {
 		expect(bar.queryByRole("button", { name: RUN_ACTION })).toBeNull();
 		cleanup();
 	}
+});
+
+const feedbackBox = () => screen.getByRole("textbox", { name: "Feedback" });
+const type = (value: string) =>
+	fireEvent.change(feedbackBox(), { target: { value } });
+
+test("the feedback box sends to the latest run, or interrupts its agent", async () => {
+	const old: Run = { ...running, id: 2, state: "stopped" };
+	show(item(), { run: running, older: [old] });
+	openTranscriptTab();
+	const send = screen.getByRole("button", { name: "Send" });
+	expect(send).toHaveAttribute("aria-disabled", "true");
+
+	type("  ");
+	fireEvent.submit(feedbackBox());
+	type("Use S3.");
+	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	openTranscriptTab();
+	expect(feedbackBox()).toHaveValue("Use S3.");
+	fireEvent.submit(feedbackBox());
+	await act(async () => {});
+	expect(feedbackBox()).toHaveValue("");
+	type("Skip the docs.");
+	fireEvent.click(screen.getByRole("button", { name: "Interrupt now" }));
+	await act(async () => {});
+	expect(posted()).toEqual([
+		["/api/runs/3/feedback", { text: "Use S3.", now: false }],
+		["/api/runs/3/feedback", { text: "Skip the docs.", now: true }],
+	]);
+});
+
+test("refused feedback says why and stays in the box", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	loaded = () =>
+		Response.json({ error: "This run has ended" }, { status: 409 });
+	type("Use S3.");
+	fireEvent.submit(feedbackBox());
+	expect(await screen.findByRole("alert")).toHaveTextContent("has ended");
+	expect(feedbackBox()).toHaveValue("Use S3.");
+});
+
+test("feedback that no agent has read shows with what becomes of it", () => {
+	const feedback = ["Use S3.", "Be brief."];
+	show(item(), { run: { ...running, feedback } });
+	openTranscriptTab();
+	const unread = () => screen.getByRole("list", { name: /^Not read yet/ });
+	expect(unread()).toHaveAccessibleName(
+		"Not read yet: the agent reads it after its current step",
+	);
+	expect(
+		within(unread())
+			.getAllByRole("listitem")
+			.map((row) => row.textContent),
+	).toEqual(feedback);
+
+	pollBrings({ runs: { "7": [{ ...pausedByDev, feedback }] } });
+	expect(unread()).toHaveAccessibleName(
+		"Not read yet: it goes into the next prompt",
+	);
+	expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+
+	pollBrings({ runs: { "7": [{ ...running, state: "finished", feedback }] } });
+	expect(
+		screen.getByRole("list", { name: "No agent read this" }),
+	).toBeVisible();
+	expect(screen.queryByRole("textbox")).toBeNull();
+	expect(pane()).toHaveTextContent("This run has ended and takes no feedback.");
+});
+
+test("the pane keeps the focus when the feedback box goes away", () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	act(() => screen.getByRole("button", { name: "Interrupt now" }).focus());
+	becomes("paused");
+	expect(screen.getByRole("tabpanel", { name: "Transcript" })).toHaveFocus();
+	act(() => feedbackBox().focus());
+	becomes("finished");
+	expect(screen.getByRole("tabpanel", { name: "Transcript" })).toHaveFocus();
+});
+
+test("the dev's feedback stands out in the transcript", async () => {
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(1, { type: "message", role: "dev", text: "Use S3.\nNot disk." });
+	expect(log).toHaveTextContent("You Use S3. Not disk.");
+	expect(within(log).queryByRole("button")).toBeNull();
 });
 
 test("a failed Stop shows its error although the run is paused by then", async () => {

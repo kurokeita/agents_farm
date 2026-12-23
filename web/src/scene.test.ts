@@ -87,6 +87,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		agent: 5,
 		interrupted: false,
 		lastEventAt: null,
+		feedback: [],
 	});
 	const views = plotViews(
 		{
