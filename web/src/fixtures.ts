@@ -10,6 +10,7 @@ export const widgets: Project = {
 	qualityGateCommands: [],
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
+	worktreeSetup: null,
 	areaPath: "",
 	iteration: "current",
 	team: "",

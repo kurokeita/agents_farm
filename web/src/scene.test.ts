@@ -87,20 +87,25 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		agent: 5,
 		interrupted: false,
 		lastEventAt: null,
+		port: null,
 	});
 	const views = plotViews(
 		{
 			status: "ok",
-			plots: [4, 7, 8],
+			plots: [4, 7, 8, 9, 10],
 			runs: {
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
+				"9": [run("setup", "running")],
+				"10": [run("setup", "running")],
 			},
 			workItems: [
 				workItem(4, "drafted"),
 				workItem(7, "working"),
 				workItem(8, "working"),
+				workItem(9, "working"),
+				workItem(10, "drafted"),
 			],
 		},
 		[],
@@ -109,6 +114,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		{ step: "summary", state: "Drafted" },
 		{ step: "simplify", state: "Working · no agent" },
 		{ step: "verify", state: "Working · no agent" },
+		{ step: "verify", state: "Working · no agent" },
+		{ step: "drafted", state: "Drafted" },
 	]);
 });
 

@@ -10,6 +10,8 @@ export type Project = {
 	qualityGateCommands: string[];
 	branchNameTemplate: string;
 	environmentVariables: { name: string; value: string }[];
+	/** Null gives a run a plain worktree. */
+	worktreeSetup: { kind: "script" | "skill"; name: string } | null;
 	/** This and the next two are of an Azure DevOps project only. */
 	areaPath: string;
 	iteration: "current" | "any" | { under: string };
@@ -18,7 +20,13 @@ export type Project = {
 };
 
 export type Stage =
-	"triage" | "verify" | "implement" | "simplify" | "draft-pr" | "summary";
+	| "triage"
+	| "setup"
+	| "verify"
+	| "implement"
+	| "simplify"
+	| "draft-pr"
+	| "summary";
 
 export type Run = {
 	id: number;
@@ -30,6 +38,8 @@ export type Run = {
 	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
+	/** Where the run's app listens, or null when its worktree has no setup. */
+	port: number | null;
 };
 
 export type WorkItem = {
@@ -97,7 +107,7 @@ export type QuestionEntry = EntryBase & {
 	multiSelect: boolean;
 };
 
-export type RunCommand = "pause" | "stop" | "retry";
+export type RunCommand = "pause" | "stop" | "retry" | "setup";
 
 export type NoticeEntry = EntryBase & {
 	kind: "notice";

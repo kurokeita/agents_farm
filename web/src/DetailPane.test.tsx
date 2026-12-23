@@ -22,6 +22,7 @@ const running: Run = {
 	agent: 5,
 	interrupted: false,
 	lastEventAt: null,
+	port: null,
 };
 const working: Run = {
 	...running,
@@ -238,6 +239,7 @@ test("every run has a header, and only the latest is open until another is click
 		agent: 4,
 		interrupted: false,
 		lastEventAt: Date.now() - 3_600_000,
+		port: null,
 	};
 	show(item(), { run: running, older: [old] });
 	openTranscriptTab();
@@ -494,6 +496,65 @@ test("a working run's bar has its five stages, and only those it reached are pre
 	expect(chips[1]).toHaveAttribute("aria-current", "step");
 	expect(bar.querySelectorAll("[aria-current]")).toHaveLength(1);
 	expect(bar.querySelector("button button")).toBeNull();
+});
+
+const withApp: Run = {
+	...working,
+	port: 4711,
+	stages: [{ stage: "setup", agent: 3 }, ...working.stages],
+};
+
+test("a run whose worktree was set up starts with a setup chip and links to its app", () => {
+	show(item({ state: "working" }), {
+		run: { ...withApp, stage: "setup", stages: [withApp.stages[0]], agent: 3 },
+	});
+	const app = screen.getByRole("link", { name: "app on port 4711" });
+	expect(app).toHaveAttribute("href", "http://localhost:4711");
+	openTranscriptTab();
+	const bar = screen.getByRole("group", { name: "Run" });
+	const chips = [...bar.querySelectorAll(".chip")].map((c) => c.textContent);
+	expect(chips).toEqual([
+		"setup",
+		"verify",
+		"implement",
+		"simplify",
+		"draft-pr",
+		"summary",
+	]);
+});
+
+test("a run without a setup entry has no app and no setup to run", () => {
+	show(item({ state: "working" }), { run: { ...working, state: "stopped" } });
+	openTranscriptTab();
+	expect(screen.queryByRole("link", { name: /^app on/ })).toBeNull();
+	expect(screen.queryByRole("button", { name: SETUP })).toBeNull();
+});
+
+const SETUP = "Run setup again";
+
+test("setup runs again on the newest run with an app once no agent is live", async () => {
+	const triage: Run = { ...running, id: 4, state: "finished" };
+	const ended: Run = { ...withApp, state: "finished" };
+	show(item({ state: "working" }), {
+		run: triage,
+		older: [ended, { ...ended, id: 2, port: 4710 }],
+	});
+	openTranscriptTab();
+	fireEvent.click(screen.getByRole("button", { name: SETUP }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/setup", {}]]);
+
+	pollBrings({ runs: { "7": [{ ...withApp, state: "paused" }] } });
+	expect(screen.getByRole("button", { name: SETUP })).toBeVisible();
+	const refused: Run[][] = [
+		[withApp],
+		[{ ...withApp, stage: "setup", state: "paused" }],
+		[{ ...triage, state: "running" }, ended],
+	];
+	for (const runs of refused) {
+		pollBrings({ runs: { "7": runs } });
+		expect(screen.queryByRole("button", { name: SETUP })).toBeNull();
+	}
 });
 
 test("a stage's chip shows its transcript until the current stage's chip follows the run again", async () => {

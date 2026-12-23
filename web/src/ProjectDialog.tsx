@@ -20,6 +20,11 @@ const ITERATIONS = [
 	{ value: "any", label: "Any iteration" },
 ] as const;
 
+const SETUP_KINDS = [
+	{ value: "script", label: "Script" },
+	{ value: "skill", label: "Skill" },
+] as const;
+
 type Props = {
 	open: boolean;
 	project?: Project;
@@ -70,41 +75,97 @@ function TextField(props: {
 	);
 }
 
-function SelectField<T extends string>(props: {
-	label: string;
+type Choice<T> = {
 	options: readonly { value: T; label: string }[];
 	value: T;
 	onChange: (value: T) => void;
-}) {
-	const label = useId();
+};
+
+function PixelSelect<T extends string>({
+	options,
+	value,
+	onChange,
+	...label
+}: Choice<T> & { "aria-label"?: string; "aria-labelledby"?: string }) {
+	return (
+		<Select.Root
+			items={options}
+			value={value}
+			onValueChange={(v) => v && onChange(v)}
+		>
+			<Select.Trigger className="pixel-button" {...label}>
+				<Select.Value />
+			</Select.Trigger>
+			<Select.Portal>
+				<Select.Positioner>
+					<Select.Popup className="pixel-popup">
+						{options.map((option) => (
+							<Select.Item
+								key={option.value}
+								value={option.value}
+								className="pixel-option"
+							>
+								<Select.ItemText>{option.label}</Select.ItemText>
+							</Select.Item>
+						))}
+					</Select.Popup>
+				</Select.Positioner>
+			</Select.Portal>
+		</Select.Root>
+	);
+}
+
+function SelectField<T extends string>({
+	label,
+	...choice
+}: Choice<T> & { label: string }) {
+	const id = useId();
 	return (
 		<div className="field">
-			<span id={label}>{props.label}</span>
-			<Select.Root
-				items={props.options}
-				value={props.value}
-				onValueChange={(v) => v && props.onChange(v)}
-			>
-				<Select.Trigger className="pixel-button" aria-labelledby={label}>
-					<Select.Value />
-				</Select.Trigger>
-				<Select.Portal>
-					<Select.Positioner>
-						<Select.Popup className="pixel-popup">
-							{props.options.map((option) => (
-								<Select.Item
-									key={option.value}
-									value={option.value}
-									className="pixel-option"
-								>
-									<Select.ItemText>{option.label}</Select.ItemText>
-								</Select.Item>
-							))}
-						</Select.Popup>
-					</Select.Positioner>
-				</Select.Portal>
-			</Select.Root>
+			<span id={id}>{label}</span>
+			<PixelSelect aria-labelledby={id} {...choice} />
 		</div>
+	);
+}
+
+type Setup = NonNullable<Project["worktreeSetup"]>;
+
+function SetupRow({
+	setup,
+	onChange,
+}: {
+	setup: Setup;
+	onChange: (setup: Setup) => void;
+}) {
+	const contract = useId();
+	return (
+		<fieldset className="field">
+			<legend>Worktree setup (optional)</legend>
+			<div className="path-row">
+				<PixelSelect
+					aria-label="Setup type"
+					options={SETUP_KINDS}
+					value={setup.kind}
+					onChange={(kind) => onChange({ ...setup, kind })}
+				/>
+				<Input
+					className="pixel-input"
+					aria-label="Setup script or skill"
+					aria-describedby={contract}
+					placeholder={
+						setup.kind === "script" ? "./scripts/setup.sh" : "skill name"
+					}
+					value={setup.name}
+					onValueChange={(name) => onChange({ ...setup, name })}
+				/>
+			</div>
+			<small id={contract}>
+				Runs in each new worktree before Verify. It must start the app on the
+				port in WORKTREE_PORT, in the background and with its output sent to a
+				file. The app must pick up code changes without a restart. The setup
+				must be safe to run twice.
+			</small>
+		</fieldset>
 	);
 }
 
@@ -187,6 +248,9 @@ function ProjectForm({
 	const [variables, setVariables] = useState(
 		project?.environmentVariables ?? [],
 	);
+	const [worktreeSetup, setWorktreeSetup] = useState<Setup>(
+		project?.worktreeSetup ?? { kind: "script", name: "" },
+	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
 
@@ -217,6 +281,7 @@ function ProjectForm({
 				environmentVariables: variables.filter((v) =>
 					(v.name + v.value).trim(),
 				),
+				worktreeSetup,
 			},
 		);
 		onSaving(false);
@@ -294,6 +359,7 @@ function ProjectForm({
 				onChange={setBranchNameTemplate}
 			/>
 			<VariableRows variables={variables} onChange={setVariables} />
+			<SetupRow setup={worktreeSetup} onChange={setWorktreeSetup} />
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">
