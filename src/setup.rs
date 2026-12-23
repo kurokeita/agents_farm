@@ -9,7 +9,6 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 use crate::agent::PORT_VARIABLE;
-use crate::processes::kill_tree;
 use crate::projects::run_command;
 use crate::stream::{Outcome, Status};
 
@@ -35,10 +34,10 @@ pub fn spawn(
         .spawn()
 }
 
-/// When `halt` resolves, the script gets a SIGTERM and `grace` to end before it is killed.
+/// When `halt` resolves, the script gets a SIGTERM. One that is still alive `grace` later is left
+/// for the caller to kill.
 pub async fn wait(
     child: &mut Child,
-    started: &str,
     output: &Path,
     halt: impl Future<Output = ()>,
     grace: Duration,
@@ -49,10 +48,7 @@ pub async fn wait(
             if let Some(pid) = child.id() {
                 let group = format!("-{pid}");
                 let _ = run_command("kill", &["-TERM", "--", &group]).await;
-                if timeout(grace, child.wait()).await.is_err() {
-                    kill_tree(pid, started).await;
-                    let _ = child.kill().await;
-                }
+                let _ = timeout(grace, child.wait()).await;
             }
             return Ok(Outcome::interrupted());
         }

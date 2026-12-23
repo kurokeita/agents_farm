@@ -1394,9 +1394,6 @@ async fn run_agent(
                 .set_agent_process(agent, pid, &started)
                 .map_err(|e| format!("could not store the agent's process: {e}"))?;
         }
-        if script.is_some() {
-            return setup::wait(&mut child, &started, &files.output, halt, state.grace).await;
-        }
         let asker = run.asker();
         let ask = |asking| {
             began.store(true, Ordering::Relaxed);
@@ -1404,9 +1401,13 @@ async fn run_agent(
                 .ask(&asker, asking)
                 .map_err(|e| format!("could not store the question: {e}"))
         };
-        let result =
-            agent::converse(&mut child, &prompt, log, &forward, ask, halt, state.grace).await;
-        // An agent that ended by itself has no id any more, so nothing of it is killed.
+        let result = if script.is_some() {
+            let ended = setup::wait(&mut child, &files.output, halt, state.grace).await;
+            ended.map(Some)
+        } else {
+            agent::converse(&mut child, &prompt, log, &forward, ask, halt, state.grace).await
+        };
+        // One that ended by itself has no id any more, so nothing of it is killed.
         if let Some(pid) = child.id() {
             kill_tree(pid, &started).await;
             let _ = child.kill().await;
