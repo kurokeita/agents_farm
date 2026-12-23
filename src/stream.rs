@@ -79,12 +79,13 @@ pub enum Event {
 }
 
 impl Event {
+    /// Not a message: the CLI reports an API or login error as one of the assistant. What the agent
+    /// itself says is streamed first.
     pub fn is_from_the_agent(&self) -> bool {
-        match self {
-            Event::Message { role, .. } => role == "assistant",
-            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. } => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. }
+        )
     }
 }
 
@@ -124,6 +125,13 @@ pub enum Line {
     Denied {
         request_id: String,
         reason: &'static str,
+    },
+    /// An interrupt ended the turn that was asking, so no answer can reach it any more.
+    AskingCanceled,
+    /// The echo of a line of the host's, which comes when the agent reads that line.
+    Read {
+        uuid: String,
+        events: Vec<Event>,
     },
     /// `None` when the turn ended well and carried no outcome.
     Result(Result<Option<Outcome>, String>),
@@ -187,6 +195,15 @@ fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
 pub fn parse(line: &[u8]) -> Line {
     let message: Value = serde_json::from_slice(line).unwrap_or_default();
     match message["type"].as_str() {
+        Some("user") if message["isReplay"] == true => {
+            // Only the dev's feedback has an origin. The prompt goes out without one.
+            let from_dev = message["origin"]["kind"] == "human";
+            let role = if from_dev { "dev" } else { "user" };
+            Line::Read {
+                uuid: text(&message["uuid"]),
+                events: message_events(role, &message["message"]["content"]),
+            }
+        }
         Some(role @ ("assistant" | "user")) => {
             Line::Events(message_events(role, &message["message"]["content"]))
         }
@@ -218,6 +235,7 @@ pub fn parse(line: &[u8]) -> Line {
                 },
             }
         }
+        Some("control_cancel_request") => Line::AskingCanceled,
         Some("result") => Line::Result(outcome(&message)),
         _ => Line::Events(vec![]),
     }
@@ -251,14 +269,17 @@ mod tests {
         let mut seen = Vec::new();
         for line in RECORDED.lines() {
             match parse(line.as_bytes()) {
-                Line::Events(events) => seen.extend(events.into_iter().filter_map(|e| match e {
-                    Event::Message { role, .. } => Some(format!("{role} message")),
-                    Event::ToolCall { name, .. } => Some(format!("call {name}")),
-                    Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
-                    _ => None,
-                })),
+                Line::Events(events) | Line::Read { events, .. } => {
+                    seen.extend(events.into_iter().filter_map(|e| match e {
+                        Event::Message { role, .. } => Some(format!("{role} message")),
+                        Event::ToolCall { name, .. } => Some(format!("call {name}")),
+                        Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
+                        _ => None,
+                    }))
+                }
                 Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
                 Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
+                Line::AskingCanceled => seen.push("canceled".into()),
                 Line::Result(outcome) => {
                     seen.push(format!("{:?}", outcome.unwrap().unwrap().status));
                 }

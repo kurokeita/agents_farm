@@ -180,6 +180,13 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await expect(log).toContainText("growing line 249", { timeout: 15_000 });
 	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
+	const height = () => log.evaluate((e) => e.clientHeight);
+	const full = await height();
+	await pane.getByRole("textbox", { name: "Feedback" }).fill("Be brief.");
+	await page.keyboard.press("Enter");
+	await expect.poll(height).toBeLessThan(full);
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
 	await page.reload();
 	await pane.getByRole("tab", { name: "Transcript" }).click();
 	await expect(log).toContainText("growing line 249");

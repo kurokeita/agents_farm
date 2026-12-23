@@ -1,10 +1,11 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Tabs } from "@base-ui/react/tabs";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
+import { FeedbackBox } from "./FeedbackBox";
 import { FormError } from "./FormError";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
@@ -181,6 +182,12 @@ function EntryRow({
 				/>
 			);
 		case "message":
+			if (entry.role === "dev")
+				return (
+					<p className="dev">
+						<b>You</b> {entry.text}
+					</p>
+				);
 			return entry.role === "assistant" ? (
 				<p>
 					<b>Agent</b> {entry.text}
@@ -219,6 +226,14 @@ function EntryRow({
 	}
 }
 
+// A list that shrinks at its end leaves the end, and then no longer follows it.
+const observeRect: typeof observeElementRect = (list, onRect) =>
+	observeElementRect(list, (rect) => {
+		const shrunkBy = (list.scrollRect?.height ?? 0) - rect.height;
+		onRect(rect);
+		if (shrunkBy > 0 && list.isAtEnd(shrunkBy + 1)) list.scrollToEnd();
+	});
+
 function TranscriptList({ stage }: { stage: string }) {
 	const entries = useTranscript((s) => s.entries);
 	const box = useRef<HTMLDivElement>(null);
@@ -229,6 +244,7 @@ function TranscriptList({ stage }: { stage: string }) {
 		overscan: 6,
 		anchorTo: "end",
 		followOnAppend: true,
+		observeElementRect: observeRect,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
@@ -313,6 +329,7 @@ function PaneTabs({
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
+	const [draft, setDraft] = useState("");
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">
@@ -373,6 +390,9 @@ function PaneTabs({
 							</div>
 							{open && shown && (
 								<StageTranscript stage={shown.stage} agent={shown.agent} />
+							)}
+							{latest && (
+								<FeedbackBox run={run} draft={draft} onDraft={setDraft} />
 							)}
 						</Fragment>
 					);
