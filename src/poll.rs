@@ -9,8 +9,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use crate::azure::{Board, Scope};
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
+use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
 use crate::tracker_writes;
 use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
@@ -31,7 +32,7 @@ pub enum Status {
 #[serde(rename_all = "camelCase")]
 pub struct PollResult {
     #[serde(skip)]
-    tracker_url: String,
+    tracker: Tracker,
     /// Counts `replace` calls, so a poll that began before one is dropped as outdated.
     #[serde(skip)]
     replaced: u64,
@@ -47,9 +48,9 @@ impl PollResult {
         self.plots.contains(&Some(number))
     }
 
-    fn waiting(tracker_url: &str, plots: Plots) -> PollResult {
+    fn waiting(tracker: Tracker, plots: Plots) -> PollResult {
         PollResult {
-            tracker_url: tracker_url.into(),
+            tracker,
             replaced: 0,
             status: Status::Waiting,
             work_items: None,
@@ -79,20 +80,20 @@ fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
 }
 
 /// Polls one project until it is gone. The sleep follows the poll, so polls never overlap.
-pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
-    let poll = PollResult::waiting(tracker_url, state.plots(id));
+pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
+    let poll = PollResult::waiting(tracker, state.plots(id));
     state.polls.lock().unwrap().insert(id, poll);
     let repoll = Arc::new(Notify::new());
     state.repoll.lock().unwrap().insert(id, repoll.clone());
     let state = state.clone();
     tokio::spawn(async move {
-        while let Some(tracker_url) = state.tracker_url(id) {
+        while let Some(tracker) = state.tracker(id) {
             let replaced = replaced(&state, id);
-            let result = read_issues(&tracker_url).await;
+            let result = tracker.read_all(&kept(&state, id)).await;
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
-            if record(&state, id, &tracker_url, replaced, result) {
+            if record(&state, id, &tracker, replaced, result) {
                 tokio::select! {
                     () = tokio::time::sleep(state.poll_interval) => {}
                     () = repoll.notified() => {}
@@ -102,10 +103,16 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
     });
 }
 
-/// For a new Tracker URL: the plots go, and the next poll starts at once.
-pub fn reset(state: &AppState, id: i64, tracker_url: &str) {
+/// For a new tracker scope: the next poll starts at once. The plots go, unless only the iteration
+/// is new: what is planted then stays until it is done, as it does when a sprint ends.
+pub fn reset(state: &AppState, id: i64, tracker: Tracker, keep_plots: bool) {
     let mut polls = state.polls.lock().unwrap();
-    let poll = PollResult::waiting(tracker_url, vec![None]);
+    let plots = if keep_plots {
+        state.plots(id)
+    } else {
+        vec![None]
+    };
+    let poll = PollResult::waiting(tracker, plots);
     store_plots(state, id, &poll.plots);
     polls.insert(id, poll);
     if let Some(repoll) = state.repoll.lock().unwrap().get(&id) {
@@ -130,17 +137,17 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
     }
 }
 
-/// After a failed poll the last work items stay. A poll of an old Tracker URL is dropped.
+/// After a failed poll the last work items stay. A poll of an old tracker scope is dropped.
 /// `false` when a `replace` outdated the poll, so the project needs a new read at once.
 fn record(
     state: &AppState,
     id: i64,
-    tracker_url: &str,
+    tracker: &Tracker,
     replaced: Option<u64>,
     work_items: Result<Vec<WorkItem>, String>,
 ) -> bool {
     let mut polls = state.polls.lock().unwrap();
-    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker_url == tracker_url) else {
+    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker == *tracker) else {
         return true;
     };
     if Some(poll.replaced) != replaced {
@@ -169,6 +176,13 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
+/// The planted work items, which an Azure DevOps poll reads even when they have left the scope.
+fn kept(state: &AppState, id: i64) -> Vec<i64> {
+    let polls = state.polls.lock().unwrap();
+    let plots = polls.get(&id).into_iter().flat_map(|p| &p.plots);
+    plots.copied().flatten().collect()
+}
+
 /// Derives again after a run changed, with the tracker facts at hand.
 pub fn refresh(state: &AppState, id: i64) {
     if let Some(poll) = state.polls.lock().unwrap().get_mut(&id) {
@@ -178,9 +192,9 @@ pub fn refresh(state: &AppState, id: i64) {
 }
 
 /// Swaps in fresh facts of one work item. `None` is Hidden. The caller refreshes.
-pub fn replace(state: &AppState, id: i64, tracker_url: &str, number: i64, item: Option<WorkItem>) {
+pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: Option<WorkItem>) {
     let mut polls = state.polls.lock().unwrap();
-    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker_url == tracker_url) else {
+    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker == *tracker) else {
         return;
     };
     poll.replaced += 1;
@@ -205,43 +219,81 @@ pub async fn refresh_one(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let url = state
-        .tracker_url(id)
+    let tracker = state
+        .tracker(id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
-    let tracker = Tracker::of(&url).map_err(failed)?;
     // A run that ended during the read brought newer facts, so read again.
     let item = loop {
         let before = replaced(&state, id);
-        let item = tracker.read_issue(number).await.map_err(failed)?;
+        let item = tracker
+            .read_one(number, &kept(&state, id))
+            .await
+            .map_err(failed)?;
         if replaced(&state, id) == before {
             break item;
         }
     };
-    replace(&state, id, &url, number, item);
+    replace(&state, id, &tracker, number, item);
     refresh(&state, id);
     Ok(Json(json!({})))
 }
 
-pub struct Tracker {
+/// The tracker scope that a project reads.
+#[derive(Clone, PartialEq)]
+pub enum Tracker {
+    GitHub(Repo),
+    AzureDevOps(Board),
+}
+
+impl Tracker {
+    /// `None` is a Tracker URL that no save lets through.
+    pub fn of(project: &Project) -> Option<Tracker> {
+        Tracker::at(&project.tracker, &project.tracker_url, &project.scope)
+    }
+
+    pub fn at(tracker: &str, url: &str, scope: &Scope) -> Option<Tracker> {
+        if tracker == "azure_devops" {
+            Board::of(url, scope.clone()).map(Tracker::AzureDevOps)
+        } else {
+            Repo::of(url).map(Tracker::GitHub)
+        }
+    }
+
+    async fn read_all(&self, kept: &[i64]) -> Result<Vec<WorkItem>, String> {
+        match self {
+            Tracker::GitHub(repo) => repo.read_issues().await,
+            Tracker::AzureDevOps(board) => board.read(kept, None).await,
+        }
+    }
+
+    /// `None` is Hidden, or outside the scope.
+    async fn read_one(&self, number: i64, kept: &[i64]) -> Result<Option<WorkItem>, String> {
+        match self {
+            Tracker::GitHub(repo) => repo.read_issue(number).await,
+            Tracker::AzureDevOps(board) => Ok(board.read(kept, Some(number)).await?.pop()),
+        }
+    }
+}
+
+/// A GitHub repository, as the tracker of a project or of a run.
+#[derive(Clone, PartialEq)]
+pub struct Repo {
     owner: String,
     name: String,
 }
 
-impl Tracker {
-    pub fn of(tracker_url: &str) -> Result<Tracker, String> {
-        host_and_path(tracker_url)
-            .and_then(|(_, repo)| {
-                let (owner, name) = repo.split_once('/')?;
-                Some(Tracker {
-                    owner: owner.into(),
-                    name: name.into(),
-                })
-            })
-            .ok_or_else(|| "unreadable tracker URL".into())
+impl Repo {
+    pub fn of(tracker_url: &str) -> Option<Repo> {
+        let (_, repo) = host_and_path(tracker_url)?;
+        let (owner, name) = repo.split_once('/')?;
+        Some(Repo {
+            owner: owner.into(),
+            name: name.into(),
+        })
     }
 
-    pub fn repo(&self) -> String {
+    pub fn path(&self) -> String {
         format!("{}/{}", self.owner, self.name)
     }
 
@@ -254,6 +306,12 @@ impl Tracker {
         args.extend(options);
         args.extend(["-f", &owner, "-f", &name, "-f", &operation, "-f", &query]);
         gh(&args).await
+    }
+
+    // shortcut: a full read of every issue each poll (1 GraphQL point per 100 issues), no changed-since; fine for one dev's repos.
+    async fn read_issues(&self) -> Result<Vec<WorkItem>, String> {
+        let out = self.query("Issues", &["--paginate", "--slurp"]).await?;
+        from_pages(&out).map_err(|e| format!("unexpected poll output: {e}"))
     }
 
     /// `None` is Hidden.
@@ -269,7 +327,7 @@ impl Tracker {
             eprintln!("tracker writes are off, skipped on #{number}: {change:?}");
             return Ok(false);
         }
-        let (number, repo) = (number.to_string(), self.repo());
+        let (number, repo) = (number.to_string(), self.path());
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
         let edited = gh(&args).await.map(|_| true);
@@ -277,14 +335,6 @@ impl Tracker {
         tokio::time::sleep(Duration::from_secs(1)).await;
         edited
     }
-}
-
-// shortcut: a full read of every issue each poll (1 GraphQL point per 100 issues), no changed-since; fine for one dev's repos.
-async fn read_issues(tracker_url: &str) -> Result<Vec<WorkItem>, String> {
-    let out = Tracker::of(tracker_url)?
-        .query("Issues", &["--paginate", "--slurp"])
-        .await?;
-    from_pages(&out).map_err(|e| format!("unexpected poll output: {e}"))
 }
 
 #[cfg(test)]
@@ -295,15 +345,17 @@ mod tests {
     fn a_poll_that_began_before_a_replace_is_dropped() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO);
-        let poll = PollResult::waiting("url", vec![None]);
+        let url = "https://github.com/acme/widgets";
+        let tracker = Tracker::GitHub(Repo::of(url).unwrap());
+        let poll = PollResult::waiting(tracker.clone(), vec![None]);
         state.polls.lock().unwrap().insert(1, poll);
         let status = || state.polls.lock().unwrap()[&1].status;
 
-        replace(&state, 1, "url", 41, None);
-        assert!(!record(&state, 1, "url", Some(0), Ok(vec![])));
+        replace(&state, 1, &tracker, 41, None);
+        assert!(!record(&state, 1, &tracker, Some(0), Ok(vec![])));
         assert!(status() == Status::Waiting);
 
-        assert!(record(&state, 1, "url", Some(1), Ok(vec![])));
+        assert!(record(&state, 1, &tracker, Some(1), Ok(vec![])));
         assert!(status() == Status::Ok);
     }
 }

@@ -319,7 +319,11 @@ function PaneTabs({
 			</Tabs.List>
 			<Tabs.Panel value="overview">
 				{item?.body.trim() ? (
-					<ItemContent body={item.body} url={item.url} />
+					<ItemContent
+						body={item.body}
+						format={item.bodyFormat}
+						url={item.url}
+					/>
 				) : (
 					<p>{item ? "The tracker holds no description." : missing}</p>
 				)}
@@ -427,7 +431,8 @@ export function DetailPane({
 						) : (
 							`#${number}`
 						)}
-						{item && ` · owner ${item.assignees.join(", ") || "nobody"}`}
+						{item &&
+							` · ${item.kind} · owner ${item.assignees.join(", ") || "nobody"}`}
 					</small>
 					<Dialog.Title>{item?.title ?? `#${number}`}</Dialog.Title>
 					<div className="pane-actions">
