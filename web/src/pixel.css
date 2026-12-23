@@ -65,7 +65,7 @@ a {
 	gap: 12px;
 	align-items: center;
 	width: max-content;
-	max-width: 90vw;
+	max-width: 90%;
 	padding: 8px 12px;
 	background: #ffc266;
 	border: 3px solid var(--ink);
@@ -226,8 +226,11 @@ button.place:enabled {
 	bottom: 16px;
 	left: 50%;
 	display: flex;
+	flex-wrap: wrap;
 	gap: 10px;
 	align-items: center;
+	width: max-content;
+	max-width: 100%;
 	padding: 10px;
 	white-space: nowrap;
 	background: var(--wood);
@@ -506,6 +509,17 @@ textarea.pixel-input {
 	border-right: 4px solid var(--ink);
 	border-left: 0;
 	box-shadow: 8px 0 0 rgb(0 0 0 / 20%);
+}
+
+/* The farm gives up the inbox's width, and the inbox fills it from outside the farm's left edge. */
+.farm:has(.pane.pinned) {
+	margin-left: 360px;
+}
+
+.pane.inbox.pinned {
+	left: -360px;
+	width: 360px;
+	box-shadow: none;
 }
 
 .pane.inbox .cards {

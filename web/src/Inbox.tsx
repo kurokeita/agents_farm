@@ -168,6 +168,8 @@ export function InboxEntries({
 
 export function InboxPanel({
 	open,
+	pinned,
+	onPin,
 	entries,
 	container,
 	focusEntry,
@@ -175,6 +177,9 @@ export function InboxPanel({
 	onOpen,
 }: {
 	open: boolean;
+	/** Beside the farm, which stays usable, instead of over it. */
+	pinned: boolean;
+	onPin: (pinned: boolean) => void;
 	entries: InboxEntry[];
 	container: RefObject<HTMLElement | null>;
 	/** The entry that gets the focus when the panel returns from the detail pane. */
@@ -182,6 +187,37 @@ export function InboxPanel({
 	onClose: () => void;
 	onOpen: OpenItem;
 }) {
+	const contents = (
+		<>
+			<div className="pane-actions">
+				{pinned ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
+				<Button
+					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
+					onClick={() => onPin(!pinned)}
+				>
+					{pinned ? "Unpin" : "Pin"}
+				</Button>
+			</div>
+			<InboxEntries entries={entries} onOpen={onOpen} />
+			<Button className="pixel-button" onClick={onClose}>
+				Close the inbox
+			</Button>
+		</>
+	);
+	if (pinned) {
+		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
+		return (
+			<aside
+				className="pane inbox pinned"
+				aria-label="Inbox"
+				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
+				aria-live="off"
+				tabIndex={-1}
+			>
+				{contents}
+			</aside>
+		);
+	}
 	return (
 		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>
@@ -192,11 +228,7 @@ export function InboxPanel({
 						document.getElementById(openId(focusEntry)) ?? true
 					}
 				>
-					<Dialog.Title>Inbox</Dialog.Title>
-					<InboxEntries entries={entries} onOpen={onOpen} />
-					<Button className="pixel-button" onClick={onClose}>
-						Close the inbox
-					</Button>
+					{contents}
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>

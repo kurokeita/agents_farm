@@ -15,6 +15,8 @@ import {
 
 type Panel = "seeds" | "warehouse" | "inbox";
 
+const INBOX_PINNED = "inboxPinned";
+
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
 	const projects = useFarm((s) => s.farm.projects);
@@ -39,6 +41,22 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const openPanel = (next: Panel) => {
 		setLastOpened(undefined);
 		setPanel(next);
+	};
+	const [inboxPinned, setInboxPinned] = useState(() => {
+		try {
+			return localStorage.getItem(INBOX_PINNED) !== null;
+		} catch {
+			return false; // The browser blocks site data.
+		}
+	});
+	const pinInbox = (pinned: boolean) => {
+		setInboxPinned(pinned);
+		try {
+			if (pinned) localStorage.setItem(INBOX_PINNED, "true");
+			else localStorage.removeItem(INBOX_PINNED);
+		} catch {
+			// The browser blocks site data, so the pin lasts until a reload.
+		}
 	};
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
@@ -104,6 +122,28 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				)}
 			</header>
 			<main ref={main} className="farm">
+				<InboxPanel
+					open={shownPanel === "inbox"}
+					pinned={inboxPinned && wasLive}
+					onPin={(pinned) => {
+						pinInbox(pinned);
+						// Unpinned, it stays open over the farm.
+						setPanel(pinned ? null : "inbox");
+					}}
+					entries={inbox}
+					container={main}
+					focusEntry={lastOpened}
+					onClose={() => {
+						pinInbox(false);
+						// Another panel may wait behind the detail pane.
+						setPanel((panel) => (panel === "inbox" ? null : panel));
+					}}
+					onOpen={(id, project, workItem) => {
+						setPanel(inboxPinned ? null : "inbox");
+						setLastOpened(id);
+						navigate(`/projects/${project}/work-items/${workItem}`);
+					}}
+				/>
 				{!live && (
 					<div className="banner" role="status">
 						Reconnecting to the factory…
@@ -174,17 +214,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</a>
 				</footer>
 			</main>
-			<InboxPanel
-				open={shownPanel === "inbox"}
-				entries={inbox}
-				container={main}
-				focusEntry={lastOpened}
-				onClose={() => setPanel(null)}
-				onOpen={(id, project, workItem) => {
-					setLastOpened(id);
-					navigate(`/projects/${project}/work-items/${workItem}`);
-				}}
-			/>
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
