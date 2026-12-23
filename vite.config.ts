@@ -17,7 +17,6 @@ export default defineConfig({
 		String(vitePort),
 	),
 	plugins: [react()],
-	build: { outDir: "dist", emptyOutDir: true },
 	server: {
 		port: vitePort,
 		strictPort: true,
