@@ -107,10 +107,10 @@ function signText(item: WorkItem, label: string, waitingOnDev: boolean) {
 	return item.state === "working" ? `${label} · no agent` : label;
 }
 
-/** `itemsWaitingOnDev` holds work item numbers. */
+/** `itemsWaitingOnDev` holds work item numbers, and null for what is about no work item. */
 export function plotViews(
 	poll: Poll | undefined,
-	itemsWaitingOnDev: number[],
+	itemsWaitingOnDev: (number | null)[],
 ): PlotView[] {
 	return (poll?.plots ?? [null]).map((number) => {
 		if (number === null) return null;

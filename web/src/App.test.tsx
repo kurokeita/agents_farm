@@ -11,6 +11,7 @@ import { App } from "./App";
 import { gadgets, item, jsonPost, widgets } from "./fixtures";
 import {
 	type Farmhands,
+	type NoticeEntry,
 	type Poll,
 	type Project,
 	useFarm,
@@ -24,6 +25,7 @@ beforeEach(() => {
 	useFarm.setState({
 		live: true,
 		farm: { farmhands, polls: {}, projects: [] },
+		inbox: [],
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -400,6 +402,32 @@ test("the rest bed's sign counts the farmhands that are free across every farm",
 	});
 	render(<App reconnect={() => {}} />);
 	expect(screen.getByText("Rest bed · 10 of 12")).toBeVisible();
+});
+
+test("the Notice of a finished run marks its own plot as waiting on you", () => {
+	const notice: NoticeEntry = {
+		id: 5,
+		project: 1,
+		workItem: 40,
+		run: 3,
+		stage: "summary",
+		agent: 9,
+		createdAt: 0,
+		title: "Run finished",
+		body: "Opened it.",
+		kind: "notice",
+		reason: "run finished",
+		actions: ["dismiss"],
+	};
+	const ofAnotherProject = { ...notice, id: 6, project: 2, workItem: 41 };
+	useFarm.setState({ inbox: [notice, ofAnotherProject] });
+	polled([workItem(40, "drafted"), workItem(41, "drafted")], "ok", [40, 41]);
+	const signs = [...document.querySelectorAll(".plot-sign")];
+	expect(signs.map((sign) => sign.classList.contains("warn"))).toEqual([
+		true,
+		false,
+	]);
+	expect(signs[0]).toHaveTextContent("Drafted · waiting on you");
 });
 
 test.each([

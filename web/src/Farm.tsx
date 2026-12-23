@@ -22,7 +22,7 @@ import {
 	sceneHeight,
 	shedAt,
 } from "./scene";
-import type { Farmhands, Poll } from "./store";
+import { type Farmhands, type Poll, useFarm } from "./store";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 function onMotionChange(changed: () => void) {
@@ -60,6 +60,7 @@ export function Farm({
 	onOpenItem: (number: number) => void;
 }) {
 	const { limit } = farmhands;
+	const inbox = useFarm((s) => s.inbox);
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const farmhandCanvas = useRef<HTMLCanvasElement>(null);
 	const scene = useRef<Scene | null>(null);
@@ -74,16 +75,20 @@ export function Farm({
 		[joinedPhases, still],
 	);
 	const plots = useMemo(() => {
-		const waitingOnDev = farmhands.busy
-			.filter((b) => b.project === project && b.waitingOnDev)
-			.map((b) => b.workItem);
+		// The dev's own Pause leaves no inbox entry, and a finished run with a Notice has no farmhand.
+		const waitingOnDev = [
+			...farmhands.busy.filter((b) => b.waitingOnDev),
+			...inbox,
+		]
+			.filter((of) => of.project === project)
+			.map((of) => of.workItem);
 		const views: (PlotView | undefined)[] = plotViews(poll, waitingOnDev);
 		while (views.length < phases.length) views.push(null);
 		return views.map((view, i) => {
 			if (phases[i] === "unbuilt" || phases[i] === "gone") return undefined;
 			return phases[i] === "unplanted" ? null : view;
 		});
-	}, [poll, phases, farmhands, project]);
+	}, [poll, phases, farmhands, inbox, project]);
 	const height = sceneHeight(plots.length, limit);
 
 	useEffect(() => {
