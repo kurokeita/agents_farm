@@ -91,7 +91,8 @@ a {
 	transform: translate(3px, 3px);
 }
 
-.pixel-button:disabled {
+.pixel-button:disabled,
+.pixel-option[data-disabled] {
 	cursor: default;
 	opacity: 0.4;
 }
@@ -376,11 +377,6 @@ textarea.pixel-input {
 .pixel-option:focus-visible {
 	outline: 3px dashed var(--ink);
 	outline-offset: -3px;
-}
-
-.pixel-option[data-disabled] {
-	cursor: default;
-	opacity: 0.4;
 }
 
 .menu-note {
