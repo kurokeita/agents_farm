@@ -1,0 +1,101 @@
+import { Button } from "@base-ui/react/button";
+import { Field } from "@base-ui/react/field";
+import {
+	type Dispatch,
+	type FormEvent,
+	type SetStateAction,
+	useId,
+	useState,
+} from "react";
+import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
+import { type Run, sendFeedback } from "./store";
+
+const UNREAD: Record<Run["state"], string> = {
+	running: "Not read yet: the agent reads it after its current step",
+	paused: "Not read yet: it goes into the next prompt",
+	stopped: "No agent read this",
+	finished: "No agent read this",
+};
+
+export function FeedbackBox({
+	run,
+	draft,
+	onDraft,
+}: {
+	run: Run;
+	draft: string;
+	onDraft: Dispatch<SetStateAction<string>>;
+}) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const unreadLabel = useId();
+	const blocked = busy || !draft.trim();
+
+	async function send(now: boolean) {
+		if (blocked) return;
+		setBusy(true);
+		const failure = await sendFeedback(run.id, draft, now);
+		setError(failure);
+		setBusy(false);
+		if (!failure) onDraft((current) => (current === draft ? "" : current));
+	}
+
+	function submit(event: FormEvent) {
+		event.preventDefault();
+		send(false);
+	}
+
+	return (
+		<div className="feedback">
+			{run.feedback.length > 0 && (
+				<>
+					<small id={unreadLabel}>{UNREAD[run.state]}</small>
+					<ul aria-labelledby={unreadLabel}>
+						{run.feedback.map((text, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: two messages can hold the same text
+							<li key={index}>{text}</li>
+						))}
+					</ul>
+				</>
+			)}
+			{run.state === "running" || run.state === "paused" ? (
+				<form ref={passFocusOn} onSubmit={submit}>
+					<Field.Root className="field">
+						<Field.Label>Feedback</Field.Label>
+						<Field.Control
+							className="pixel-input"
+							value={draft}
+							onValueChange={onDraft}
+						/>
+					</Field.Root>
+					<div className="pane-actions">
+						<Button
+							type="submit"
+							className="pixel-button tiny"
+							disabled={blocked}
+							focusableWhenDisabled
+						>
+							Send
+						</Button>
+						{run.state === "running" && (
+							<span ref={passFocusOn}>
+								<Button
+									className="pixel-button tiny"
+									disabled={blocked}
+									focusableWhenDisabled
+									onClick={() => send(true)}
+								>
+									Interrupt now
+								</Button>
+							</span>
+						)}
+					</div>
+				</form>
+			) : (
+				<small>This run has ended and takes no feedback.</small>
+			)}
+			<FormError error={error} />
+		</div>
+	);
+}

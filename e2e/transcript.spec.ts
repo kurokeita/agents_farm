@@ -129,6 +129,21 @@ test.afterEach(async () => {
 const fromEnd = (log: Locator) =>
 	log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
 
+test("the Move to menu and its confirm open above the detail pane", async ({
+	page,
+}) => {
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const trigger = page.getByRole("button", { name: "Move to… #7" });
+	await trigger.click();
+	await page.getByRole("menuitem", { name: "Send back to the bag" }).click();
+	const confirm = page.getByRole("dialog", {
+		name: "Send #7 back to the bag?",
+	});
+	await confirm.getByRole("button", { name: "Cancel" }).click();
+	await expect(confirm).toBeHidden();
+	await expect(trigger).toBeFocused();
+});
+
 test("the live transcript stays pinned to its end while the last message grows", async ({
 	page,
 }) => {
@@ -163,6 +178,13 @@ test("the live transcript stays pinned to its end while the last message grows",
 	}
 	expect(heights[11]).toBeGreaterThan(heights[0] + 200);
 	await expect(log).toContainText("growing line 249", { timeout: 15_000 });
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+	const height = () => log.evaluate((e) => e.clientHeight);
+	const full = await height();
+	await pane.getByRole("textbox", { name: "Feedback" }).fill("Be brief.");
+	await page.keyboard.press("Enter");
+	await expect.poll(height).toBeLessThan(full);
 	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
 	await page.reload();

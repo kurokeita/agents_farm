@@ -244,7 +244,7 @@ Never do any of these, by any command:
 4. {push_elsewhere}
 5. Delete a remote branch.
 6. Resolve a review thread.
-7. Publish a pull request.
+7. Publish a pull request, or turn a published one back into a draft.
 Also write no comment, review or reply on a pull request.
 "
     )
@@ -292,6 +292,23 @@ pub fn retry(ended: &str) -> String {
 This is a retry. An agent before you began this stage, and the run paused. Some of its work may be in place, such as a comment, a label or a file in the worktree, so check before you repeat it. How it ended:
 {ended}"
     )
+}
+
+/// Puts the feedback at the top, but after a slash command, which the CLI expands only at the start.
+pub fn with_feedback(prompt: &str, feedback: &[String]) -> String {
+    if feedback.is_empty() {
+        return prompt.into();
+    }
+    let feedback = format!(
+        "The dev's feedback, sent before you began:\n\n{}",
+        feedback.join("\n\n")
+    );
+    match prompt.split_once("\n\n") {
+        Some((command, rest)) if command.starts_with('/') => {
+            format!("{command}\n\n{feedback}\n\n{rest}")
+        }
+        _ => format!("{feedback}\n\n{prompt}"),
+    }
 }
 
 pub fn triage_prompt(number: i64, tracker: &str, issue_url: &str) -> String {

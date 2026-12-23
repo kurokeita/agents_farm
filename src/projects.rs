@@ -16,15 +16,17 @@ use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
+use crate::feedback::{self, Message};
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::runs::{self, Halt, Planting, SetupAgain};
 use crate::tracker_writes;
+use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting or asked, setups, then db, freed_farmhands or halts.
+// Lock order: polls, planting, asked or listeners, setups, moving, then db, freed_farmhands or halts.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -36,6 +38,8 @@ pub struct AppState {
     pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// Each run start whose tracker writes are still on their way, by project and work item.
     pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
+    /// The same for each move, with the state it leads to once that is known.
+    pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
     /// Each worktree setup that the dev runs again, by project and work item.
     pub setups: Mutex<BTreeMap<(i64, i64), SetupAgain>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
@@ -44,6 +48,9 @@ pub struct AppState {
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
     /// Ends the live agent of a run, by run.
     pub halts: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Halt>>>,
+    /// Takes the dev's feedback to the live agent of a run, by run.
+    // shortcut: one agent per run, until a stage has several agents at once.
+    pub listeners: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Message>>>,
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,
@@ -58,6 +65,8 @@ impl AppState {
     ) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
+        db.execute_batch(feedback::TABLE)
+            .expect("create feedback table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -107,10 +116,12 @@ impl AppState {
             polls: Mutex::default(),
             repoll: Mutex::default(),
             planting: Mutex::default(),
+            moving: Mutex::default(),
             setups: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
+            listeners: Mutex::default(),
             poll_interval,
             grace,
         });

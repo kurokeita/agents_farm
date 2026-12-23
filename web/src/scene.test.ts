@@ -55,6 +55,27 @@ test("a triage run shows the triage crop, pending until its writes are through",
 	]);
 });
 
+test("a work item on its way back to the bag keeps its plot until its writes are through", () => {
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [5],
+			runs: {},
+			workItems: [{ ...workItem(5, "new"), pending: true }],
+		},
+		[],
+	);
+	expect(views).toEqual([
+		{
+			step: null,
+			title: "#5",
+			state: "Writing to tracker…",
+			faded: false,
+			waitingOnDev: false,
+		},
+	]);
+});
+
 test("each plot shows the growth step and the sign of its own work item", () => {
 	const views = plotViews(
 		{
@@ -88,6 +109,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		interrupted: false,
 		lastEventAt: null,
 		port: null,
+		feedback: [],
 	});
 	const views = plotViews(
 		{

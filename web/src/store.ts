@@ -40,6 +40,8 @@ export type Run = {
 	lastEventAt: number | null;
 	/** Where the run's app listens, or null when its worktree has no setup. */
 	port: number | null;
+	/** What the dev sent and no agent has read, oldest first. */
+	feedback: string[];
 };
 
 export type WorkItem = {
@@ -211,13 +213,22 @@ export async function request<T>(
 	}
 }
 
+export type MoveAction =
+	| "ready-for-agent"
+	| "ready-for-human"
+	| "new"
+	| "publish"
+	| "unpublish"
+	| "send-back";
+
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: "triage" | "work" | "refresh",
+	command: "triage" | "work" | "refresh" | "move",
+	data: { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
-	return (await request(url, "POST", {})).error;
+	return (await request(url, "POST", data)).error;
 }
 
 export const commandRun = async (
@@ -225,6 +236,9 @@ export const commandRun = async (
 	command: RunCommand,
 	data: { note?: string },
 ) => (await request(`/api/runs/${run}/${command}`, "POST", data)).error;
+
+export const sendFeedback = async (run: number, text: string, now: boolean) =>
+	(await request(`/api/runs/${run}/feedback`, "POST", { text, now })).error;
 
 export const answerQuestion = async (entry: number, answers: string[]) =>
 	(await request(`/api/inbox/${entry}/answer`, "POST", { answers })).error;
