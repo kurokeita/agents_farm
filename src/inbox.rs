@@ -92,7 +92,7 @@ pub const SETUP_FAILED: &str = "setup failed";
 /// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
-        "failed" | "blocked" => &["retry", "stop"],
+        "failed" | "blocked" | "missing skill" => &["retry", "stop"],
         RUN_FINISHED | SETUP_FAILED => &["dismiss"],
         _ => &[],
     }

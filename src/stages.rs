@@ -6,6 +6,8 @@ use crate::agent::PORT_VARIABLE;
 use crate::stream::Outcome;
 use crate::work_items::State;
 
+const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
     Triage,
@@ -61,6 +63,16 @@ impl Stage {
         matches!(self, Stage::Triage | Stage::Verify)
     }
 
+    /// The one its prompt invokes, as the CLI's `init` event lists it.
+    pub fn skill(self) -> Option<&'static str> {
+        match self {
+            Stage::Triage => Some(TRIAGE_SKILL),
+            Stage::Implement => Some("mattpocock-skills:implement"),
+            Stage::Simplify => Some("simplify"),
+            Stage::Setup | Stage::Verify | Stage::DraftPr | Stage::Summary => None,
+        }
+    }
+
     /// A read-only agent cannot write its outcome file, so it reports in its last message.
     pub fn is_read_only(self) -> bool {
         self == Stage::Triage
@@ -106,19 +118,19 @@ impl Work<'_> {
             ..
         } = self;
         let issue = format!("issue #{number} of {tracker} ({issue_url})");
+        let command = stage
+            .skill()
+            .map(|skill| format!("/{skill} "))
+            .unwrap_or_default();
         let opening = match stage {
             Stage::Setup => format!(
                 "/{} Set up this worktree, and do nothing else.\n\nYou",
                 self.setup_skill
             ),
-            Stage::Implement => {
-                format!(
-                    "/mattpocock-skills:implement Implement {issue}, and only that issue.\n\nYou"
-                )
-            }
+            Stage::Implement => format!("Implement {issue}, and only that issue.\n\nYou"),
             Stage::Simplify => {
                 format!(
-                    "/simplify Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
+                    "Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
                 )
             }
             _ => "You".into(),
@@ -136,7 +148,7 @@ impl Work<'_> {
             None => String::new(),
         };
         format!(
-            "{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
+            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
@@ -320,7 +332,7 @@ pub fn with_feedback(prompt: &str, feedback: &[String]) -> String {
 
 pub fn triage_prompt(number: i64, tracker: &str, issue_url: &str) -> String {
     format!(
-        "/mattpocock-skills:triage Triage issue #{number} of {tracker} ({issue_url}), and only that issue.
+        "/{TRIAGE_SKILL} Triage issue #{number} of {tracker} ({issue_url}), and only that issue.
 
 You are the triage agent of a factory run. The dev reads and answers only what you ask with the AskUserQuestion tool. These rules win over the skill's own text.
 

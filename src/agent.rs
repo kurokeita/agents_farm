@@ -235,11 +235,13 @@ pub struct Handlers<'a> {
 }
 
 /// `halt` resolves when the dev wants the agent to end. An agent that is still alive `grace` later
-/// is left for the caller to kill, as is one that a host error leaves behind.
+/// is left for the caller to kill, as is one that lacks `skill` or that a host error leaves behind.
 /// `None` is a good end without structured output.
+#[expect(clippy::too_many_arguments)]
 pub async fn converse(
     child: &mut Child,
     prompt: &str,
+    mut skill: Option<&str>,
     mut log: tokio::fs::File,
     handlers: Handlers<'_>,
     mut feedback: mpsc::UnboundedReceiver<Message>,
@@ -326,6 +328,19 @@ pub async fn converse(
         }
         match parsed {
             Line::Events(events) => forward(events),
+            Line::Init { skills } => {
+                // Every turn sends another one. Taken, so only the first is checked. A paused agent
+                // is ending already, and its Resume is checked again.
+                if let Some(skill) = skill.take()
+                    && deadline.is_none()
+                    && !skills.iter().any(|loaded| loaded == skill)
+                {
+                    outcome = Some(Ok(Some(Outcome::missing_skill(skill))));
+                    // Out of `stdin`, so the outcome counts, but open until the caller's kill.
+                    child.stdin = stdin.take();
+                    break "none, since its skill is missing".into();
+                }
+            }
             Line::Read { uuid, events } => {
                 if unread.remove(&uuid) {
                     read(&uuid);
@@ -373,6 +388,8 @@ pub async fn converse(
         }
         line.clear();
     };
+    // Open until the caller's kill: an agent that dies of a closed pipe leaves its children behind.
+    child.stdout = Some(stdout.into_inner());
     match outcome {
         // An agent that ended with stdin still open did not get to the end of its last turn.
         Some(outcome) if stdin.is_none() => outcome,

@@ -9,6 +9,9 @@ pub enum Status {
     Failed,
     /// By the dev's Pause or Stop. An agent never reports it.
     Interrupted,
+    /// An agent never reports it. Only the Notice tells it from a failure.
+    #[serde(rename(serialize = "failed"), skip_deserializing)]
+    MissingSkill,
 }
 
 impl Status {
@@ -18,6 +21,7 @@ impl Status {
             Status::Blocked => "blocked",
             Status::Failed => "failed",
             Status::Interrupted => "interrupted",
+            Status::MissingSkill => "missing skill",
         }
     }
 }
@@ -38,6 +42,15 @@ impl Outcome {
             summary: summary.into(),
             pull_request: None,
         }
+    }
+
+    pub fn missing_skill(skill: &str) -> Outcome {
+        let summary = format!(
+            "The agent did not load the skill `{skill}`, which this stage needs, so the factory \
+             ended it before it began. Make sure that Claude Code loads the skill in the run's own \
+             worktree, then retry the stage."
+        );
+        Outcome::new(Status::MissingSkill, summary)
     }
 
     pub fn interrupted() -> Outcome {
@@ -120,6 +133,9 @@ pub struct Asking {
 pub enum Line {
     /// Empty for every line the host has no use for, unknown types included.
     Events(Vec<Event>),
+    Init {
+        skills: Vec<String>,
+    },
     Asking(Asking),
     /// A request that never reaches the dev. The agent reads the reason.
     Denied {
@@ -195,6 +211,9 @@ fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
 pub fn parse(line: &[u8]) -> Line {
     let message: Value = serde_json::from_slice(line).unwrap_or_default();
     match message["type"].as_str() {
+        Some("system") if message["subtype"] == "init" => Line::Init {
+            skills: serde_json::from_value(message["skills"].clone()).unwrap_or_default(),
+        },
         Some("user") if message["isReplay"] == true => {
             // Only the dev's feedback has an origin. The prompt goes out without one.
             let from_dev = message["origin"]["kind"] == "human";
@@ -269,6 +288,7 @@ mod tests {
         let mut seen = Vec::new();
         for line in RECORDED.lines() {
             match parse(line.as_bytes()) {
+                Line::Init { skills } => seen.push(format!("loaded {}", skills.join(", "))),
                 Line::Events(events) | Line::Read { events, .. } => {
                     seen.extend(events.into_iter().filter_map(|e| match e {
                         Event::Message { role, .. } => Some(format!("{role} message")),
@@ -288,6 +308,7 @@ mod tests {
         assert_eq!(
             seen,
             [
+                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify",
                 "user message",
                 "call Read",
                 "result, error false",
