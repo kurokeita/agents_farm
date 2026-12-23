@@ -575,6 +575,10 @@ impl Board {
 
     /// Leaves an assignment to anyone else alone, such as one made during the run.
     pub async fn release(&self, number: i64) -> Result<(), String> {
+        // Before the read, so a Stop with nothing to write cannot fail on it.
+        if !tracker_writes::allow(&format!("release the claim on #{number}")) {
+            return Ok(());
+        }
         let unassign = |item: &WorkItem| {
             let is_mine = item.owner == Owner::Mine;
             Some(

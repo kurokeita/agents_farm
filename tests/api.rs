@@ -4848,6 +4848,24 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
     }
 }
 
+#[tokio::test]
+async fn a_run_stops_while_tracker_writes_are_off_and_azure_devops_is_out_of_reach() {
+    let claim = az_update(&["--assigned-to", "me"], &azure_seed("New", "", "me"));
+    let claude = json!({"until": "/never"});
+    let scenario = azure_run_scenario(&azure_seed("New", "", ""), &[claim], &claude);
+    let runs = AzureRuns::start(scenario).await;
+    assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
+    let env_file = runs.fake_file(".env");
+    std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+    runs.farm.host.script(&json!({"az": [], "claude": {}}));
+
+    let path = "/api/runs/1/stop";
+    let (status, body) = send(reqwest::Method::POST, &runs.farm.host, path, &json!({})).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(runs.writes().len(), 1);
+}
+
 /// What a setup script leaves in the worktree on each run: the port that it got.
 const SETUP: &str = "echo \"port $WORKTREE_PORT\" >> setup.log";
 
