@@ -22,6 +22,7 @@ use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::run_settings;
 use crate::runs::{self, Halt, Planting, SetupAgain};
+use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
@@ -70,6 +71,8 @@ impl AppState {
             .expect("create feedback table");
         db.execute_batch(run_settings::TABLE)
             .expect("create run defaults table");
+        db.execute_batch(tab_title::TABLE)
+            .expect("create tab title table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -195,6 +198,7 @@ impl AppState {
             "inbox": self.inbox(),
             "trackerWrites": tracker_writes::are_on(),
             "runDefaults": self.run_defaults(),
+            "tabTitlePrefix": self.tab_title_prefix(),
         })
         .to_string()
     }

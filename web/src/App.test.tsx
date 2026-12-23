@@ -35,6 +35,7 @@ beforeEach(() => {
 		farm: { farmhands, polls: {}, projects: [] },
 		inbox: [],
 		runDefaults,
+		tabTitlePrefix: "Agents Farm",
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -873,6 +874,25 @@ test("the Farmhands pane edits the factory's run defaults, and the next dialog h
 	expect(screen.getByRole("combobox", { name: "Reviewers" })).toHaveTextContent(
 		"1",
 	);
+});
+
+test("the Farmhands pane saves the tab title prefix, and the title shows what the factory stored", async () => {
+	const fetchMock = stubFetch(200, { tabTitlePrefix: "My Farm" });
+	polled([]);
+	fireEvent.click(toolbarButton("Farmhands"));
+	const pane = screen.getByRole("dialog", { name: "Farmhands" });
+	const field = screen.getByRole("textbox", { name: "Tab title prefix" });
+	expect(field).toHaveValue("Agents Farm");
+
+	fireEvent.change(field, { target: { value: " My Farm " } });
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	expect(sentTo(fetchMock, "/api/tab-title-prefix")).toEqual({
+		method: "PUT",
+		body: { tabTitlePrefix: " My Farm " },
+	});
+	expect(document.title).toBe("My Farm ● Widgets");
 });
 
 test("the Farmhands pane opens only once the factory's run defaults are known", () => {

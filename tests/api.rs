@@ -180,6 +180,7 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
             "inbox": [],
             "trackerWrites": true,
             "runDefaults": starting_defaults(),
+            "tabTitlePrefix": "Agents Farm",
         })
     );
     assert_eq!(events[1].0, "heartbeat");
@@ -242,6 +243,29 @@ async fn the_run_defaults_are_one_set_for_the_factory_and_survive_a_restart() {
         .await;
     drop(host);
     assert_eq!(stored(&Host::start(dir.path())).await, changed);
+}
+
+#[tokio::test]
+async fn the_tab_title_prefix_reaches_open_streams_and_survives_a_restart_until_it_is_blank() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(dir.path());
+    for (sent, shown) in [("  My Farm ", "My Farm"), (" \t", "Agents Farm")] {
+        let mut stream = EventStream::open(&host).await;
+        let path = "/api/tab-title-prefix";
+        let body = json!({"tabTitlePrefix": sent});
+        let answer = send(reqwest::Method::PUT, &host, path, &body).await;
+        assert_eq!(answer, (200, json!({"tabTitlePrefix": shown})));
+        let is_shown = |snapshot: &Value| snapshot["tabTitlePrefix"] == shown;
+        stream
+            .find(|name, data| {
+                let snapshot = (name == "snapshot").then(|| serde_json::from_str(data))?;
+                is_shown(&snapshot.unwrap()).then_some(())
+            })
+            .await;
+        drop(host);
+        host = Host::start(dir.path());
+        assert!(is_shown(&snapshot_until(&host, |_| true).await));
+    }
 }
 
 #[tokio::test]

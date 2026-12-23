@@ -31,6 +31,7 @@ mod runs;
 mod setup;
 mod stages;
 mod stream;
+mod tab_title;
 mod tracker_writes;
 mod transcript;
 mod work_items;
@@ -154,6 +155,7 @@ async fn main() {
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
         .route("/api/run-defaults", put(run_settings::save_defaults))
+        .route("/api/tab-title-prefix", put(tab_title::save_prefix))
         .route(
             "/api/projects/{id}/work-items/{number}/triage",
             post(runs::triage),

@@ -148,6 +148,7 @@ export type Snapshot = {
 	inbox: InboxEntry[];
 	trackerWrites: boolean;
 	runDefaults: RunDefaults;
+	tabTitlePrefix: string;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -169,6 +170,7 @@ export const useFarm = create<FarmState>(() => ({
 		judging: { model: "opus", effort: null },
 		doing: { model: "sonnet", effort: null },
 	},
+	tabTitlePrefix: "Agents Farm",
 	live: false,
 	path: location.pathname,
 	drafts: {},
