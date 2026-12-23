@@ -451,6 +451,10 @@ fn tags_without<'a>(item: &'a WorkItem, gone: &[&str]) -> Vec<&'a str> {
     tags.filter(|tag| !gone.contains(tag)).collect()
 }
 
+fn without_ready_tags(item: &WorkItem) -> Value {
+    set_tags(tags_without(item, &item.ready_tags()))
+}
+
 fn first_state<'a>(
     state: Option<&'a String>,
     item: &WorkItem,
@@ -515,8 +519,7 @@ impl Board {
             }
         }
         if !item.ready_tags().is_empty() {
-            let untag =
-                |item: &WorkItem| Some(vec![set_tags(tags_without(item, &item.ready_tags()))]);
+            let untag = |item: &WorkItem| Some(vec![without_ready_tags(item)]);
             written.untagged = true;
             written.untagged = self.patch(item, untag).await?;
         }
@@ -586,7 +589,7 @@ impl Board {
             Action::New => {
                 let untag = |item: &WorkItem| {
                     item.target_of(action)?;
-                    Some(vec![set_tags(tags_without(item, &item.ready_tags()))])
+                    Some(vec![without_ready_tags(item)])
                 };
                 self.patch(item.clone(), untag).await
             }
