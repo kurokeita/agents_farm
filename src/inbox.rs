@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::projects::{AppState, Failure, bad_request, refuse};
+use crate::runs::not_stored;
 use crate::stream::Asking;
 
 // AUTOINCREMENT, so an answer sent late never lands on a newer entry that got the same id.
@@ -268,24 +269,19 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let deleted = state.db.lock().unwrap().execute(
-        "DELETE FROM inbox WHERE id = ?1 AND reason = ?2",
-        params![id, RUN_FINISHED],
-    );
-    match deleted {
-        Ok(0) => Err(refuse(
-            StatusCode::CONFLICT,
-            "This entry cannot be dismissed, or is closed",
-        )),
-        Ok(_) => {
-            let _ = state.changes.send(());
-            Ok(Json(json!({})))
-        }
-        Err(e) => Err(refuse(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("not saved: {e}"),
-        )),
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason = ?2";
+    let deleted = state
+        .db
+        .lock()
+        .unwrap()
+        .execute(delete, params![id, RUN_FINISHED])
+        .map_err(not_stored)?;
+    if deleted == 0 {
+        let message = "This entry cannot be dismissed, or is closed";
+        return Err(refuse(StatusCode::CONFLICT, message));
     }
+    let _ = state.changes.send(());
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]

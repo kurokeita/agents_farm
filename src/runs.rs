@@ -935,7 +935,7 @@ fn not_now() -> Failure {
     refuse(StatusCode::CONFLICT, message)
 }
 
-fn not_stored(e: rusqlite::Error) -> Failure {
+pub fn not_stored(e: rusqlite::Error) -> Failure {
     refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("not saved: {e}"))
 }
 
