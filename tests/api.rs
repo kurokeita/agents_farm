@@ -3324,24 +3324,28 @@ async fn a_paused_setup_script_ends_itself_and_is_retried_not_resumed() {
 
 #[tokio::test]
 async fn a_setup_script_that_ignores_the_pause_is_killed_with_its_children() {
-    let script = "trap '' TERM; sleep 60 & echo \"$$ $!\" > pids; wait";
-    let farm = TriageFarm::with_setup("script", script, json!({})).await;
-    assert_eq!(farm.work().await.0, 200);
-    let pids = || std::fs::read_to_string(farm.worktree().join("pids")).unwrap_or_default();
-    wait_for(|| pids().ends_with('\n')).await;
-    let pids: Vec<Value> = pids()
-        .split_whitespace()
-        .map(|pid| pid.parse::<i64>().unwrap().into())
-        .collect();
-    assert_eq!(pids.len(), 2);
-    assert!(pids.iter().all(is_alive));
+    for script in [
+        "trap '' TERM; sleep 60 & echo \"$$ $!\" > pids; wait",
+        "(trap '' TERM; exec sleep 60) & echo \"$$ $!\" > pids; wait",
+    ] {
+        let farm = TriageFarm::with_setup("script", script, json!({})).await;
+        assert_eq!(farm.work().await.0, 200);
+        let pids = || std::fs::read_to_string(farm.worktree().join("pids")).unwrap_or_default();
+        wait_for(|| pids().ends_with('\n')).await;
+        let pids: Vec<Value> = pids()
+            .split_whitespace()
+            .map(|pid| pid.parse::<i64>().unwrap().into())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        assert!(pids.iter().all(is_alive));
 
-    let asked = std::time::Instant::now();
-    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+        let asked = std::time::Instant::now();
+        assert_eq!(farm.command("pause", &json!({})).await.0, 200);
 
-    assert!(asked.elapsed() >= GRACE, "it got its grace period");
-    farm.until_run_is("paused").await;
-    wait_for(|| !pids.iter().any(is_alive)).await;
+        assert!(asked.elapsed() >= GRACE, "{script} got its grace period");
+        farm.until_run_is("paused").await;
+        wait_for(|| !pids.iter().any(is_alive)).await;
+    }
 }
 
 #[tokio::test]

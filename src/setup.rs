@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::{Child, Command};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::agent::PORT_VARIABLE;
 use crate::projects::run_command;
@@ -34,8 +34,9 @@ pub fn spawn(
         .spawn()
 }
 
-/// When `halt` resolves, the script gets a SIGTERM. One that is still alive `grace` later is left
-/// for the caller to kill.
+/// When `halt` resolves, the script's process group gets a SIGTERM, and `grace` to end before what
+/// is left of it is killed. A script that is itself still alive by then is left for the caller to
+/// kill, with its descendants.
 pub async fn wait(
     child: &mut Child,
     output: &Path,
@@ -48,7 +49,16 @@ pub async fn wait(
             if let Some(pid) = child.id() {
                 let group = format!("-{pid}");
                 let _ = run_command("kill", &["-TERM", "--", &group]).await;
-                let _ = timeout(grace, child.wait()).await;
+                let all_gone = async {
+                    let _ = child.wait().await;
+                    while run_command("kill", &["-0", "--", &group]).await.is_ok() {
+                        sleep(Duration::from_millis(50)).await;
+                    }
+                };
+                // The group keeps its id for as long as it has a member, so this hits no other one.
+                if timeout(grace, all_gone).await.is_err() && child.id().is_none() {
+                    let _ = run_command("kill", &["-KILL", "--", &group]).await;
+                }
             }
             return Ok(Outcome::interrupted());
         }
