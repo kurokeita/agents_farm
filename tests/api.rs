@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -976,7 +977,7 @@ async fn a_new_tracker_url_leaves_the_runs_of_the_old_one_behind() {
     assert_eq!(same_number["agentActive"], false);
     assert_ne!(same_number["state"], "triaging");
     assert_eq!(poll["runs"], json!({}));
-    assert_eq!(busy_farmhands(&farm.host).await, TriageFarm::farmhand(true));
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
 }
 
 #[tokio::test]
@@ -1160,6 +1161,11 @@ impl TriageFarm {
         self.start_run("triage", &run_settings()).await
     }
 
+    async fn plant_item(&self, number: u64) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{number}/triage");
+        send(reqwest::Method::POST, &self.host, &path, &run_settings()).await
+    }
+
     async fn start_run(&self, command: &str, settings: &Value) -> (u16, Value) {
         let path = format!("/api/projects/1/work-items/{TRIAGED}/{command}");
         send(reqwest::Method::POST, &self.host, &path, settings).await
@@ -1167,7 +1173,11 @@ impl TriageFarm {
 
     /// Pause, Stop or Retry stage of the first run.
     async fn command(&self, command: &str, body: &Value) -> (u16, Value) {
-        let path = format!("/api/runs/1/{command}");
+        self.command_of(1, command, body).await
+    }
+
+    async fn command_of(&self, run: u64, command: &str, body: &Value) -> (u16, Value) {
+        let path = format!("/api/runs/{run}/{command}");
         send(reqwest::Method::POST, &self.host, &path, body).await
     }
 
@@ -1196,12 +1206,10 @@ impl TriageFarm {
         .await
     }
 
-    /// With no question open, a farmhand that waits on the dev has a paused run.
+    /// A paused run holds no farmhand.
     async fn until_paused(&self) {
-        snapshot_until(&self.host, |s| {
-            s["farm"]["farmhands"]["busy"] == TriageFarm::farmhand(true)
-        })
-        .await;
+        self.until_run_is("paused").await;
+        assert_eq!(busy_farmhands(&self.host).await, json!([]));
         self.until("triaging", true).await;
     }
 
@@ -1578,6 +1586,133 @@ async fn the_dev_s_own_pause_raises_no_notice_and_the_session_resumes_every_time
     std::fs::remove_file(farm.run_file("agent-1.jsonl")).unwrap();
     let rest = load(3).await;
     assert_eq!(rest["earlier"], second["events"], "a deleted one too");
+}
+
+/// The scenario of `TriageFarm::claimed` with these work items too. Each reads like the triaged one.
+fn claimed_with_items(claude: Value, numbers: std::ops::Range<u64>) -> Value {
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let mut scenario = triage_scenario(seed, &[], claude);
+    let gh = scenario["gh"].as_array_mut().unwrap();
+    let field = |number: u64| json!(format!("number={number}"));
+    let is_the_read = |call: &&Value| call["args"].as_array().unwrap().contains(&field(TRIAGED));
+    let read = gh.iter().find(is_the_read).unwrap().clone();
+    for number in numbers {
+        let mut read = read.clone();
+        let args = read["args"].as_array_mut().unwrap();
+        *args.iter_mut().find(|a| **a == field(TRIAGED)).unwrap() = field(number);
+        let issue = read["stdout"].as_str().unwrap();
+        let (from, to) = (
+            format!("\"number\":{TRIAGED}"),
+            format!("\"number\":{number}"),
+        );
+        read["stdout"] = issue.replace(&from, &to).into();
+        gh.push(read);
+    }
+    scenario
+}
+
+/// Each busy farmhand by its work item.
+async fn farmhands_by_item(host: &Host) -> BTreeMap<u64, u64> {
+    let busy = busy_farmhands(host).await;
+    let busy = busy.as_array().unwrap().iter();
+    busy.map(|b| {
+        (
+            b["workItem"].as_u64().unwrap(),
+            b["farmhand"].as_u64().unwrap(),
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn a_pause_frees_the_farmhand_for_another_run_and_resume_takes_a_free_one() {
+    let scenario = claimed_with_items(json!({"until": "/never"}), 100..101);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+    farm.until_agent_spoke(1).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_paused().await;
+    assert_eq!(farm.plant_item(100).await.0, 200);
+
+    assert_eq!(farmhands_by_item(&farm.host).await, [(100, 0)].into());
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    let both = [(100, 0), (TRIAGED, 1)].into();
+    assert_eq!(farmhands_by_item(&farm.host).await, both);
+    let busy = busy_farmhands(&farm.host).await;
+    let mut busy = busy.as_array().unwrap().iter();
+    let resumed = busy.find(|b| b["workItem"] == TRIAGED).unwrap();
+    assert_eq!(resumed["planted"], false, "it fetches no seed");
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    assert_eq!(farm.command_of(2, "stop", &json!({})).await.0, 200);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    let last_freed = [(TRIAGED, 0)].into();
+    assert_eq!(farmhands_by_item(&farm.host).await, last_freed);
+}
+
+#[tokio::test]
+async fn resume_and_retry_stage_are_refused_while_every_farmhand_is_busy() {
+    let live = json!({"until": "/never"});
+    for (claude, failed) in [(live.clone(), false), (json!({"result": null}), true)] {
+        let farm = TriageFarm::start(&claimed_with_items(claude, 100..113)).await;
+        farm.plant().await;
+        if !failed {
+            farm.until_agent_spoke(1).await;
+            assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+        }
+        farm.until_paused().await;
+        let notices = farm.inbox_of(failed.into()).await;
+        assert_eq!(farm.feedback("Prefer S3.", false).await.0, 200);
+        farm.host
+            .script(&claimed_with_items(live.clone(), 100..113));
+        for number in 100..112 {
+            assert_eq!(farm.plant_item(number).await.0, 200);
+        }
+        let start = farm.plant_item(112).await;
+        assert_eq!(start.0, 409);
+
+        assert_eq!(farm.command("retry", &json!({})).await, start);
+
+        farm.until_run_is("paused").await;
+        farm.until_unread(&["Prefer S3."]).await;
+        assert_eq!(farm.inbox_of(failed.into()).await, notices);
+        assert_eq!(
+            busy_farmhands(&farm.host).await.as_array().unwrap().len(),
+            12
+        );
+        wait_for(|| farm.host.calls("claude").len() == 13).await;
+        assert_eq!(farm.command_of(7, "pause", &json!({})).await.0, 200);
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+        assert_eq!(farmhands_by_item(&farm.host).await[&TRIAGED], 5);
+        farm.inbox_of(0).await;
+        wait_for(|| farm.host.calls("claude").len() == 14).await;
+        let resumed = &farm.host.calls("claude")[13];
+        assert_eq!(option_value(resumed, "--resume").is_some(), !failed);
+    }
+}
+
+#[tokio::test]
+async fn two_runs_that_resume_at_once_never_share_the_last_farmhand() {
+    let scenario = claimed_with_items(json!({"until": "/never"}), 100..112);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+    farm.until_agent_spoke(1).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    for number in 100..112 {
+        assert_eq!(farm.plant_item(number).await.0, 200);
+    }
+    assert_eq!(farm.command_of(2, "pause", &json!({})).await.0, 200);
+
+    let nothing = json!({});
+    let other = farm.command_of(2, "retry", &nothing);
+    let (one, other) = tokio::join!(farm.command("retry", &nothing), other);
+
+    let mut answers = [one.0, other.0];
+    answers.sort_unstable();
+    assert_eq!(answers, [200, 409]);
+    let numbers: BTreeSet<_> = farmhands_by_item(&farm.host).await.into_values().collect();
+    assert_eq!(numbers.len(), 12);
 }
 
 /// An agent that shows nothing until it is paused.
@@ -2059,12 +2194,11 @@ async fn a_stage_that_does_not_end_done_pauses_the_run() {
         assert_eq!(farm.plant().await.0, 409);
 
         drop(farm.host);
+        // As in a file from before a pause freed the farmhand.
+        let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite")).unwrap();
+        db.execute("UPDATE agents SET farmhand = 0", []).unwrap();
         let restarted = Host::start(farm.data.path());
-        assert_eq!(
-            busy_farmhands(&restarted).await,
-            TriageFarm::farmhand(true),
-            "a paused run keeps its farmhand across a restart: {claude}"
-        );
+        assert_eq!(busy_farmhands(&restarted).await, json!([]), "{claude}");
     }
 }
 
@@ -5529,6 +5663,53 @@ async fn a_second_setup_skill_takes_a_farmhand_until_it_ends_and_stop_ends_only_
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);
     farm.until_run_is_at("finished", "summary").await;
     assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_second_setup_skill_of_a_paused_run_takes_a_free_farmhand_too() {
+    let failed = json!({"status": "failed", "summary": "It broke."});
+    let stages = json!({"implement": {"outcome": failed}});
+    let farm = TriageFarm::with_setup("skill", SETUP_SKILL, stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    let triages = claimed_with_items(json!({"until": "/never"}), 100..112);
+    farm.host.script(&triages);
+    for number in 100..112 {
+        assert_eq!(farm.plant_item(number).await.0, 200);
+    }
+
+    let (status, body) = farm.command("setup", &json!({})).await;
+
+    assert_eq!(status, 409);
+    let all_busy = json!({"error": "all 12 farmhands are busy"});
+    assert_eq!(body, all_busy);
+    let run = farm.until_run_is_at("paused", "implement").await;
+    assert_eq!(run["agent"], 3);
+    assert_eq!(farm.command_of(6, "stop", &json!({})).await.0, 200);
+    wait_for(|| farm.host.calls("claude").len() == 15).await;
+    let replay = farm.fake_file("replay");
+    let input = json!({"questions": [question("Which?", false)]});
+    let ask = request("ask", "AskUserQuestion", &input);
+    std::fs::write(&replay, format!("{ask}\n{{\"type\":\"result\"}}")).unwrap();
+    let asks = json!({"setup": {"replay": replay, "asks": true}});
+    farm.host.script(&TriageFarm::held_scenario(asks));
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    farm.until_run_is_at("running", "setup").await;
+    assert_eq!(farmhands_by_item(&farm.host).await[&TRIAGED], 4);
+    let entries = farm.inbox_of(2).await;
+    let asked = entries.iter().find(|e| e["kind"] == "question").unwrap();
+    let busy = busy_farmhands(&farm.host).await;
+    let mut busy = busy.as_array().unwrap().iter();
+    let of_the_setup = busy.find(|b| b["workItem"] == TRIAGED).unwrap();
+    assert_eq!(of_the_setup["waitingOnDev"], true);
+    assert_eq!(farm.answer(asked, &["One"]).await, 200);
+    farm.until_run_is_at("paused", "implement").await;
+    let busy = farmhands_by_item(&farm.host).await;
+    assert_eq!((busy.len(), busy.get(&TRIAGED)), (11, None));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    let busy = farmhands_by_item(&farm.host).await;
+    assert_eq!((busy.len(), busy[&TRIAGED]), (12, 4));
 }
 
 #[tokio::test]

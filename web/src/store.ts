@@ -100,7 +100,7 @@ export type BusyFarmhand = {
 	farmhand: number;
 	project: number;
 	workItem: number;
-	/** The run is paused or waits on the dev. */
+	/** Its agent has an open Question. */
 	waitingOnDev: boolean;
 	/** The first agent of a run that Plant started, so it fetches the seed on its way. */
 	planted: boolean;

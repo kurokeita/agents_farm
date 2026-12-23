@@ -36,6 +36,7 @@ type Farmhand = {
 export type Scene = {
 	farmhands: Map<number, Farmhand>;
 	plots: number;
+	paused: boolean[];
 	/**
 	 * Plots that are gone from the farm but still shown until a farmhand has destroyed them.
 	 * `left` is the part that stands at `starts`. Without a free farmhand, a plot waits.
@@ -59,6 +60,8 @@ export type PlotPhase = "unbuilt" | "unplanted" | "shown" | "gone";
 export type FarmFacts = Farmhands & {
 	project: number;
 	plots: (number | null)[];
+	/** By plot, whether its run is paused. No farmhand is there to show it. */
+	paused: boolean[];
 };
 
 const SPEED = 110;
@@ -234,9 +237,13 @@ export function farmhandsAt({ farmhands }: Scene, now: number): Shown[] {
 		.map(([id, f]) => farmhandAt(id, f, now));
 }
 
-export function plotsWaitingOnDev({ farmhands }: Scene): Set<number> {
+export function plotsWaitingOnDev({ farmhands, paused }: Scene): Set<number> {
 	const posts = [...farmhands.values()].flatMap(({ post }) => post ?? []);
-	return new Set(posts.filter((p) => p.waitingOnDev).map((p) => p.plot));
+	const asking = posts.filter((p) => p.waitingOnDev).map((p) => p.plot);
+	return new Set([
+		...asking,
+		...paused.flatMap((is, plot) => (is ? plot : [])),
+	]);
 }
 
 const standing = ({ starts, left }: Destroying, now: number) =>
@@ -299,7 +306,7 @@ function inPlace(scene: Scene, now: number): Scene {
 /** The scene after a snapshot. Without a previous scene, or with reduced motion, nobody walks. */
 export function nextScene(
 	previous: Scene | null,
-	{ project, plots, limit, busy }: FarmFacts,
+	{ project, plots, paused, limit, busy }: FarmFacts,
 	now: number,
 	reducedMotion = false,
 ): Scene {
@@ -435,6 +442,12 @@ export function nextScene(
 		farmhands.set(by, { post: null, plotless: false, legs, start: now });
 		destroying.push({ plot, by, starts: now + legs[0].seconds, left });
 	}
-	const scene = { farmhands, plots: plots.length, destroying, planting };
+	const scene = {
+		farmhands,
+		plots: plots.length,
+		paused,
+		destroying,
+		planting,
+	};
 	return previous && !reducedMotion ? scene : inPlace(scene, now);
 }

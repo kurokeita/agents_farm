@@ -13,6 +13,7 @@ import { drawFarmhands } from "./drawFarmhands";
 import { freeFarmhands, nextScene, plotPhases, type Scene } from "./farmhands";
 import {
 	BARN,
+	isPaused,
 	type PlotView,
 	plotViews,
 	plotWithSignAt,
@@ -75,11 +76,7 @@ export function Farm({
 		[joinedPhases, still],
 	);
 	const plots = useMemo(() => {
-		// The dev's own Pause leaves no inbox entry, and a finished run with a Notice has no farmhand.
-		const waitingOnDev = [
-			...farmhands.busy.filter((b) => b.waitingOnDev),
-			...inbox,
-		]
+		const waitingOnDev = inbox
 			.filter((of) => of.project === project)
 			.map((of) => of.workItem);
 		const views: (PlotView | undefined)[] = plotViews(poll, waitingOnDev);
@@ -88,7 +85,7 @@ export function Farm({
 			if (phases[i] === "unbuilt" || phases[i] === "gone") return undefined;
 			return phases[i] === "unplanted" ? null : view;
 		});
-	}, [poll, phases, farmhands, inbox, project]);
+	}, [poll, phases, inbox, project]);
 	const height = sceneHeight(plots.length, limit);
 
 	useEffect(() => {
@@ -99,7 +96,9 @@ export function Farm({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a farmhand done with one plot goes on to one that waits
 	useLayoutEffect(() => {
 		const now = still ? 0 : clock();
-		const farm = { ...farmhands, project, plots: poll?.plots ?? [] };
+		const plots = poll?.plots ?? [];
+		const paused = plots.map((n) => n !== null && isPaused(poll, n));
+		const farm = { ...farmhands, project, plots, paused };
 		scene.current = nextScene(scene.current, farm, now, still);
 		setJoinedPhases(plotPhases(scene.current, now).join());
 		if (still && farmhandCanvas.current) {

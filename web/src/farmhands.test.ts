@@ -20,12 +20,14 @@ function farm(
 	plots: (number | null)[],
 	busy: Partial<BusyFarmhand>[] = [],
 	limit = 12,
+	paused: boolean[] = [],
 ): FarmFacts {
 	const agent = { farmhand: 0, project: 1, workItem: 40 };
 	return {
 		project: 1,
 		plots,
 		limit,
+		paused,
 		busy: busy.map((b) => ({
 			...agent,
 			waitingOnDev: false,
@@ -300,6 +302,24 @@ test("a farmhand that waits stands still on its plot until its run goes on", () 
 	expect([...plotsWaitingOnDev(again)]).toEqual([]);
 	expect(place(again, 0, 90)).toEqual(place(works, 0, 33));
 	expect(spot(again, 0, 90).pose).not.toBe("waiting");
+});
+
+test("on a pause the farmhand walks back, and on a Resume one walks straight in", () => {
+	const works = nextScene(null, farm([40], [{}]), 0);
+	const paused = nextScene(works, farm([40], [], 12, [true]), 10);
+	expect(resting(paused)).toContain(0);
+	expect(isWalking(paused, 0, 10.1)).toBe(true);
+	expect(spot(paused, 0, 15).pose).toBe("resting");
+	expect(plotPhases(paused, 15)).toEqual(["shown"]);
+	expect([...plotsWaitingOnDev(paused)]).toEqual([0]);
+	const resumed = nextScene(paused, farm([40], [{ farmhand: 3 }]), 20);
+	expect(working(resumed)).toEqual([3]);
+	expect(isWalking(resumed, 3, 20.1)).toBe(true);
+	expect(ids(700).some((i) => spot(resumed, 3, 20 + i / 100).carrying)).toBe(
+		false,
+	);
+	expect(besidePlot(0, place(resumed, 3, 29))).toBe(true);
+	expect([...plotsWaitingOnDev(resumed)]).toEqual([]);
 });
 
 test("a farmhand told to wait on its way in first walks to its plot", () => {
