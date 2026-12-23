@@ -1507,7 +1507,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 
 ### Tab title
 
-- The browser tab title shows the count of open entries, for example `(3) agents_farm`. With no open entry it is `agents_farm`.
+- The browser tab title is `Agents Farm ● <project name>`, with the project on screen. With no project it is `Agents Farm`.
+- The count of open entries goes in front, for example `(3) Agents Farm ● agents-farm`. With no open entry there is no count.
 
 ### Desktop notifications
 
