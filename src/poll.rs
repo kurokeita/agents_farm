@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
+use crate::tracker_writes;
 use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
@@ -258,11 +259,16 @@ impl Tracker {
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
     }
 
-    pub async fn edit(&self, number: i64, change: &[&str]) -> Result<(), String> {
+    /// `false` when tracker writes are off, so nothing was written.
+    pub async fn edit(&self, number: i64, change: &[&str]) -> Result<bool, String> {
+        if !tracker_writes::are_on() {
+            eprintln!("tracker writes are off, skipped on #{number}: {change:?}");
+            return Ok(false);
+        }
         let (number, repo) = (number.to_string(), self.repo());
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
-        let edited = gh(&args).await.map(drop);
+        let edited = gh(&args).await.map(|_| true);
         // GitHub asks for at least one second between mutating requests.
         tokio::time::sleep(Duration::from_secs(1)).await;
         edited

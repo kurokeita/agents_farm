@@ -17,6 +17,7 @@ use crate::poll::{self, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse, run_command};
 use crate::stream::{Event, Outcome, Status};
+use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, WorkItem};
 
@@ -462,14 +463,12 @@ async fn start_triage(
     let (mut claimed, mut untagged) = (false, false);
     let started = async {
         if item.owner == Owner::Unassigned {
-            tracker.edit(number, &["--add-assignee", "@me"]).await?;
-            claimed = true;
+            claimed = tracker.edit(number, &["--add-assignee", "@me"]).await?;
         }
         if !ready_tags.is_empty() {
-            tracker
+            untagged = tracker
                 .edit(number, &["--remove-label", &ready_tags])
                 .await?;
-            untagged = true;
         }
         let id = state
             .add_run(&project, number, claimed, farmhand)
@@ -678,6 +677,10 @@ pub async fn retry(
     Ok(Json(json!({})))
 }
 
+const WRITES_OFF: &str = "
+Tracker writes are switched off. This wins over everything above: post no comment and change no label, assignee or anything else on the tracker, by any command. Reading is fine, but not through `gh api`. Put the label you would set and the full comment you would post in the summary. The status is done when you have decided both.
+";
+
 fn retry_prompt(outcome: &str) -> String {
     let ended = match serde_json::from_str(outcome) {
         Ok(Outcome { status, summary }) => format!("{}: {summary}", status.name()),
@@ -727,9 +730,21 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
-        let mut child =
-            agent::spawn_read_only(&run.worktree, &run.session_id, resume, JUDGING_MODEL)
-                .map_err(|e| format!("could not start claude: {e}"))?;
+        let writes = tracker_writes::are_on();
+        let prompt = match (writes, resume) {
+            (false, _) => format!("{prompt}\n{WRITES_OFF}"),
+            // The session may have begun while they were off.
+            (true, true) => format!("{prompt}\nTracker writes are switched on."),
+            (true, false) => prompt.into(),
+        };
+        let mut child = agent::spawn_read_only(
+            &run.worktree,
+            &run.session_id,
+            resume,
+            JUDGING_MODEL,
+            writes,
+        )
+        .map_err(|e| format!("could not start claude: {e}"))?;
         let mut started = String::new();
         if let Some(pid) = child.id() {
             started = start_time(pid).await;
@@ -744,7 +759,7 @@ async fn run_agent(
                 .map_err(|e| format!("could not store the question: {e}"))
         };
         let result =
-            agent::converse(&mut child, prompt, log, &forward, ask, halt, state.grace).await;
+            agent::converse(&mut child, &prompt, log, &forward, ask, halt, state.grace).await;
         // An agent that ended by itself has no id any more, so nothing of it is killed.
         if let Some(pid) = child.id() {
             kill_tree(pid, &started).await;

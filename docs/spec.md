@@ -710,6 +710,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 6 | Resolve a review thread |
 | 7 | Publish a pull request |
 
+- While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request comment, and `gh api` as a whole. See Backend.
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
 - The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. A triage run has no branch, so for it entry 4 denies every `git push`.
@@ -1630,6 +1631,12 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
+| Tracker writes | on | The dev tries the factory without changing a real tracker. |
+
+- The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. With no such file named, it reads its own environment.
+- Any value but `on` is off, so a typo never writes to a tracker.
+- While tracker writes are off, the host skips the claim, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment in the outcome's summary.
+- An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.

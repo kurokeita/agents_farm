@@ -46,6 +46,7 @@ impl Host {
             .env("AGENTS_FARM_HEARTBEAT_MS", "200")
             .env("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms.to_string())
             .env("AGENTS_FARM_GRACE_MS", GRACE.as_millis().to_string())
+            .env("AGENTS_FARM_ENV_FILE", fakes.path().join(".env"))
             .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
             .spawn()
@@ -1330,7 +1331,8 @@ async fn a_run_paused_with_a_question_open_resumes_that_agent_s_session() {
     assert_eq!(option_value(&calls[1], "--permission-mode"), Some("auto"));
     let prompt = &farm.prompts()[1];
     assert!(prompt.starts_with("Continue."), "{prompt}");
-    assert!(prompt.ends_with("Prefer One.\n"), "{prompt}");
+    let end = "Prefer One.\n\nTracker writes are switched on.";
+    assert!(prompt.ends_with(end), "{prompt}");
     assert_eq!(farm.answer(&entries[0], &["One"]).await, 200);
     farm.until("needs-info", false).await;
 }
@@ -1398,6 +1400,40 @@ async fn stop_ends_a_paused_run_unless_its_claim_cannot_be_released() {
     farm.until_run_is("stopped").await;
     farm.inbox_of(0).await;
     assert_eq!(farm.worktrees(), 0);
+}
+
+#[tokio::test]
+async fn tracker_writes_switch_off_and_on_without_a_restart() {
+    let seed = facts(&["ready-for-human"], &[]);
+    let writes = [CLAIM, "--remove-label ready-for-human"];
+    let input = json!({"result": done()});
+    let farm = TriageFarm::start(&triage_scenario(seed, &writes, input)).await;
+    let env_file = farm.host.fakes.path().join(".env");
+    let runs = |count: usize| {
+        poll_until(&farm.host, move |poll| {
+            let runs = poll["runs"][TRIAGED.to_string()].as_array();
+            runs.is_some_and(|r| r.len() == count && r[0]["state"] == "finished")
+        })
+    };
+    let denies_comments = |spawn: usize| {
+        let args = farm.host.calls("claude")[spawn]["claude"].clone();
+        let rule = json!("Bash(gh issue comment *)");
+        args.as_array().unwrap().contains(&rule)
+    };
+
+    std::fs::write(&env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+    assert_eq!(farm.plant().await.0, 200);
+    runs(1).await;
+    assert_eq!(farm.host.tracker_writes(), [""; 0]);
+    assert!(farm.prompts()[0].contains("Tracker writes are switched off"));
+    assert!(denies_comments(0));
+
+    std::fs::write(&env_file, "AGENTS_FARM_TRACKER_WRITES=on\n").unwrap();
+    assert_eq!(farm.plant().await.0, 200);
+    runs(2).await;
+    assert_eq!(farm.host.tracker_writes(), writes);
+    assert!(!farm.prompts()[1].contains("Tracker writes are switched off"));
+    assert!(!denies_comments(1));
 }
 
 #[tokio::test]

@@ -24,6 +24,7 @@ mod processes;
 mod projects;
 mod runs;
 mod stream;
+mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;

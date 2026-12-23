@@ -66,6 +66,20 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
     ],
 ];
 
+/// Added while tracker writes are off. `gh api` goes as a whole: its writes have too many spellings.
+const TRACKER_WRITE_COMMANDS: [&str; 10] = [
+    "gh issue comment *",
+    "gh issue create *",
+    "gh issue delete *",
+    "gh issue edit *",
+    "gh issue reopen *",
+    "gh label create *",
+    "gh label edit *",
+    "gh label delete *",
+    "gh pr comment *",
+    "gh api *",
+];
+
 fn outcome_schema() -> String {
     json!({
         "type": "object",
@@ -85,7 +99,12 @@ pub fn spawn_read_only(
     session_id: &str,
     resume: bool,
     model: &str,
+    tracker_writes: bool,
 ) -> std::io::Result<Child> {
+    let mut denied = DENIED_COMMANDS.concat();
+    if !tracker_writes {
+        denied.extend(TRACKER_WRITE_COMMANDS);
+    }
     // Never both: what the CLI does with the two together is not tested.
     let session = if resume { "--resume" } else { "--session-id" };
     Command::new("claude")
@@ -104,12 +123,7 @@ pub fn spawn_read_only(
         .args(["--model", model])
         .args(["--json-schema", &outcome_schema()])
         .args(["--disallowedTools", "Edit", "Write"])
-        .args(
-            DENIED_COMMANDS
-                .concat()
-                .iter()
-                .map(|command| format!("Bash({command})")),
-        )
+        .args(denied.iter().map(|command| format!("Bash({command})")))
         // Set when the factory itself was started from a Claude session.
         .env_remove("CLAUDECODE")
         .current_dir(worktree)

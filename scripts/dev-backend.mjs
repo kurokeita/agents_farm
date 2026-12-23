@@ -1,8 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, watch } from "node:fs";
+import { resolve } from "node:path";
 
 // The backend child inherits these. Variables already set in the shell are kept.
 if (existsSync(".env")) process.loadEnvFile(".env");
+// The backend reads AGENTS_FARM_TRACKER_WRITES from this file again on every use.
+process.env.AGENTS_FARM_ENV_FILE ??= resolve(".env");
 
 const SETTLE_MS = 500;
 const binary = "target/debug/agents_farm";
