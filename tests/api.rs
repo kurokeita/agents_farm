@@ -2401,7 +2401,10 @@ async fn a_planted_work_item_goes_through_every_stage_to_a_draft_pull_request() 
         for denied in ["Edit", "Write", "Bash(git push *)"] {
             assert!(!args.contains(&json!(denied)), "{denied}");
         }
-        assert!(args.contains(&json!("Bash(git push *:**)")));
+        for denied in ["*:**", "* main", "* main *", "* refs/heads/*"] {
+            let rule = format!("Bash(git push {denied})");
+            assert!(args.contains(&json!(rule)), "{rule}");
+        }
     }
     let greeted = std::fs::read_to_string(&greeting).unwrap();
     assert_eq!(
