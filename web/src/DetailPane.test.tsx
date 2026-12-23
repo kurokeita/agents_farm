@@ -10,7 +10,13 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { item, widgets } from "./fixtures";
-import { type Poll, type Run, useFarm, type WorkItem } from "./store";
+import {
+	type NoticeEntry,
+	type Poll,
+	type Run,
+	useFarm,
+	type WorkItem,
+} from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
 const url = "https://github.com/acme/widgets/issues/7";
@@ -46,6 +52,7 @@ function show(
 			polls: { "1": poll },
 			farmhands: { limit: 12, busy: [] },
 		},
+		inbox: [],
 	});
 	render(<App reconnect={() => {}} />);
 }
@@ -98,8 +105,8 @@ test("a run shows before the tracker's first answer", async () => {
 	show(null, { run: running });
 	const waiting = screen.getByRole("dialog", { name: "#7" });
 	expect(waiting).toHaveTextContent("Waiting for the tracker…");
-	expect(waiting).toHaveTextContent("RUNNING at triage");
 	openTranscriptTab();
+	expect(waiting).toHaveTextContent("RUNNING at triage");
 	expect(await screen.findByRole("log")).toHaveTextContent("triage started");
 });
 
@@ -192,6 +199,8 @@ test("Refresh asks for one reread and shows why one failed", async () => {
 test("the run bar shows a chip for the stage and the time since the last event", async () => {
 	transcriptOf([start], Date.now() - 125_000);
 	show(item({ state: "triaging" }), { run: running });
+	expect(screen.queryByRole("group", { name: "Run" })).toBeNull();
+	openTranscriptTab();
 	const bar = screen.getByRole("group", { name: "Run" });
 	expect(within(bar).getByText("triage")).toHaveClass("chip");
 	await waitFor(() => expect(bar).toHaveTextContent("last event 2m 5s ago"));
@@ -417,8 +426,9 @@ const becomes = (state: Run["state"]) =>
 
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
+	openTranscriptTab();
 	const bar = within(screen.getByRole("group", { name: "Run" }));
-	expect(bar.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
 	expect(bar.queryByRole("textbox")).toBeNull();
 	fireEvent.click(bar.getByRole("button", { name: "Pause" }));
 	await act(async () => {});
@@ -430,35 +440,93 @@ test("a running run offers Pause and Stop", async () => {
 	]);
 });
 
-test("a paused run offers Retry stage with a note that outlives a look at the transcript", async () => {
+const failedNotice = (run: number): NoticeEntry => ({
+	kind: "notice",
+	id: 1,
+	project: 1,
+	workItem: 7,
+	run,
+	stage: "triage",
+	agent: 1,
+	createdAt: 0,
+	title: "Run paused: triage failed",
+	body: "It broke.",
+	reason: "failed",
+	actions: ["retry", "stop"],
+});
+
+test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {
 	show(item(), { run: { ...running, state: "paused" } });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.getByRole("button", { name: "Resume" })).toBeVisible();
+	act(() => useFarm.setState({ inbox: [failedNotice(running.id)] }));
+	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
+	expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
+});
+
+test("a paused run takes a note that outlives a look at another tab", async () => {
+	show(item(), { run: { ...running, state: "paused" } });
+	openTranscriptTab();
 	const bar = () => within(screen.getByRole("group", { name: "Run" }));
 	expect(bar().queryByRole("button", { name: "Pause" })).toBeNull();
 	fireEvent.change(bar().getByRole("textbox"), {
 		target: { value: "Use S3." },
 	});
-	openTranscriptTab();
 	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	openTranscriptTab();
 	expect(bar().getByRole("textbox")).toHaveValue("Use S3.");
-	fireEvent.click(bar().getByRole("button", { name: "Retry stage" }));
+	fireEvent.click(bar().getByRole("button", { name: "Resume" }));
 	await act(async () => {});
 	expect(posted()).toEqual([["/api/runs/3/retry", { note: "Use S3." }]]);
 	expect(bar().getByRole("textbox")).toHaveValue("");
 });
 
+test("the transcript tab has each run's own actions, and a note for the latest only", async () => {
+	const old: Run = { ...running, id: 2, agent: 4 };
+	show(item(), {
+		run: { ...running, state: "paused" },
+		older: [
+			{ ...old, state: "paused" },
+			{ ...old, id: 1, state: "stopped" },
+		],
+	});
+	openTranscriptTab();
+	const [latest, older, ended] = screen
+		.getAllByRole("group", { name: "Run" })
+		.map((card) => within(card));
+	expect(latest.getByRole("button", { name: "Stop" })).toBeVisible();
+	expect(older.getByRole("button", { name: "Resume" })).toBeVisible();
+	expect(older.queryByRole("textbox")).toBeNull();
+	expect(ended.getAllByRole("button")).toHaveLength(1);
+
+	fireEvent.change(latest.getByRole("textbox"), {
+		target: { value: "Go on." },
+	});
+	fireEvent.click(latest.getByRole("button", { name: "Resume" }));
+	fireEvent.click(older.getByRole("button", { name: "Stop" }));
+	await act(async () => {});
+	expect(posted()).toEqual([
+		["/api/runs/3/retry", { note: "Go on." }],
+		["/api/runs/2/stop", {}],
+	]);
+});
+
 test("the pane keeps the focus when a run action goes away", () => {
 	show(item(), { run: running });
+	openTranscriptTab();
 	act(() => screen.getByRole("button", { name: "Pause" }).focus());
 	becomes("paused");
 	expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-	expect(screen.getByRole("tabpanel", { name: "Overview" })).toHaveFocus();
+	expect(screen.getByRole("tabpanel", { name: "Transcript" })).toHaveFocus();
 });
 
 test("a run that ended offers no run action", () => {
 	for (const state of ["stopped", "finished"] as const) {
 		show(item(), { run: { ...running, state } });
+		openTranscriptTab();
 		const bar = within(screen.getByRole("group", { name: "Run" }));
-		expect(bar.queryByRole("button")).toBeNull();
+		expect(bar.getByRole("button")).toHaveAttribute("aria-expanded");
 		cleanup();
 	}
 });
@@ -467,11 +535,12 @@ test("a failed Stop shows its error although the run is paused by then", async (
 	let answer = (_: Response) => {};
 	loaded = () => new Promise((resolve) => (answer = resolve));
 	show(item(), { run: running });
+	openTranscriptTab();
 	fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 	becomes("paused");
 	await act(async () =>
 		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
 	);
-	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
+	expect(screen.getByRole("button", { name: "Resume" })).toBeVisible();
 	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
 });

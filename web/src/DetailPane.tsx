@@ -69,41 +69,6 @@ const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
 	finished: [],
 };
 
-function RunBar({
-	run,
-	noAgent,
-	note,
-	onNote,
-}: {
-	run?: Run;
-	noAgent: boolean;
-	note: string;
-	onNote: (note: string) => void;
-}) {
-	if (!run) {
-		return (
-			<p className="run-bar">
-				{noAgent
-					? "In progress in the tracker, but no agent is running here."
-					: "No run yet."}
-			</p>
-		);
-	}
-	return (
-		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields
-		<div className="run-bar" role="group" aria-label="Run">
-			<RunSummary run={run} />
-			<RunActions
-				key={run.id}
-				run={run.id}
-				actions={RUN_ACTIONS[run.state]}
-				note={note}
-				onNote={onNote}
-			/>
-		</div>
-	);
-}
-
 function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return JSON.stringify(content);
@@ -329,14 +294,6 @@ function PaneTabs({
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
-	const runBar = (
-		<RunBar
-			run={runs[0]}
-			noAgent={item?.state === "working"}
-			note={note}
-			onNote={setNote}
-		/>
-	);
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">
@@ -350,29 +307,33 @@ function PaneTabs({
 				) : (
 					<p>{item ? "The tracker holds no description." : missing}</p>
 				)}
-				{runBar}
 			</Tabs.Panel>
 			<Tabs.Panel value="transcript" className="transcript">
-				{runs.length === 0 && (
-					<>
-						{runBar}
-						<p>No agent has worked on this item yet.</p>
-					</>
-				)}
-				{runs.map((run) => {
+				{runs.length === 0 && <p>No agent has worked on this item yet.</p>}
+				{runs.map((run, index) => {
 					const open = run.id === openRun?.id;
+					const latest = index === 0;
 					return (
 						<Fragment key={run.id}>
-							<Button
-								className="run-bar"
-								aria-expanded={open}
-								onClick={() => onOpenRun(open ? null : run.id)}
-							>
-								<span aria-hidden="true">{open ? "▾" : "▸"}</span>
-								<span>
-									<RunSummary run={run} />
-								</span>
-							</Button>
+							{/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields */}
+							<div className="run-bar" role="group" aria-label="Run">
+								<Button
+									className="run-toggle"
+									aria-expanded={open}
+									onClick={() => onOpenRun(open ? null : run.id)}
+								>
+									<span aria-hidden="true">{open ? "▾" : "▸"}</span>
+									<span>
+										<RunSummary run={run} />
+									</span>
+								</Button>
+								<RunActions
+									run={run.id}
+									actions={RUN_ACTIONS[run.state]}
+									note={latest ? note : undefined}
+									onNote={latest ? setNote : undefined}
+								/>
+							</div>
 							{open && <RunTranscript run={run} />}
 						</Fragment>
 					);

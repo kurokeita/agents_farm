@@ -293,7 +293,7 @@ pub async fn answer(
         )
         .map_err(internal)?;
     let key = (agent, request_id);
-    // After a Pause the row must stay until the agent ends: it is what makes Retry stage resume.
+    // An agent that is ending keeps the row: `close_questions` reads from it that it was asking.
     let request = asked
         .get_mut(&key)
         .filter(|asked| !asked.reply.is_closed())

@@ -1420,7 +1420,7 @@ async fn an_answer_that_comes_after_the_pause_keeps_the_session() {
 }
 
 #[tokio::test]
-async fn the_dev_s_own_pause_raises_no_notice_and_retry_stage_starts_a_fresh_agent() {
+async fn the_dev_s_own_pause_raises_no_notice_and_the_session_resumes_every_time() {
     let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
     farm.plant().await;
     wait_for(|| !farm.host.calls("stdin").is_empty()).await;
@@ -1430,14 +1430,19 @@ async fn the_dev_s_own_pause_raises_no_notice_and_retry_stage_starts_a_fresh_age
     farm.until_paused().await;
     farm.inbox_of(0).await;
     assert_eq!(farm.worktrees(), 1);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    wait_for(|| farm.host.calls("stdin").len() == 2).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
     let seed = facts(&["needs-info"], &["kurokeita"]);
     farm.host
         .script(&triage_scenario(seed, &[], json!({"result": done()})));
     assert_eq!(farm.command("retry", &json!({})).await.0, 200);
     farm.until_run_is("finished").await;
     let calls = farm.host.calls("claude");
-    assert_eq!(option_value(&calls[1], "--resume"), None);
-    assert!(farm.prompts()[1].contains("The dev interrupted the agent."));
+    let session = option_value(&calls[0], "--session-id");
+    assert_eq!(option_value(&calls[1], "--resume"), session);
+    assert_eq!(option_value(&calls[2], "--resume"), session);
+    assert!(farm.prompts()[2].starts_with("Continue."));
 }
 
 #[tokio::test]

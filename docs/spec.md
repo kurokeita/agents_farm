@@ -559,10 +559,10 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - See Work items and local state for the work items that take no command.
 - The dev gives commands in these places:
   - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
-  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
   - the project dialog: Remove.
-- See Rework for Fix. See Run lifecycle for Pause, Stop, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
+- See Rework for Fix. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
 
 ### Plant
 
@@ -891,7 +891,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A message that arrives when the turn has no tool call left is not merged. The turn ends and the message runs as a new turn.
 - A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`, a `uuid` and `"origin":{"kind":"human"}`.
 - With priority now, running work moves to the background and the agent reads the message within seconds. On a CLI older than 2.1.286 the turn is interrupted instead and the message is read next.
-- With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Retry stage on a paused run.
+- With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Resume or a Retry stage on a paused run.
 - A finished run refuses feedback.
 
 ### Stop sequence
@@ -912,6 +912,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - To resume an agent's session, the host starts `claude -p` with `--resume <session id>` in place of `--session-id`, and sends a short "continue" message.
 - Resume by session id works headless and keeps the earlier conversation. The agent sees a cut-off tool call as "outcome unknown".
+- This holds after an interrupt too: with CLI 2.1.357 the agent kept its context when it was interrupted during a tool call or before its first one. An interrupt in the first moment, before the CLI has read the prompt, leaves a session without it.
 - A question that was pending when the session ended comes back as a new request with a new id, and its wording may differ.
 
 **Unverified:** that a resumed agent reliably asks a typed question again. It did in one run on a small model with CLI 2.1.357.
@@ -1238,7 +1239,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 | - | - |
 | Waiting | The dev started the run and it has not begun, because no farmhand is free. |
 | Running | The run has a farmhand and is in a stage. A run with an open Question is still Running, and its work item shows the "waiting on you" flag. |
-| Paused | The run has stopped at a stage, by the dev's Pause or by a failed or blocked stage, and waits for the dev to retry, continue or stop it. |
+| Paused | The run has stopped at a stage, by the dev's Pause or by a failed or blocked stage, and waits for the dev to resume, retry, continue or stop it. |
 | Stopped | The run was ended by Stop. A stopped run counts as finished. |
 | Finished | The run has ended. |
 
@@ -1295,18 +1296,19 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Its prompt carries the previous stage's summary, the failure or block summary, and the dev's optional note or new prompt.
 - See Agent runner for feedback sent to a paused run.
 - Uncommitted changes in the worktree stay for the new agent to judge.
-- One exception to the fresh agent: when the run paused with a Question open or lost, Retry stage resumes that agent's session with a short "continue" message, so the agent asks again with its context intact. The agent had not failed, it was only waiting.
+- One exception to the fresh agent: when the agent ended by itself with a Question open or lost, Retry stage resumes that agent's session with a short "continue" message, so the agent asks again with its context intact. The agent had not failed, it was only waiting.
 
 **Unverified:** that a resumed agent reliably asks a typed question again; it did in one run on CLI 2.1.357 with a small model.
 
-**Unverified:** that the Claude CLI prunes its sessions after 30 days by default; if it does, Retry stage that resumes a session on a run paused longer than that fails.
+**Unverified:** that the Claude CLI prunes its sessions after 30 days by default; if it does, resuming a session on a run paused longer than that fails.
 
 ### Pause and Stop
 
 - Pause and Stop are separate actions.
-- **Pause** interrupts the agent and leaves the run paused. The dev resumes it through Retry stage.
-- The dev's own Pause raises no Notice. The plot shows the run as paused, and the detail pane offers Retry stage.
-- Pause with a Question open cancels the Question, as Stop does. Retry stage then resumes that agent's session.
+- **Pause** interrupts the agent and leaves the run paused. The dev continues it with **Resume**.
+- Resume continues the paused agent's session with a short "continue" message and the dev's optional note, since that agent had not failed. A fresh agent after a Pause takes a Stop and a new Plant.
+- The dev's own Pause raises no Notice. The plot shows the run as paused, and the detail pane offers Resume in place of Retry stage.
+- Pause with a Question open cancels the Question, as Stop does. The resumed agent asks it again.
 - **Stop** is final. The run ends, and a claim the run made is released.
 - Stop reverts no other tracker write. The work item derives its local state from what is left.
 - Stop keeps the worktree, the local branch and the transcripts. A triage run is the exception: its plain worktree is removed when the run ends, by Stop too.
@@ -1332,7 +1334,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
 - **Orphans:** at startup the host kills any agent left from before the restart, by the kill rule in Agent runner.
 - **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent.
-- **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: every other paused run resumes with Retry stage.
+- **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: a run the dev paused takes Resume, and every other paused run takes Retry stage.
 - **A Question that was open:** its inbox entry is closed as lost and the run comes up paused. Retry stage resumes that agent's session, as above.
 - **Setup that was in flight:** the app may have died with it. The run comes up paused, and Retry stage reruns setup.
 - **The waiting line:** its entries start as farmhands free up, because the dev already asked for each of them. Runs that were in flight still come up paused.
@@ -1580,7 +1582,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. It returns once the run-start writes are through and the run is stored.
-- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. Retry stage takes an optional `note`. A run in the wrong state for the action answers 409.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: the host resumes the session when the run has no Notice. It takes an optional `note`. A run in the wrong state for the action answers 409.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
@@ -1973,7 +1975,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads.
-- It has a run bar with one chip per stage. The Overview tab shows the latest run's.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
@@ -1989,7 +1991,7 @@ The pane shows:
 - A feedback box with two actions, send and interrupt now. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
-- **Run actions:** Pause, Stop, Retry stage with an optional note, and Continue. See Run lifecycle.
+- **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button that opens the Fix dialog. See Rework.
 - **Tear down:** an action on any work item that has a factory worktree. See Run lifecycle.
 - **Run setup again:** an action that reruns the project's worktree setup. See Run lifecycle.

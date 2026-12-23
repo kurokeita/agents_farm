@@ -287,7 +287,11 @@ impl AppState {
         if !take_paused(&tx, run.id)? {
             return Ok(None);
         }
-        let sql = "SELECT asking IS NOT NULL FROM agents WHERE id = ?1";
+        // Only the dev's own Pause leaves no Notice. That agent had not failed, and neither had one
+        // that was asking.
+        let sql = "SELECT asking IS NOT NULL OR NOT EXISTS
+                (SELECT 1 FROM inbox WHERE kind = 'notice' AND run_id = agents.run_id)
+             FROM agents WHERE id = ?1";
         let resume: bool = tx.query_row(sql, [run.agent], |r| r.get(0))?;
         let session_id = if resume {
             run.session_id.clone()
@@ -678,14 +682,14 @@ pub async fn retry(
         .ok_or_else(not_now)?;
     let run = run_or_404(&state, id)?;
     let mut prompt = if resume {
-        "Continue. If a question of yours got no answer, ask it again.".into()
+        "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
     } else {
         let files = AgentFiles::of(&state, id, before.agent);
         let outcome = std::fs::read_to_string(files.outcome).unwrap_or_default();
         triage_prompt(&run) + &retry_prompt(&outcome)
     };
     if !note.trim().is_empty() {
-        prompt += &format!("\n\nThe dev's note for this retry:\n{}\n", note.trim());
+        prompt += &format!("\n\nThe dev's note:\n{}\n", note.trim());
     }
     let project = run.project.id;
     launch(&state, run, prompt, resume);

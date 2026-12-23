@@ -593,16 +593,22 @@ button.place:enabled {
 	box-shadow: 4px 4px 0 var(--ink);
 }
 
-button.run-bar {
-	display: flex;
+.transcript .run-bar {
 	flex-shrink: 0;
-	gap: 8px;
 	margin-bottom: 10px;
+}
+
+.run-toggle {
+	display: flex;
+	gap: 8px;
+	width: 100%;
+	padding: 0;
 	font: inherit;
 	color: inherit;
 	text-align: left;
+	background: none;
+	border: 0;
 	cursor: pointer;
-	border-radius: 0;
 }
 
 .item-content {
@@ -729,7 +735,7 @@ button.run-bar {
 }
 
 .card-title:focus-visible,
-button.run-bar:focus-visible,
+.run-toggle:focus-visible,
 :is(.card, .pane) a:focus-visible,
 .pane [role="tab"]:focus-visible,
 .pane [role="tabpanel"]:focus-visible,
