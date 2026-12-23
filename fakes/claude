@@ -41,6 +41,7 @@ input.on("line", (line) => {
 	process.stdout.write(`${JSON.stringify(result)}\n`);
 	process.exit(1);
 });
+const hang = () => new Promise((resolve) => setTimeout(resolve, 60_000));
 const nextLine = async () => {
 	const { value, done } = await stdin.next();
 	if (done) process.exit(98);
@@ -54,7 +55,6 @@ for (const detached of scenario.children ? [false, true] : []) {
 	child.unref();
 	record({ child: child.pid });
 }
-if (scenario.stuck) await new Promise((resolve) => setTimeout(resolve, 60_000));
 const lines = readFileSync(scenario.replay, "utf8").trim().split("\n");
 const last = lines.pop();
 while (lines.length > 0) {
@@ -69,8 +69,10 @@ while (lines.length > 0) {
 		process.stdout.write(`${lines.shift()}\n`);
 	}
 	const answer = await nextLine();
+	if (scenario.stuck && answer.request) await hang();
 	if (answer.response?.request_id !== message.request_id) process.exit(97);
 }
+if (scenario.stuck) await hang();
 while (scenario.until && !existsSync(scenario.until)) {
 	if (process.stdin.readableEnded) process.exit(98);
 	await new Promise((resolve) => setTimeout(resolve, 20));

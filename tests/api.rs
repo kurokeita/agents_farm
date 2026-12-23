@@ -1338,6 +1338,37 @@ async fn a_run_paused_with_a_question_open_resumes_that_agent_s_session() {
 }
 
 #[tokio::test]
+async fn an_answer_that_comes_after_the_pause_keeps_the_session() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let input = json!({"questions": [question("Which?", false)]});
+    let replay = farm.host.fakes.path().join("replay");
+    let ask = request("ask", "AskUserQuestion", &input);
+    std::fs::write(&replay, format!("{ask}\n{{\"type\":\"result\"}}")).unwrap();
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let claude = json!({"replay": replay, "asks": true, "stuck": true});
+    farm.host.script(&triage_scenario(seed, &[], claude));
+    farm.plant().await;
+    let entries = farm.inbox_of(1).await;
+
+    let answer = async {
+        wait_for(|| !farm.host.calls("interrupt").is_empty()).await;
+        farm.answer(&entries[0], &["One"]).await
+    };
+    let nothing = json!({});
+    let (paused, answered) = tokio::join!(farm.command("pause", &nothing), answer);
+
+    assert_eq!((paused.0, answered), (200, 409));
+    farm.inbox_of(0).await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    wait_for(|| farm.host.calls("claude").len() == 2).await;
+    let calls = farm.host.calls("claude");
+    assert_eq!(
+        option_value(&calls[1], "--resume"),
+        option_value(&calls[0], "--session-id")
+    );
+}
+
+#[tokio::test]
 async fn the_dev_s_own_pause_raises_no_notice_and_retry_stage_starts_a_fresh_agent() {
     let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
     farm.plant().await;

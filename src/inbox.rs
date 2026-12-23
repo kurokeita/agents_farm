@@ -293,7 +293,11 @@ pub async fn answer(
         )
         .map_err(internal)?;
     let key = (agent, request_id);
-    let request = asked.get_mut(&key).ok_or_else(gone)?;
+    // After a Pause the row must stay until the agent ends: it is what makes Retry stage resume.
+    let request = asked
+        .get_mut(&key)
+        .filter(|asked| !asked.reply.is_closed())
+        .ok_or_else(gone)?;
     db.execute("DELETE FROM inbox WHERE id = ?1", [id])
         .map_err(internal)?;
     let _ = state.changes.send(());
