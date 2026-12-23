@@ -3699,4 +3699,28 @@ async fn setup_is_refused_without_an_entry_a_worktree_or_an_idle_run() {
     let (status, body) = farm.command("setup", &json!({})).await;
     assert_eq!(status, 409, "no worktree");
     assert!(body["error"].as_str().unwrap().contains("gone"), "{body}");
+
+    let farm = TriageFarm::with_setup("script", "exit 1", json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    let (status, body) = farm.command("setup", &json!({})).await;
+    assert_eq!(status, 409, "paused at its setup: {body}");
+}
+
+#[tokio::test]
+async fn an_older_run_has_no_app_and_no_setup_once_a_later_one_has_the_worktree() {
+    let farm = TriageFarm::stopped().await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let none = json!({"worktreeSetup": null});
+    assert_eq!(farm.save_settings(none).await.0, 200);
+
+    farm.work_again().await;
+
+    let poll = poll_until(&farm.host, |_| true).await;
+    for run in poll["runs"][TRIAGED.to_string()].as_array().unwrap() {
+        assert_eq!(run["port"], Value::Null, "{run}");
+    }
+    let (status, body) = farm.command("setup", &json!({})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(farm.setups().is_empty());
 }

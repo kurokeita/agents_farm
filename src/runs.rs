@@ -157,7 +157,8 @@ pub struct ListedRun {
     /// By the dev's Pause or Stop, so a paused run goes on with Resume, not with Retry stage.
     interrupted: bool,
     last_event_at: Option<u64>,
-    /// Where the app of its worktree runs. `None` without a worktree setup, which starts the app.
+    /// Where the app of its worktree runs. `None` without a worktree setup, which starts the app,
+    /// and once a later run has the worktree.
     port: Option<i64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
@@ -270,6 +271,10 @@ impl AppState {
         if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
             return Err(refused("The worktree of this run has no setup"));
         }
+        let last = self.last_working_run(run.project.id, run.number);
+        if last.is_none_or(|last| last.id != run.id) {
+            return Err(refused("A later run has the worktree now"));
+        }
         let of = (run.project.id, run.number);
         let planting = self.planting.lock().unwrap();
         let mut setups = self.setups.lock().unwrap();
@@ -289,6 +294,9 @@ impl AppState {
             .map_err(not_stored)?;
         if at_work || planting.contains_key(&of) {
             return Err(refused("A run of this work item is at work"));
+        }
+        if paused && run.stage == Stage::Setup {
+            return Err(refused("Retry stage runs the setup of this run"));
         }
         let farmhand = if run.setup(SetupKind::Skill).is_none() {
             None
@@ -357,6 +365,9 @@ impl AppState {
             &format!(
                 "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL,
                     CASE WHEN json_extract(r.settings, '$.worktreeSetup') IS NOT NULL
+                        AND r.id = (SELECT MAX(w.id) FROM runs w
+                            WHERE w.project_id = r.project_id AND w.tracker_url = r.tracker_url
+                                AND w.work_item = r.work_item AND w.branch IS NOT NULL)
                         THEN r.port END
                  FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
                  WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
