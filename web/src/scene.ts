@@ -104,7 +104,7 @@ function signText(item: WorkItem, label: string, waitingOnDev: boolean) {
 	if (item.pending) return "Writing to tracker…";
 	if (waitingOnDev) return `${label} · waiting on you`;
 	if (item.agentActive) return `${label} · agent active`;
-	return item.noAgent ? `${label} · no agent` : label;
+	return item.state === "working" ? `${label} · no agent` : label;
 }
 
 /** `itemsWaitingOnDev` holds work item numbers. */

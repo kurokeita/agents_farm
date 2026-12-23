@@ -36,7 +36,6 @@ export type WorkItem = {
 		| "ready-for-merge"
 		| "done";
 	owner: "mine" | "unassigned" | "other";
-	noAgent: boolean;
 	agentActive: boolean;
 	pending: boolean;
 };

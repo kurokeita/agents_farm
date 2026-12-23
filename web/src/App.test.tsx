@@ -256,7 +256,6 @@ function workItem(
 		assignees: owner === "unassigned" ? [] : ["someone"],
 		state,
 		owner,
-		noAgent: state === "working",
 	});
 }
 

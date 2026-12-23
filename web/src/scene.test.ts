@@ -12,8 +12,8 @@ import {
 } from "./scene";
 import type { WorkItem } from "./store";
 
-const workItem = (number: number, state: WorkItem["state"], noAgent = false) =>
-	item({ number, title: `Item ${number}`, state, owner: "mine", noAgent });
+const workItem = (number: number, state: WorkItem["state"]) =>
+	item({ number, title: `Item ${number}`, state, owner: "mine" });
 
 test("a triage run shows the triage crop, pending until its writes are through", () => {
 	const triaging = workItem(5, "triaging");
@@ -64,7 +64,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 			workItems: [
 				workItem(4, "drafted"),
 				workItem(7, "ready-for-merge"),
-				workItem(9, "working", true),
+				workItem(9, "working"),
 				workItem(12, "new"),
 			],
 		},

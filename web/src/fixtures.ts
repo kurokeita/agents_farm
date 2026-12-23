@@ -23,7 +23,6 @@ export function item({
 		assignees: [],
 		state: "new",
 		owner: "unassigned",
-		noAgent: false,
 		agentActive: false,
 		pending: false,
 		...changes,

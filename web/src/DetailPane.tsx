@@ -301,7 +301,7 @@ function PaneTabs({
 	inbox: InboxEntry[];
 	missing: string;
 }) {
-	const runBar = <RunBar run={runs[0]} noAgent={item?.noAgent} />;
+	const runBar = <RunBar run={runs[0]} noAgent={item?.state === "working"} />;
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">
