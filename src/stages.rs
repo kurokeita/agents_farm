@@ -63,7 +63,7 @@ impl Stage {
         matches!(self, Stage::Triage | Stage::Verify)
     }
 
-    /// The one its prompt invokes, as the CLI's `init` event lists it.
+    /// The one its prompt invokes, as the CLI's `init` event lists it. A setup's is in the project.
     pub fn skill(self) -> Option<&'static str> {
         match self {
             Stage::Triage => Some(TRIAGE_SKILL),
@@ -99,7 +99,7 @@ pub struct Work<'a> {
     pub branch: &'a str,
     pub gates: &'a [String],
     pub port: Option<i64>,
-    pub setup_skill: &'a str,
+    pub skill: Option<&'a str>,
     /// An earlier run worked on the same branch.
     pub continues: bool,
     /// Of the stage before this one. `None` at the first stage.
@@ -118,15 +118,12 @@ impl Work<'_> {
             ..
         } = self;
         let issue = format!("issue #{number} of {tracker} ({issue_url})");
-        let command = stage
-            .skill()
+        let command = self
+            .skill
             .map(|skill| format!("/{skill} "))
             .unwrap_or_default();
         let opening = match stage {
-            Stage::Setup => format!(
-                "/{} Set up this worktree, and do nothing else.\n\nYou",
-                self.setup_skill
-            ),
+            Stage::Setup => "Set up this worktree, and do nothing else.\n\nYou".into(),
             Stage::Implement => format!("Implement {issue}, and only that issue.\n\nYou"),
             Stage::Simplify => {
                 format!(

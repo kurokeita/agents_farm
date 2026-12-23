@@ -135,6 +135,13 @@ impl Run {
         let setup = self.project.settings.worktree_setup.as_ref();
         setup.filter(|s| s.kind == kind).map(|s| s.name.as_str())
     }
+
+    fn skill(&self) -> Option<&str> {
+        match self.stage {
+            Stage::Setup => self.setup(SetupKind::Skill),
+            stage => stage.skill(),
+        }
+    }
 }
 
 /// The dev's Pause or Stop of a run with a live agent.
@@ -1050,7 +1057,7 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         branch,
         gates: &run.project.settings.quality_gate_commands,
         port: run.port,
-        setup_skill: run.setup(SetupKind::Skill).unwrap_or_default(),
+        skill: run.skill(),
         continues: state.continues_a_run(run),
         previous: state.previous_outcome(run).as_ref(),
     }
@@ -1342,7 +1349,7 @@ async fn run_setup_again(
     while let Ok(halt) = commands.try_recv() {
         halts.push(halt);
     }
-    if matches!(outcome.status, Status::Failed | Status::Blocked) {
+    if !matches!(outcome.status, Status::Done | Status::Interrupted) {
         let db = state.db.lock().unwrap();
         let body = &outcome.summary;
         if let Err(e) = inbox::insert_notice(&db, &setup.asker(), SETUP_FAILED, body) {
@@ -1518,7 +1525,7 @@ async fn run_agent(
             agent::converse(
                 &mut child,
                 &prompt,
-                run.stage.skill(),
+                run.skill(),
                 log,
                 handlers,
                 feedback,

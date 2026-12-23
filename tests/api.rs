@@ -4053,6 +4053,9 @@ async fn no_run_or_move_starts_on_an_azure_devops_work_item() {
 /// What a setup script leaves in the worktree on each run: the port that it got.
 const SETUP: &str = "echo \"port $WORKTREE_PORT\" >> setup.log";
 
+/// Stands in for a project's own skill: the recording lists it, and no working stage invokes it.
+const SETUP_SKILL: &str = "mattpocock-skills:triage";
+
 impl TriageFarm {
     /// `held`, in a project whose worktree setup is `setup`.
     async fn with_setup(kind: &str, name: &str, stages: Value) -> TriageFarm {
@@ -4189,7 +4192,7 @@ async fn a_setup_script_that_ignores_the_pause_is_killed_with_its_children() {
 async fn a_setup_skill_runs_in_an_agent_whose_outcome_file_says_how_it_went() {
     let failed = json!({"status": "failed", "summary": "The registry is down."});
     let stages = json!({"setup": {"outcome": failed}});
-    let farm = TriageFarm::with_setup("skill", " /prepare-worktree ", stages).await;
+    let farm = TriageFarm::with_setup("skill", &format!(" /{SETUP_SKILL} "), stages).await;
 
     assert_eq!(farm.work().await.0, 200);
 
@@ -4202,7 +4205,8 @@ async fn a_setup_skill_runs_in_an_agent_whose_outcome_file_says_how_it_went() {
     let args = agent["claude"].as_array().unwrap();
     assert!(args.contains(&json!("sonnet")), "the doing group's model");
     let prompt = farm.prompts().remove(0);
-    assert!(prompt.starts_with("/prepare-worktree "), "{prompt}");
+    let opening = format!("/{SETUP_SKILL} Set up this worktree");
+    assert!(prompt.starts_with(&opening), "{prompt}");
     assert!(prompt.contains("in the background"), "{prompt}");
 
     farm.host.script(&TriageFarm::held_scenario(json!({})));
@@ -4211,6 +4215,38 @@ async fn a_setup_skill_runs_in_an_agent_whose_outcome_file_says_how_it_went() {
     let prompts = farm.prompts();
     assert!(prompts[1].contains("The registry is down."));
     assert!(prompts[2].contains("You are the verify agent"));
+}
+
+#[tokio::test]
+async fn a_setup_skill_that_is_not_loaded_is_named_in_the_notice() {
+    let farm = TriageFarm::with_setup("skill", "prepare", json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(
+        (&entry["reason"], &entry["stage"]),
+        (&"missing skill".into(), &"setup".into())
+    );
+    assert!(entry["body"].as_str().unwrap().contains("`prepare`"));
+    farm.until_run_is("paused").await;
+
+    let loaded = json!({"setup": {"replay": farm.recording_with_skills(&["prepare"])}});
+    farm.host.script(&TriageFarm::held_scenario(loaded));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+
+    farm.inbox_of(1).await;
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    let entries = farm.inbox_of(2).await;
+    let failed = entries.iter().find(|e| e["reason"] == "setup failed");
+    assert!(
+        failed.unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .contains("`prepare`")
+    );
 }
 
 #[tokio::test]
@@ -4431,7 +4467,7 @@ impl TriageFarm {
 #[tokio::test]
 async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
     let stages = json!({"implement": {"until": "/never"}});
-    let farm = TriageFarm::with_setup("skill", "prepare", stages).await;
+    let farm = TriageFarm::with_setup("skill", SETUP_SKILL, stages).await;
     assert_eq!(farm.work().await.0, 200);
     farm.until_agent_spoke(3).await;
     assert_eq!(farm.command("pause", &json!({})).await.0, 200);
@@ -4448,7 +4484,11 @@ async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
     farm.until_run_is("finished").await;
 
     let prompts = farm.prompts();
-    assert!(prompts[3].starts_with("/prepare "), "{}", prompts[3]);
+    assert!(
+        prompts[3].contains("Set up this worktree"),
+        "{}",
+        prompts[3]
+    );
     assert!(!prompts[3].contains("Use S3."), "{}", prompts[3]);
     assert!(prompts[4].contains("Use S3."), "{}", prompts[4]);
 }
@@ -4531,7 +4571,7 @@ async fn a_second_setup_that_fails_says_so_in_a_notice_and_leaves_the_run_as_it_
 
 #[tokio::test]
 async fn a_second_setup_skill_takes_a_farmhand_until_it_ends_and_stop_ends_only_the_setup() {
-    let farm = TriageFarm::with_setup("skill", "prepare", json!({})).await;
+    let farm = TriageFarm::with_setup("skill", SETUP_SKILL, json!({})).await;
     assert_eq!(farm.work().await.0, 200);
     farm.until_run_is("finished").await;
     let stuck = json!({"setup": {"until": "/never"}});
