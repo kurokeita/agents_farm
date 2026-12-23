@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::inbox::{self, Asker};
@@ -493,9 +493,9 @@ async fn start_triage(
 
 /// Starts the run's latest agent in the background.
 fn launch(state: &Arc<AppState>, run: Run, prompt: String, resume: bool) {
-    let (sender, halt) = oneshot::channel();
+    let (sender, commands) = mpsc::unbounded_channel();
     state.halts.lock().unwrap().insert(run.id, sender);
-    tokio::spawn(run_triage(state.clone(), run, prompt, resume, halt));
+    tokio::spawn(run_triage(state.clone(), run, prompt, resume, commands));
 }
 
 async fn run_triage(
@@ -503,20 +503,22 @@ async fn run_triage(
     run: Run,
     prompt: String,
     resume: bool,
-    mut halt: oneshot::Receiver<Halt>,
+    mut commands: mpsc::UnboundedReceiver<Halt>,
 ) {
-    let mut halted = None;
+    let mut halts = vec![];
     let on_halt = async {
-        match (&mut halt).await {
-            Ok(halt) => halted = Some(halt),
-            Err(_) => std::future::pending().await,
+        match commands.recv().await {
+            Some(halt) => halts.push(halt),
+            None => std::future::pending().await,
         }
     };
     let outcome = run_agent(&state, &run, &prompt, resume, on_halt).await;
     state.halts.lock().unwrap().remove(&run.id);
-    // The other source is a command that came as the agent ended.
-    let halted = halted.or_else(|| halt.try_recv().ok());
-    let stopped = halted.as_ref().is_some_and(|h| h.stop);
+    // These came while the agent was ending, such as a Stop after a Pause.
+    while let Ok(halt) = commands.try_recv() {
+        halts.push(halt);
+    }
+    let stopped = halts.iter().any(|h| h.stop);
     let result = if stopped {
         stop_run(&state, &run).await
     } else {
@@ -524,11 +526,22 @@ async fn run_triage(
         let stored = if outcome.status == Status::Done {
             match wind_up(&state, &run, false).await {
                 Ok(()) => state.end_run(&run, "finished"),
-                Err(e) => state.pause_run(&run, Some((Status::Failed, &e))),
+                Err(e) => {
+                    let summary = outcome.summary;
+                    let e = format!(
+                        "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
+                    );
+                    // The prompt of a retry reads it from here.
+                    let file = AgentFiles::of(&state, run.id, run.agent).outcome;
+                    if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
+                        eprintln!("could not write the outcome of run {}: {e}", run.id);
+                    }
+                    state.pause_run(&run, Some((Status::Failed, &e)))
+                }
             }
         } else {
             let notice = (outcome.status, outcome.summary.as_str());
-            state.pause_run(&run, halted.is_none().then_some(notice))
+            state.pause_run(&run, halts.is_empty().then_some(notice))
         };
         stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
     };
@@ -536,8 +549,8 @@ async fn run_triage(
         eprintln!("{e}");
     }
     poll::refresh(&state, run.project.id);
-    if let Some(halt) = halted {
-        let _ = halt.done.send(result);
+    for halt in halts {
+        let _ = halt.done.send(result.clone());
     }
 }
 
@@ -586,7 +599,7 @@ async fn halt(state: &AppState, run: i64, stop: bool) -> Option<Result<(), Strin
         .halts
         .lock()
         .unwrap()
-        .remove(&run)?
+        .get(&run)?
         .send(Halt { stop, done });
     let lost = |_| Err("the run ended without an answer".into());
     Some(ended.await.unwrap_or_else(lost))

@@ -10,7 +10,7 @@ use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::{Notify, broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
@@ -37,7 +37,7 @@ pub struct AppState {
     /// By agent and request id.
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
     /// Ends the live agent of a run, by run.
-    pub halts: Mutex<BTreeMap<i64, oneshot::Sender<Halt>>>,
+    pub halts: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Halt>>>,
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,

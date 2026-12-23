@@ -1487,6 +1487,40 @@ async fn an_agent_that_ignores_the_stop_sequence_is_killed_with_its_children() {
 }
 
 #[tokio::test]
+async fn a_stop_wins_over_a_pause_that_still_waits_for_the_agent() {
+    let farm = TriageFarm::claimed(json!({"stuck": true})).await;
+    farm.plant().await;
+    wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+
+    let nothing = json!({});
+    let stop = async {
+        wait_for(|| !farm.host.calls("interrupt").is_empty()).await;
+        farm.command("stop", &nothing).await
+    };
+    let (paused, stopped) = tokio::join!(farm.command("pause", &nothing), stop);
+
+    assert_eq!((paused.0, stopped.0), (200, 200), "{stopped:?}");
+    farm.until_run_is("stopped").await;
+    assert_eq!(farm.worktrees(), 0);
+}
+
+#[tokio::test]
+async fn a_triage_that_got_done_but_kept_its_claim_says_so_on_retry() {
+    let input = json!({"result": done()});
+    let scenario = triage_scenario(facts(&[], &[]), &[CLAIM], input);
+    let farm = TriageFarm::start(&scenario).await;
+    farm.plant().await;
+
+    let notice = farm.inbox_of(1).await;
+    let body = notice[0]["body"].as_str().unwrap();
+    assert!(body.contains("got done"), "{body}");
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    wait_for(|| farm.prompts().len() == 2).await;
+    let prompt = &farm.prompts()[1];
+    assert!(prompt.contains(&format!("failed: {body}")), "{prompt}");
+}
+
+#[tokio::test]
 async fn nothing_is_killed_when_an_agent_exits_by_itself() {
     let farm = TriageFarm::claimed(json!({"children": true, "result": null})).await;
     farm.plant().await;
