@@ -2538,9 +2538,12 @@ async fn every_stage_gets_the_settings_that_the_run_started_with() {
 
     assert_eq!(status, 200, "{body}");
     assert_eq!(farm.save_settings(json!({})).await.0, 200);
-    let defaults = starting_defaults();
+    let mut defaults = starting_defaults();
+    defaults["judging"] = json!({"model": "sonnet", "effort": "low"});
+    defaults["doing"] = json!({"model": "opus", "effort": "max"});
     let path = "/api/run-defaults";
-    send(reqwest::Method::PUT, &farm.host, path, &defaults).await;
+    let (status, body) = send(reqwest::Method::PUT, &farm.host, path, &defaults).await;
+    assert_eq!(status, 200, "{body}");
     std::fs::write(&begin, "").unwrap();
     farm.until_run_is("finished").await;
     let agents = farm.host.calls("claude");
