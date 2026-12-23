@@ -25,10 +25,9 @@ pub const TABLES: &str = "
         work_item INTEGER NOT NULL,
         stage TEXT NOT NULL,
         state TEXT NOT NULL,
-        claimed INTEGER NOT NULL
+        claimed INTEGER NOT NULL,
+        tracker_url TEXT
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_run ON runs (project_id, work_item)
-        WHERE state NOT IN ('stopped', 'finished');
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY,
         run_id INTEGER NOT NULL,
@@ -38,6 +37,18 @@ pub const TABLES: &str = "
         pid_started TEXT,
         farmhand INTEGER
     );";
+
+/// A work item number means another work item under another Tracker URL, so a run belongs to the
+/// URL it started under. Runs once every run has the column: a file from before it gets it late.
+pub const RUNS_BY_TRACKER: &str = "
+    UPDATE runs SET tracker_url = (SELECT tracker_url FROM projects WHERE id = project_id)
+        WHERE tracker_url IS NULL;
+    DROP INDEX IF EXISTS one_unfinished_run;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_run_per_tracker
+        ON runs (project_id, tracker_url, work_item) WHERE state NOT IN ('stopped', 'finished');";
+
+/// Narrows the runs of project `?1` to those of the Tracker URL it has now.
+const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
 const TRIAGE: &str = "triage";
 const JUDGING_MODEL: &str = "opus";
@@ -141,8 +152,11 @@ impl AppState {
 
     pub fn unfinished_runs(&self, project_id: i64) -> BTreeSet<i64> {
         self.rows(
-            "SELECT work_item FROM runs
-             WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')",
+            &format!(
+                "SELECT work_item FROM runs
+                 WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')
+                    AND {OF_ITS_TRACKER}"
+            ),
             [project_id],
             |r| r.get(0),
         )
@@ -153,9 +167,12 @@ impl AppState {
     /// Every run of the project by work item number, the newest first.
     pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
         let rows = self.rows(
-            "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
-             FROM runs r JOIN agents a ON a.run_id = r.id
-             WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
+            &format!(
+                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
+                 FROM runs r JOIN agents a ON a.run_id = r.id
+                 WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
+                 GROUP BY r.id ORDER BY r.id DESC"
+            ),
             [project_id],
             |r| {
                 let (id, agent) = (r.get(1)?, r.get(4)?);
@@ -191,7 +208,7 @@ impl AppState {
     /// the process dies at once. Returns both ids and the session id.
     fn add_run(
         &self,
-        project_id: i64,
+        project: &Project,
         work_item: i64,
         claimed: bool,
         farmhand: i64,
@@ -199,9 +216,9 @@ impl AppState {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT INTO runs (project_id, work_item, stage, state, claimed)
-             VALUES (?1, ?2, ?3, 'running', ?4)",
-            params![project_id, work_item, TRIAGE, claimed],
+            "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5)",
+            params![project.id, work_item, TRIAGE, claimed, project.tracker_url],
         )?;
         let run = tx.last_insert_rowid();
         let hex: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
@@ -345,7 +362,7 @@ async fn start_triage(
                 .await?;
         }
         state
-            .add_run(project.id, number, claimed, farmhand)
+            .add_run(&project, number, claimed, farmhand)
             .map_err(|e| format!("could not store the run: {e}"))
     }
     .await;

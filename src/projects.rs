@@ -43,6 +43,8 @@ impl AppState {
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
+        // The same for a file from before runs knew their Tracker URL.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN tracker_url TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -60,6 +62,8 @@ impl AppState {
             )",
         )
         .expect("create tables");
+        db.execute_batch(runs::RUNS_BY_TRACKER)
+            .expect("tie runs to their tracker");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,

@@ -720,6 +720,35 @@ async fn a_new_tracker_url_clears_the_plots_for_good() {
     assert_eq!(poll["plots"], json!([null]));
 }
 
+#[tokio::test]
+async fn a_new_tracker_url_leaves_the_runs_of_the_old_one_behind() {
+    let claude = json!({"result": done()});
+    let mut scenario = triage_scenario(facts(&[], &[]), &[CLAIM], claude);
+    let other_repo = json!({
+        "args": ["api", "graphql", "--paginate", "--slurp", "-f", "owner=acme",
+                 "-f", "name=widgets", "-f", "operationName=Issues",
+                 "-f", format!("query={ISSUES_QUERY}")],
+        "stdout": issues_with(&[(TRIAGED, facts(&[], &[]))]),
+    });
+    scenario["gh"].as_array_mut().unwrap().push(other_repo);
+    let farm = TriageFarm::start(&scenario).await;
+    assert_eq!(farm.plant().await.0, 200);
+    farm.until_paused().await;
+
+    let origin = "https://github.com/acme/widgets.git";
+    git(farm.clone.path(), &["remote", "set-url", "origin", origin]);
+    let url = "https://github.com/acme/widgets";
+    let (status, body) = edit_project(&farm.host, 1, farm.clone.path(), url).await;
+    assert_eq!(status, 200, "{body}");
+
+    let poll = poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let same_number = item(&poll, TRIAGED).unwrap();
+    assert_eq!(same_number["agentActive"], false);
+    assert_ne!(same_number["state"], "triaging");
+    assert_eq!(poll["runs"], json!({}));
+    assert_eq!(busy_farmhands(&farm.host).await, TriageFarm::farmhand(true));
+}
+
 const TRIAGED: u64 = 41;
 const CLAIM: &str = "--add-assignee @me";
 const RELEASE: &str = "--remove-assignee @me";
