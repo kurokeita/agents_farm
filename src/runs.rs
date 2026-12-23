@@ -622,20 +622,22 @@ impl AppState {
         self.run(*last.first()?)
     }
 
-    /// Gives a paused run its next agent, on a farmhand that is not among the `busy` ones. Returns
-    /// whether that agent resumes the session of the one before and the prompt that one never got to.
-    fn start_retry(
-        &self,
-        run: &Run,
-        busy: &[BusyFarmhand],
-    ) -> Result<(bool, Option<String>), Failure> {
+    /// Gives a paused run its next agent, on a free farmhand. Returns whether that agent resumes the
+    /// session of the one before and the prompt that one never got to.
+    fn start_retry(&self, run: &Run) -> Result<(bool, Option<String>), Failure> {
+        let planting = self.planting.lock().unwrap();
+        let setups = self.setups.lock().unwrap();
+        if setups.contains_key(&(run.project.id, run.number)) {
+            return Err(being_set_up());
+        }
+        let busy = self.busy_with(&planting, &setups);
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction().map_err(not_stored)?;
         if !take_paused(&tx, run.id).map_err(not_stored)? {
             return Err(not_now());
         }
         // A refusal rolls back, so the run stays paused.
-        let farmhand = self.free_farmhand(busy)?;
+        let farmhand = self.free_farmhand(&busy)?;
         let stored = || {
             // An agent that was interrupted or asking had not failed. A session holds something once
             // one of its agents began, and an agent shares it only with those it resumed.
@@ -1313,14 +1315,7 @@ pub async fn retry(
     Json(Retry { note }): Json<Retry>,
 ) -> Result<Json<Value>, Failure> {
     let before = run_or_404(&state, id)?;
-    let (resume, unread) = {
-        let planting = state.planting.lock().unwrap();
-        let setups = state.setups.lock().unwrap();
-        if setups.contains_key(&(before.project.id, before.number)) {
-            return Err(being_set_up());
-        }
-        state.start_retry(&before, &state.busy_with(&planting, &setups))?
-    };
+    let (resume, unread) = state.start_retry(&before)?;
     let run = run_or_404(&state, id)?;
     let mut prompt = if let Some(unread) = unread {
         unread
