@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+use crate::azure::{self, Board};
+use crate::poll::Tracker;
+use crate::projects::host_and_path;
 use crate::stream::Outcome;
 use crate::work_items::State;
 
@@ -76,14 +79,76 @@ impl Stage {
 
 const APPROVED: &str = "The run start already approved this run's branch, commits and push. Never ask before a commit.";
 
+/// The work item of a run, in the words and the commands of its tracker.
+pub struct Subject<'a> {
+    pub tracker: &'a Tracker,
+    pub number: i64,
+}
+
+impl Subject<'_> {
+    fn noun(&self) -> &'static str {
+        match self.tracker {
+            Tracker::GitHub(_) => "issue",
+            Tracker::AzureDevOps(_) => "work item",
+        }
+    }
+
+    fn tag(&self) -> &'static str {
+        match self.tracker {
+            Tracker::GitHub(_) => "label",
+            Tracker::AzureDevOps(_) => "tag",
+        }
+    }
+
+    fn full_name(&self) -> String {
+        let (noun, number) = (self.noun(), self.number);
+        let url = self.tracker.url_of(number);
+        match self.tracker {
+            Tracker::GitHub(repo) => format!("{noun} #{number} of {} ({url})", repo.path()),
+            Tracker::AzureDevOps(board) => {
+                let project = &board.project;
+                format!("{noun} #{number} of the Azure DevOps project {project} ({url})")
+            }
+        }
+    }
+
+    /// Empty on GitHub, whose commands an agent knows.
+    fn how_to_read(&self) -> String {
+        let Tracker::AzureDevOps(board) = self.tracker else {
+            return String::new();
+        };
+        let number = self.number;
+        let organization = in_organization(&board.organization);
+        let comments = comments_of(board, number);
+        format!(
+            "- The work item is on Azure DevOps. Reach it with the `az` CLI, and never with the GitHub CLI. Read it with `az boards work-item show --id {number} {organization}`, and its comments with `{comments} {organization}`.
+"
+        )
+    }
+}
+
+fn in_organization(organization: &str) -> String {
+    let url = azure::organization_url(organization);
+    format!("--org {url} --detect false -o json")
+}
+
+fn comments_of(board: &Board, number: i64) -> String {
+    let project = quoted(&format!("project={}", board.project));
+    format!(
+        "az devops invoke --area wit --resource comments --api-version 7.1-preview --route-parameters {project} workItemId={number}"
+    )
+}
+
+/// As one word of a shell command.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 pub struct Work<'a> {
     pub stage: Stage,
-    pub number: i64,
-    /// `owner/repo` of the tracker.
-    pub tracker: &'a str,
-    pub issue_url: &'a str,
-    /// `owner/repo` of the clone.
-    pub repo: &'a str,
+    pub subject: Subject<'a>,
+    /// Of the clone.
+    pub repo_url: &'a str,
     pub branch: &'a str,
     pub gates: &'a [String],
     /// Of the stage before this one. `None` at the first stage.
@@ -95,13 +160,11 @@ impl Work<'_> {
     pub fn prompt(&self) -> String {
         let Work {
             stage,
-            number,
-            tracker,
-            issue_url,
+            subject,
             branch,
             ..
         } = self;
-        let issue = format!("issue #{number} of {tracker} ({issue_url})");
+        let issue = subject.full_name();
         let opening = match stage {
             Stage::Implement => {
                 format!(
@@ -133,12 +196,15 @@ impl Work<'_> {
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
 - The dev reads and answers only what you ask with the AskUserQuestion tool. Put your recommendation first, and wait for the answer, which can take hours. Never end your turn to ask.
-- Write nothing on the issue: no comment, label, assignee or state.
-
+- Write nothing on the {noun}: no comment, {tag}, assignee or state.
+{how_to_read}
 Your stage:
 {task}
 {denied}{previous}",
             name = stage.name(),
+            noun = subject.noun(),
+            tag = subject.tag(),
+            how_to_read = subject.how_to_read(),
             task = self.task(),
             denied = never(&format!(
                 "Push to a branch other than the run's own, {branch}."
@@ -147,23 +213,17 @@ Your stage:
     }
 
     fn task(&self) -> String {
-        let Work {
-            number,
-            tracker,
-            repo,
-            branch,
-            ..
-        } = self;
+        let noun = self.subject.noun();
         match self.stage {
             Stage::Triage => unreachable!("a triage run has no working stage"),
-            Stage::Verify => "- Read the issue with its comments, and check it against the code in this worktree: whether the work is still to be done, whether what it names exists, and whether something it depends on is missing.
+            Stage::Verify => format!("- Read the {noun} with its comments, and check it against the code in this worktree: whether the work is still to be done, whether what it names exists, and whether something it depends on is missing.
 - Settle every open point now, since no later agent should have to ask. Put all your questions to the dev up front, in as few AskUserQuestion calls as you can.
 - Change no file and commit nothing.
 - Your summary is all the next agent learns from you: what to build, what you found in the code, and every answer of the dev.
-".into(),
+"),
             Stage::Implement => format!(
                 "- Skip the skill's own closing code review: do not call the code-review skill.
-- Where the skill wants something agreed with the dev, take it from the issue and the summary below. Ask only when neither settles it.
+- Where the skill wants something agreed with the dev, take it from the {noun} and the summary below. Ask only when neither settles it.
 - Commit your work on this branch. Push nothing and open no pull request.
 {}",
                 self.gates()
@@ -178,16 +238,58 @@ Your stage:
             Stage::DraftPr => format!(
                 "- Commit nothing. When the worktree holds uncommitted changes, end blocked and name them.
 - Push the branch with exactly `git push -u origin {branch}`.
-- Open one pull request with `gh pr create --draft --repo {repo} --head {branch}`, against the default branch. When the branch already has an open pull request, use that one.
-- The description says what changed and why, and how it was tested. It lists every deleted or relaxed test, and every change to fixtures or to the CI workflow. It has the line `Fixes {tracker}#{number}`, which links the issue.
+{open}
+- The description says what changed and why, and how it was tested. It lists every deleted or relaxed test, and every change to fixtures or to the CI workflow. {link}
 - Follow the repository's own rules for the title and the description.
 - Put the link of the pull request in the outcome file as `pullRequest`.
-"
+",
+                branch = self.branch,
+                open = self.how_to_open_a_pull_request(),
+                link = match self.subject.tracker {
+                    Tracker::GitHub(tracker) => format!(
+                        "It has the line `Fixes {}#{}`, which links the issue.",
+                        tracker.path(),
+                        self.subject.number
+                    ),
+                    Tracker::AzureDevOps(_) =>
+                        "Azure DevOps refuses one of more than 4000 characters.".into(),
+                }
             ),
-            Stage::Summary => "- Change nothing: no file, commit, push, pull request or comment.
-- Read the issue, the commits of this branch and the pull request.
+            Stage::Summary => format!("- Change nothing: no file, commit, push, pull request or comment.
+- Read the {noun}, the commits of this branch and the pull request.
 - Your summary is the run's summary. The dev reads it as Markdown in the factory's inbox: what was built, the link of the pull request, what to look at first in the review, and what is left open.
-".into(),
+"),
+        }
+    }
+
+    fn how_to_open_a_pull_request(&self) -> String {
+        let (branch, number) = (self.branch, self.subject.number);
+        match self.subject.tracker {
+            Tracker::GitHub(tracker) => {
+                let repo = host_and_path(self.repo_url).map(|(_, repo)| repo);
+                let repo = repo.unwrap_or_else(|| tracker.path());
+                format!(
+                    "- Open one pull request with `gh pr create --draft --repo {repo} --head {branch}`, against the default branch. When the branch already has an open pull request, use that one."
+                )
+            }
+            Tracker::AzureDevOps(_) => {
+                let Some(repo) = azure::Repo::of(self.repo_url) else {
+                    return "- End blocked: the clone's origin is not a repo on Azure DevOps."
+                        .into();
+                };
+                let url = repo.url();
+                let organization = in_organization(&repo.organization);
+                let on = format!(
+                    "--project {} --repository {} --source-branch {branch}",
+                    quoted(&repo.project),
+                    quoted(&repo.name)
+                );
+                format!(
+                    "- Look for an open pull request of the branch with `az repos pr list {on} --status active {organization}`. When there is one, use it, and link the work item with `az repos pr work-item add --id <pull request id> --work-items {number} {organization}`.
+- Otherwise open one with `az repos pr create --draft true {on} --work-items {number} --title <title> --description <Markdown> {organization}`, against the default branch.
+- The link of a pull request is `{url}/pullrequest/<pull request id>`."
+                )
+            }
         }
     }
 
@@ -235,15 +337,19 @@ As the last thing you do, write your outcome file with the Write tool. Its path 
     )
 }
 
-pub fn writes_off(stage: Stage) -> &'static str {
+pub fn writes_off(stage: Stage, tracker: &Tracker) -> String {
+    let (tag, reading) = match tracker {
+        Tracker::GitHub(_) => ("label", "not through `gh api`"),
+        Tracker::AzureDevOps(_) => ("tag", "never with `--http-method`"),
+    };
     if stage == Stage::Triage {
-        "
-Tracker writes are switched off. This wins over everything above: post no comment and change no label, assignee or anything else on the tracker, by any command. Reading is fine, but not through `gh api`. Put the label you would set and the full comment you would post in the summary. The status is done when you have decided both.
-"
+        format!("
+Tracker writes are switched off. This wins over everything above: post no comment and change no {tag}, assignee or anything else on the tracker, by any command. Reading is fine, but {reading}. Put the {tag} you would set and the full comment you would post in the summary. The status is done when you have decided both.
+")
     } else {
-        "
-Tracker writes are switched off. This wins over everything above: push nothing, open or change no pull request, and change nothing on the tracker, by any command. Reading is fine, but not through `gh api`. Where your stage would push or open a pull request, put the title and the description you would use in the summary instead, leave the link out, and report done.
-"
+        format!("
+Tracker writes are switched off. This wins over everything above: push nothing, open or change no pull request, and change nothing on the tracker, by any command. Reading is fine, but {reading}. Where your stage would push or open a pull request, put the title and the description you would use in the summary instead, leave the link out, and report done.
+")
     }
 }
 
@@ -262,22 +368,55 @@ This is a retry. An agent before you began this stage, and the run paused. Some 
     )
 }
 
-pub fn triage_prompt(number: i64, tracker: &str, issue_url: &str) -> String {
+/// How a triage agent writes, where its skill and the CLI do not say.
+fn how_to_triage(board: &Board, number: i64) -> String {
+    let organization = in_organization(&board.organization);
+    let comments = comments_of(board, number);
+    let post = format!("--http-method POST --in-file /dev/stdin {organization}");
     format!(
-        "/mattpocock-skills:triage Triage issue #{number} of {tracker} ({issue_url}), and only that issue.
+        r#"- Where the skill says issue or label, that is a work item or a tag here.
+- Set the tags and nothing else: the state and the assignee stay as they are. `az boards work-item update` can only add tags, so send the whole list in one update, and keep every tag that is not a triage tag. Read the work item right before, and put its `rev` and its tags, `System.Tags`, in this command. Write an apostrophe in a tag as `\u0027`, and keep the form: no heredoc, pipe or file.
+
+az devops invoke --area wit --resource batch --api-version 7.1 {post} <<< '[{{"method": "PATCH", "uri": "/_apis/wit/workitems/{number}?api-version=7.1", "headers": {{"Content-Type": "application/json-patch+json"}}, "body": [{{"op": "test", "path": "/rev", "value": <rev>}}, {{"op": "replace", "path": "/fields/System.Tags", "value": "<tag>; <tag>"}}]}}]'
+
+  The tags are set only when the `code` in the answer is 200, whatever the exit code is. 412 means that someone changed the work item in between: read it again and repeat.
+- Comment in Markdown with this command:
+
+{comments} --query-parameters format=markdown {post} <<'JSON'
+{{"text": "<Markdown as a JSON string>"}}
+JSON
+
+"#
+    )
+}
+
+pub fn triage_prompt(subject: &Subject) -> String {
+    let (creates, how_to_write) = match subject.tracker {
+        Tracker::GitHub(_) => (
+            " Create the label when the repository lacks it.",
+            String::new(),
+        ),
+        Tracker::AzureDevOps(board) => ("", how_to_triage(board, subject.number)),
+    };
+    format!(
+        "/mattpocock-skills:triage Triage {item}, and only that {noun}.
 
 You are the triage agent of a factory run. The dev reads and answers only what you ask with the AskUserQuestion tool. These rules win over the skill's own text.
 
-- The dev who started this run approved its tracker writes: the triage label and your comments on this issue. The run start already approved this run's branch, commits and push.
+- The dev who started this run approved its tracker writes: the triage {tag} and your comments on this {noun}. The run start already approved this run's branch, commits and push.
 - The dev is the maintainer. Where the skill waits for the maintainer or grills them, ask with AskUserQuestion, put your recommendation first, and wait for the answer, which can take hours. Never end your turn to ask. When only the reporter can supply an answer, the outcome is needs-info.
 - Change no file. You are in a throwaway worktree of the default branch, and it is removed when you end.
-- Leave exactly one of these labels on the issue: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. Create the label when the repository lacks it.
-- For wontfix, comment the reason and set the label, but leave the issue open and write no .out-of-scope file.
-{denied}
+- Leave exactly one of these {tag}s on the {noun}: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix.{creates}
+- For wontfix, comment the reason and set the {tag}, but leave the {noun} open and write no .out-of-scope file.
+{how_to_read}{how_to_write}{denied}
 End your turn with the outcome as structured output:
-- status: done when the label is set and the comment is posted; blocked when something other than an answer stops you, such as missing access; failed when the triage went wrong.
+- status: done when the {tag} is set and the comment is posted; blocked when something other than an answer stops you, such as missing access; failed when the triage went wrong.
 - summary: what you decided and why, in a few sentences.
 ",
+        item = subject.full_name(),
+        noun = subject.noun(),
+        tag = subject.tag(),
+        how_to_read = subject.how_to_read(),
         denied = never(
             "Push to a branch other than the run's own. This run has none, so push nothing."
         ),

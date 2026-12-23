@@ -21,7 +21,7 @@ function movesOf(item: WorkItem): MoveAction[] {
 		case "new":
 			return ["ready-for-agent", "ready-for-human"];
 		case "needs-info":
-			return item.assignees.length > 0
+			return item.inProgress
 				? ["ready-for-agent", "ready-for-human", "send-back"]
 				: ["ready-for-agent", "ready-for-human"];
 		case "ready-for-agent":
@@ -40,7 +40,11 @@ function movesOf(item: WorkItem): MoveAction[] {
 }
 
 /** Undefined for a move that needs no confirm. */
-function confirmOf(action: MoveAction, { number, assignees }: WorkItem) {
+function confirmOf(
+	action: MoveAction,
+	{ number, assignees }: WorkItem,
+	onAzure: boolean,
+) {
 	switch (action) {
 		case "publish":
 			return {
@@ -53,6 +57,12 @@ function confirmOf(action: MoveAction, { number, assignees }: WorkItem) {
 				text: "Every open pull request of this work item goes back to a draft.",
 			};
 		case "send-back":
+			if (onAzure) {
+				return {
+					title: `Send #${number} back to the bag?`,
+					text: "The work item goes back to its first state on Azure DevOps. Its assignee stays.",
+				};
+			}
 			return {
 				title: `Send #${number} back to the bag?`,
 				text:
@@ -64,18 +74,25 @@ function confirmOf(action: MoveAction, { number, assignees }: WorkItem) {
 }
 
 export function MoveMenu({
+	projectId,
 	item,
 	onMove,
 }: {
+	projectId: number | undefined;
 	item: WorkItem;
 	onMove: (action: MoveAction) => void;
 }) {
 	const trackerWrites = useFarm((s) => s.trackerWrites);
+	const onAzure = useFarm((s) =>
+		s.farm.projects.some(
+			(p) => p.id === projectId && p.tracker === "azure_devops",
+		),
+	);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const [asking, setAsking] = useState<MoveAction>();
 	const moves = movesOf(item);
 	if (asking && !moves.includes(asking)) setAsking(undefined);
-	const confirm = asking && confirmOf(asking, item);
+	const confirm = asking && confirmOf(asking, item, onAzure);
 
 	if (moves.length === 0) return null;
 	return (
@@ -100,7 +117,9 @@ export function MoveMenu({
 									className="pixel-option"
 									disabled={!trackerWrites}
 									onClick={() =>
-										confirmOf(action, item) ? setAsking(action) : onMove(action)
+										confirmOf(action, item, onAzure)
+											? setAsking(action)
+											: onMove(action)
 									}
 								>
 									{LABELS[action]}

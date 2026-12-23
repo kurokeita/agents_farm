@@ -71,12 +71,11 @@ struct Account {
     login: String,
 }
 
-#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PullRequest {
     is_draft: bool,
     state: String,
-    /// Names the repository too, which need not be the tracker's.
     url: String,
 }
 
@@ -134,15 +133,38 @@ pub struct WorkItem {
     // shortcut: every snapshot carries every body; load it on its own once a project's snapshot is slow.
     body: String,
     body_format: Format,
-    labels: Vec<String>,
+    pub labels: Vec<String>,
     assignees: Vec<String>,
     state: State,
+    /// As the tracker reports it, whatever the tags say.
+    in_progress: bool,
     pub owner: Owner,
     agent_active: bool,
     pending: bool,
-    /// Of a GitHub work item only.
     #[serde(skip)]
-    open_pull_requests: Vec<PullRequest>,
+    open_pull_requests: Vec<OpenPullRequest>,
+    /// Of an Azure DevOps work item only.
+    #[serde(skip)]
+    pub place: Option<Place>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct OpenPullRequest {
+    pub is_draft: bool,
+    /// What the tracker's CLI takes: a link for `gh`, which names the repository too, and an id for
+    /// `az`.
+    pub handle: String,
+}
+
+/// What a write to an Azure DevOps work item has to know.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Place {
+    pub rev: i64,
+    pub state: String,
+    pub category: Category,
+    /// The first state of the category that the kind has.
+    pub first_in_progress: Option<String>,
+    pub first_proposed: Option<String>,
 }
 
 impl WorkItem {
@@ -160,13 +182,13 @@ impl WorkItem {
         TRIAGE_TAGS.into_iter().filter(goes).collect()
     }
 
-    /// The links of the drafts, or of the published ones.
+    /// The handles of the drafts, or of the published ones.
     pub fn open_pull_requests(&self, drafts: bool) -> impl Iterator<Item = &str> {
         let wanted = self
             .open_pull_requests
             .iter()
             .filter(move |pr| pr.is_draft == drafts);
-        wanted.map(|pr| pr.url.as_str())
+        wanted.map(|pr| pr.handle.as_str())
     }
 
     /// Where a move takes the work item, from tracker facts alone. `None` when it does not apply.
@@ -182,19 +204,20 @@ impl WorkItem {
                 State::ReadyForHuman
             }
             (Action::New, State::ReadyForAgent | State::ReadyForHuman) => {
-                self.with_no_ready_tag(self.assignees.len())
+                self.with_no_ready_tag(self.in_progress)
             }
             (Action::Publish, State::Drafted) => State::ReadyForMerge,
             (Action::Unpublish, State::ReadyForMerge) => State::Drafted,
-            (Action::SendBack, State::Working | State::NeedsInfo) if self.owner == Owner::Mine => {
-                self.with_no_ready_tag(self.assignees.len() - 1)
+            (Action::SendBack, State::Working | State::NeedsInfo) if self.in_progress => {
+                // Only on GitHub do other assignees keep it in progress.
+                self.with_no_ready_tag(self.place.is_none() && self.assignees.len() > 1)
             }
             _ => return None,
         })
     }
 
-    fn with_no_ready_tag(&self, assignees: usize) -> State {
-        state_with_no_ready_tag(self.has_label("needs-info"), assignees > 0)
+    fn with_no_ready_tag(&self, in_progress: bool) -> State {
+        state_with_no_ready_tag(self.has_label("needs-info"), in_progress)
     }
 
     /// Shows a move whose tracker writes are still on their way. `None` before its target is known.
@@ -222,7 +245,11 @@ impl WorkItem {
 
     /// The `{kind}` of a branch name. GitHub knows no kind but Issue, so the `bug` label decides.
     pub fn branch_kind(&self) -> &'static str {
-        if self.has_label("bug") { "fix" } else { "feat" }
+        let is_bug = match self.place {
+            Some(_) => self.kind == "Bug",
+            None => self.has_label("bug"),
+        };
+        if is_bug { "fix" } else { "feat" }
     }
 
     /// Rows 4 and 5 of the rule list. Rows 0 to 3 are hard evidence and come first. `pending` and
@@ -269,7 +296,7 @@ fn state_with_no_ready_tag(needs_info: bool, in_progress: bool) -> State {
 }
 
 /// Where the tracker says a work item is, spelled as Azure DevOps spells its state categories.
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Category {
     Proposed,
     InProgress,
@@ -297,18 +324,13 @@ pub struct Facts {
     pub assignees: Vec<String>,
     pub owner: Owner,
     pub category: Category,
-    /// Whether it is a draft, for each open linked pull request.
-    pub open_drafts: Vec<bool>,
+    pub open_pull_requests: Vec<OpenPullRequest>,
+    pub place: Option<Place>,
 }
 
 impl Issue {
     fn work_item(self, me: &str) -> Option<WorkItem> {
-        let mut open_pull_requests = self.closed_by_pull_requests_references.nodes.clone();
-        open_pull_requests.retain(|pr| pr.state == "OPEN");
-        derive(self.facts(me)).map(|item| WorkItem {
-            open_pull_requests,
-            ..item
-        })
+        derive(self.facts(me))
     }
 
     fn facts(self, me: &str) -> Facts {
@@ -338,10 +360,14 @@ impl Issue {
             assignees,
             owner,
             category,
-            open_drafts: pull_requests
+            open_pull_requests: pull_requests
                 .filter(|pr| pr.state == "OPEN")
-                .map(|pr| pr.is_draft)
+                .map(|pr| OpenPullRequest {
+                    is_draft: pr.is_draft,
+                    handle: pr.url,
+                })
                 .collect(),
+            place: None,
         }
     }
 }
@@ -349,24 +375,29 @@ impl Issue {
 /// The rule list, rows 0 to 3 and 6 to 10. `with_run` adds rows 4 and 5.
 /// `None` is Hidden: the work item appears nowhere.
 pub fn derive(facts: Facts) -> Option<WorkItem> {
+    let is_refused = facts.labels.iter().any(|l| l == "wontfix");
+    let is_hidden = is_refused || facts.category == Category::Removed;
+    (!is_hidden).then(|| derive_shown(facts))
+}
+
+/// For a work item that is not Hidden, or whose state does not matter.
+pub fn derive_shown(facts: Facts) -> WorkItem {
     let tagged = |tag: &str| facts.labels.iter().any(|l| l == tag);
-    if tagged("wontfix") || facts.category == Category::Removed {
-        return None;
-    }
+    let in_progress = matches!(facts.category, Category::InProgress | Category::Resolved);
     let state = if facts.category == Category::Completed {
         State::Done
-    } else if facts.open_drafts.contains(&true) {
+    } else if facts.open_pull_requests.iter().any(|pr| pr.is_draft) {
         State::Drafted
-    } else if !facts.open_drafts.is_empty() {
+    } else if !facts.open_pull_requests.is_empty() {
         State::ReadyForMerge
     } else if tagged(READY_FOR_HUMAN) {
         State::ReadyForHuman
     } else if tagged(READY_FOR_AGENT) {
         State::ReadyForAgent
     } else {
-        state_with_no_ready_tag(tagged("needs-info"), facts.category != Category::Proposed)
+        state_with_no_ready_tag(tagged("needs-info"), in_progress)
     };
-    Some(WorkItem {
+    WorkItem {
         number: facts.number,
         title: facts.title,
         url: facts.url,
@@ -378,9 +409,11 @@ pub fn derive(facts: Facts) -> Option<WorkItem> {
         labels: facts.labels,
         assignees: facts.assignees,
         state,
+        in_progress,
         owner: facts.owner,
-        open_pull_requests: vec![],
-    })
+        open_pull_requests: facts.open_pull_requests,
+        place: facts.place,
+    }
 }
 
 #[cfg(test)]

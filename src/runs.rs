@@ -14,16 +14,14 @@ use tokio::sync::{mpsc, oneshot};
 use crate::agent::{self, Spawn};
 use crate::branch;
 use crate::inbox::{self, Asker, RUN_FINISHED};
-use crate::poll::{self, PollResult, Repo, Tracker};
+use crate::poll::{self, PollResult, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
-use crate::projects::{
-    AppState, FARMHAND_LIMIT, Failure, Project, Settings, host_and_path, refuse, run_command,
-};
-use crate::stages::{self, Stage, Work};
+use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, Settings, refuse, run_command};
+use crate::stages::{self, Stage, Subject, Work};
 use crate::stream::{Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
-use crate::work_items::{Owner, State as LocalState, WorkItem};
+use crate::work_items::{State as LocalState, WorkItem};
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
@@ -65,8 +63,6 @@ pub const RUNS_BY_TRACKER: &str = "
 /// Narrows the runs of project `?1` to those of the Tracker URL it has now.
 const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
-pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
-
 /// A run start whose tracker writes are still on their way.
 #[derive(Clone, Copy)]
 pub struct Planting {
@@ -85,7 +81,7 @@ struct Run {
     branch: Option<String>,
     /// With the tracker and the settings that the run started with.
     project: Project,
-    tracker: Repo,
+    tracker: Tracker,
     number: i64,
     claimed: bool,
     worktree: PathBuf,
@@ -103,10 +99,6 @@ impl Run {
             stage: self.stage.name(),
             agent: self.agent,
         }
-    }
-
-    fn issue_url(&self) -> String {
-        format!("{}/issues/{}", self.project.tracker_url, self.number)
     }
 }
 
@@ -411,7 +403,7 @@ impl AppState {
         // A run from before these columns has neither.
         project.clone_path = clone_path.unwrap_or(project.clone_path);
         project.repo_url = repo_url.unwrap_or(project.repo_url);
-        let tracker = Repo::of(&project.tracker_url)?;
+        let tracker = Tracker::of(&project)?;
         Some(Run {
             id,
             stage,
@@ -535,17 +527,17 @@ fn new_session_id(db: &Connection) -> rusqlite::Result<String> {
 fn worktree_of(
     state: &AppState,
     project: i64,
-    tracker: &Repo,
+    tracker: &Tracker,
     number: i64,
     stage: Stage,
 ) -> PathBuf {
-    let repo = tracker.path().replace('/', "_");
+    let tracker = tracker.slug();
     let kind = if stage == Stage::Triage {
         "triage"
     } else {
         "work"
     };
-    let name = format!("{kind}-{project}-{repo}-{number}");
+    let name = format!("{kind}-{project}-{tracker}-{number}");
     state.data_dir.join("worktrees").join(name)
 }
 
@@ -645,23 +637,6 @@ pub async fn work(
     start_run(state, project_id, number, Stage::Verify).await
 }
 
-/// The tracker of a project that the factory can write to, or why it cannot do `what`.
-pub fn writable(project: &Project, what: &str) -> Result<Repo, Failure> {
-    match Tracker::of(project) {
-        Some(Tracker::GitHub(repo)) => Ok(repo),
-        Some(Tracker::AzureDevOps(_)) => {
-            let message = format!(
-                "The factory only reads Azure DevOps so far, so it cannot {what} this work item"
-            );
-            Err(refuse(StatusCode::CONFLICT, message))
-        }
-        None => {
-            let message = "unreadable tracker URL";
-            Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message))
-        }
-    }
-}
-
 async fn start_run(
     state: Arc<AppState>,
     project_id: i64,
@@ -671,7 +646,8 @@ async fn start_run(
     let project = state
         .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
-    let tracker = writable(&project, "start a run on")?;
+    let tracker = Tracker::of(&project)
+        .ok_or_else(|| refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable tracker URL"))?;
     let planting = state.take_farmhand(project_id, number, stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let start = tokio::spawn(async move {
@@ -699,7 +675,7 @@ async fn start_run(
 async fn prepare_run(
     state: &AppState,
     project: Project,
-    tracker: Repo,
+    tracker: Tracker,
     number: i64,
     stage: Stage,
     planting: Planting,
@@ -707,7 +683,7 @@ async fn prepare_run(
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
     let item = tracker
-        .read_issue(number)
+        .read_one(number, &[number])
         .await
         .map_err(failed)?
         .filter(|item| {
@@ -731,24 +707,16 @@ async fn prepare_run(
     cut_worktree(&project.clone_path, &worktree, branch.as_deref())
         .await
         .map_err(failed)?;
-    let ready_tags = item.ready_tags().join(",");
-    let (mut claimed, mut untagged) = (false, false);
+    let mut written = StartWrites::default();
     let started = async {
-        if item.owner == Owner::Unassigned {
-            claimed = tracker.edit(number, &["--add-assignee", "@me"]).await?;
-        }
-        if !ready_tags.is_empty() {
-            untagged = tracker
-                .edit(number, &["--remove-label", &ready_tags])
-                .await?;
-        }
+        tracker.start_writes(&item, triages, &mut written).await?;
         let id = state
             .add_run(
                 &project,
                 number,
                 stage,
                 branch.as_deref(),
-                claimed,
+                written.claimed,
                 planting,
             )
             .map_err(|e| format!("could not store the run: {e}"))?;
@@ -758,12 +726,7 @@ async fn prepare_run(
     match started {
         Ok(run) => Ok(run),
         Err(e) => {
-            if claimed && let Err(e) = tracker.edit(number, RELEASE).await {
-                eprintln!("could not release the claim on #{number}: {e}");
-            }
-            if untagged && let Err(e) = tracker.edit(number, &["--add-label", &ready_tags]).await {
-                eprintln!("could not put the ready tags back on #{number}: {e}");
-            }
+            tracker.undo_start(&item, &written).await;
             undo_cut(&project.clone_path, &worktree, branch.as_deref()).await;
             Err(failed(e))
         }
@@ -791,17 +754,17 @@ async fn branch_name(project: &Project, item: &WorkItem) -> Result<String, Strin
 }
 
 fn stage_prompt(state: &AppState, run: &Run) -> String {
-    let (tracker, issue_url) = (run.tracker.path(), run.issue_url());
-    let Some(branch) = &run.branch else {
-        return stages::triage_prompt(run.number, &tracker, &issue_url);
+    let subject = Subject {
+        tracker: &run.tracker,
+        number: run.number,
     };
-    let repo = host_and_path(&run.project.repo_url).map(|(_, repo)| repo);
+    let Some(branch) = &run.branch else {
+        return stages::triage_prompt(&subject);
+    };
     Work {
         stage: run.stage,
-        number: run.number,
-        tracker: &tracker,
-        issue_url: &issue_url,
-        repo: repo.as_ref().unwrap_or(&tracker),
+        subject,
+        repo_url: &run.project.repo_url,
         branch,
         gates: &run.project.settings.quality_gate_commands,
         previous: state.previous_outcome(run).as_ref(),
@@ -927,7 +890,7 @@ async fn wind_up(state: &AppState, run: &Run, stopped: bool) -> Result<(), Strin
     let triaged = run.stage == Stage::Triage;
     let release = run.claimed && (stopped || triaged && !has_ready_tag(run).await?);
     if release {
-        run.tracker.edit(run.number, RELEASE).await?;
+        run.tracker.release(run.number).await?;
     }
     if triaged {
         remove_worktree(&run.project.clone_path, &run.worktree).await;
@@ -942,7 +905,7 @@ async fn reread(state: &AppState, run: &Run) {
 }
 
 async fn has_ready_tag(run: &Run) -> Result<bool, String> {
-    let item = run.tracker.read_issue(run.number).await?;
+    let item = run.tracker.read_one(run.number, &[run.number]).await?;
     Ok(item.is_some_and(|i| !i.ready_tags().is_empty()))
 }
 
@@ -1114,7 +1077,7 @@ async fn run_agent(
             prompt += &stages::outcome_request(run.stage, &files.report);
         }
         match (writes, resume) {
-            (false, _) => prompt += &format!("\n{}", stages::writes_off(run.stage)),
+            (false, _) => prompt += &format!("\n{}", stages::writes_off(run.stage, &run.tracker)),
             // The session may have begun while they were off.
             (true, true) => prompt += "\nTracker writes are switched on.",
             (true, false) => {}

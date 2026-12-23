@@ -3461,7 +3461,7 @@ async fn an_azure_devops_poll_reads_past_every_cap() {
         let items: Vec<Value> = ids
             .iter()
             .map(|id| {
-                json!({"id": id, "fields": {
+                json!({"id": id, "rev": 1, "fields": {
                     "System.WorkItemType": "Task", "System.State": "To Do", "System.Title": "T",
                 }})
             })
@@ -3514,21 +3514,700 @@ async fn refresh_rereads_one_azure_devops_work_item() {
     assert_eq!(poll["workItems"].as_array().unwrap().len(), 9);
 }
 
-#[tokio::test]
-async fn no_run_or_move_starts_on_an_azure_devops_work_item() {
-    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &[IN_SPRINT]), 60_000).await;
-    poll_until(&farm.host, |p| p["status"] == "ok").await;
+const SEED: i64 = 1;
+const SEED_BRANCH: &str = "feat/1-water-the-seedlings-on-a-timer";
 
-    for (command, body) in [
-        ("triage", json!({})),
-        ("work", json!({})),
-        ("move", json!({"action": "ready-for-agent"})),
-    ] {
-        let path = format!("/api/projects/1/work-items/1/{command}");
-        let (status, answer) = send(reqwest::Method::POST, &farm.host, &path, &body).await;
-        assert_eq!(status, 409, "{answer}");
-        let error = answer["error"].as_str().unwrap();
-        assert!(error.contains("only reads Azure DevOps"), "{error}");
+/// The recorded poll with work item 1 alone, in its third revision. `owner` is `me`, or anyone, or
+/// empty.
+fn azure_seed(state: &str, tags: &str, owner: &str) -> Value {
+    let assigned = (!owner.is_empty()).then(|| json!({"displayName": owner}));
+    let fields = json!({"System.State": state, "System.Tags": tags, "System.AssignedTo": assigned});
+    let mut recorded = azure_with(SEED, fields);
+    let items = recorded["items"]["value"].as_array_mut().unwrap();
+    items.retain(|w| w["id"] == SEED);
+    items[0]["rev"] = 3.into();
+    let mine: &[i64] = if owner == "me" { &[SEED] } else { &[] };
+    let mine: Vec<_> = mine.iter().map(|id| json!({"id": id})).collect();
+    recorded["mine"]["workItems"] = mine.into();
+    recorded
+}
+
+/// Answers for the polls, for the reads of work item 1 alone, and for `writes`. Any other write
+/// fails.
+fn azure_run_scenario(recorded: &Value, writes: &[Value], claude: &Value) -> Value {
+    let planted = format!("{IN_SPRINT} OR [System.Id] IN ({SEED})");
+    let mut scenario = azure_scenario(recorded, &[IN_SPRINT, &planted]);
+    let calls = scenario["az"].as_array_mut().unwrap();
+    let one = format!("({planted}) AND [System.Id] = {SEED}");
+    let of_me = format!("{one} AND [System.AssignedTo] = @Me");
+    calls.push(wiql(&one, 0, 5_000, &ids(&recorded["items"]["value"])));
+    calls.push(wiql(&of_me, 0, 5_000, &ids(&recorded["mine"]["workItems"])));
+    calls.extend_from_slice(writes);
+    scenario["claude"] = json!({"replay": CLAUDE_RECORDING, "asks": false});
+    let claude = claude.as_object().unwrap().clone();
+    scenario["claude"].as_object_mut().unwrap().extend(claude);
+    scenario
+}
+
+/// An `az boards work-item update` that answers with the work item of `after`.
+fn az_update(changes: &[&str], after: &Value) -> Value {
+    let args = [&["boards", "work-item", "update", "--id", "1"], changes].concat();
+    let mut answer = after["items"]["value"][0].clone();
+    // The command names no relations, whether the work item has any or not.
+    answer["relations"] = Value::Null;
+    az_call(&args, Value::Null, &answer)
+}
+
+fn set_tags(tags: &str) -> Value {
+    json!({"op": "replace", "path": "/fields/System.Tags", "value": tags})
+}
+
+fn set_field(field: &str, value: &str) -> Value {
+    json!({"op": "add", "path": format!("/fields/System.{field}"), "value": value})
+}
+
+/// An update of revision `rev` through the `batch` resource, which exits 0 whatever `code` says.
+fn az_patch(rev: i64, changes: &[Value], code: i64, answer: &Value) -> Value {
+    let mut patch = vec![json!({"op": "test", "path": "/rev", "value": rev})];
+    patch.extend_from_slice(changes);
+    let request = json!([{
+        "method": "PATCH",
+        "uri": "/_apis/wit/workitems/1?api-version=7.1",
+        "headers": {"Content-Type": "application/json-patch+json"},
+        "body": patch,
+    }]);
+    let args = ["devops", "invoke", "--area", "wit", "--resource", "batch"];
+    let args = [&args[..], &["--api-version", "7.1"]].concat();
+    let answer = json!({"value": [{"code": code, "headers": {}, "body": answer.to_string()}]});
+    az_call(&args, request, &answer)
+}
+
+struct AzureRuns {
+    farm: AzureFarm,
+    remote: tempfile::TempDir,
+}
+
+impl AzureRuns {
+    async fn start(scenario: Value) -> AzureRuns {
+        let farm = AzureFarm::start(scenario, 100).await;
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
+        let clone = farm.clone.path();
+        git(clone, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        // The project needs its Azure DevOps origin when it is saved, and git a local one after.
+        let url = remote.path().to_str().unwrap();
+        git(clone, &["remote", "set-url", "origin", url]);
+        git(clone, &["push", "-q", "origin", "HEAD:main"]);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        AzureRuns { farm, remote }
     }
-    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+
+    async fn command(&self, command: &str, body: &Value) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{SEED}/{command}");
+        send(reqwest::Method::POST, &self.farm.host, &path, body).await
+    }
+
+    async fn until(&self, state: &str, active: bool) -> Value {
+        poll_until(&self.farm.host, |poll| {
+            item(poll, SEED.unsigned_abs()).is_some_and(|w| {
+                w["state"] == state && w["agentActive"] == active && w["pending"] == false
+            })
+        })
+        .await
+    }
+
+    async fn until_run_is(&self, state: &str) {
+        let run = |p: &Value| p["runs"]["1"][0]["state"] == state;
+        poll_until(&self.farm.host, run).await;
+    }
+
+    /// Every write in order: the flags of an `update`, or the changes of a patch.
+    fn writes(&self) -> Vec<Value> {
+        let calls = self.farm.host.calls("az");
+        let write = |call: &Value| match call["input"][0]["body"].as_array() {
+            Some(patch) => json!(patch[1..]),
+            None => {
+                let args = call["az"].as_array().unwrap();
+                let end = args.iter().position(|a| a == "--org").unwrap();
+                json!(args[3..end])
+            }
+        };
+        calls.iter().map(write).collect()
+    }
+
+    fn worktrees(&self) -> usize {
+        let list = git(self.farm.clone.path(), &["worktree", "list"]);
+        list.lines().count() - 1
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        let stdin = self.farm.host.calls("stdin");
+        let contents = stdin.iter().map(|c| &c["stdin"]["message"]["content"]);
+        contents
+            .filter_map(|c| c.as_str().map(String::from))
+            .collect()
+    }
+
+    fn fake_file(&self, name: &str) -> String {
+        self.farm.host.fakes.path().join(name).display().to_string()
+    }
+}
+
+/// The recorded kind of work item 1 with the states of a process that an organization changed.
+fn with_states(mut recorded: Value, states: &[(&str, &str)]) -> Value {
+    let kinds = recorded["kinds"]["value"].as_array_mut().unwrap();
+    let kind = kinds
+        .iter_mut()
+        .find(|k| k["name"] == "Product Backlog Item");
+    let states = states
+        .iter()
+        .map(|(name, category)| json!({"name": name, "category": category}));
+    kind.unwrap()["states"] = states.collect();
+    recorded
+}
+
+#[tokio::test]
+async fn an_azure_devops_run_start_claims_moves_and_untags_in_two_updates() {
+    let states = [
+        ("Idea", "Proposed"),
+        ("Digging", "InProgress"),
+        ("Watering", "InProgress"),
+        ("In review", "Resolved"),
+    ];
+    let claim = ["--assigned-to", "me"];
+    let digging = ["--state", "Digging"];
+    for (command, state, tags, owner, update, moved_to, tags_left) in [
+        (
+            "work",
+            "Idea",
+            "irrigation; ready-for-agent; needs-info",
+            "",
+            [&claim[..], &digging].concat(),
+            "Digging",
+            Some("irrigation; needs-info"),
+        ),
+        (
+            "work",
+            "Idea",
+            "irrigation",
+            "me",
+            digging.to_vec(),
+            "Digging",
+            None,
+        ),
+        (
+            "work",
+            "In review",
+            "",
+            "me",
+            digging.to_vec(),
+            "Digging",
+            None,
+        ),
+        (
+            "work",
+            "Watering",
+            "ready-for-human",
+            "me",
+            vec![],
+            "Watering",
+            Some(""),
+        ),
+        ("work", "Watering", "", "", claim.to_vec(), "Watering", None),
+        (
+            "triage",
+            "Idea",
+            "ready-for-human; needs-info",
+            "",
+            claim.to_vec(),
+            "Idea",
+            Some("needs-info"),
+        ),
+    ] {
+        let seed = with_states(azure_seed(state, tags, owner), &states);
+        let mut claimed = with_states(azure_seed(moved_to, tags, "me"), &states);
+        let mut writes = vec![];
+        if !update.is_empty() {
+            claimed["items"]["value"][0]["rev"] = 4.into();
+            writes.push(az_update(&update, &claimed));
+        }
+        let rev = claimed["items"]["value"][0]["rev"].as_i64().unwrap();
+        writes.extend(tags_left.map(|left| az_patch(rev, &[set_tags(left)], 200, &json!({}))));
+        let claude = json!({"until": "/never"});
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &claude)).await;
+
+        let (status, body) = runs.command(command, &json!({})).await;
+
+        assert_eq!(status, 200, "{command} of {state}: {body}");
+        let mut expected = vec![];
+        if !update.is_empty() {
+            expected.push(json!([&["--id", "1"], &update[..]].concat()));
+        }
+        expected.extend(tags_left.map(|left| json!([set_tags(left)])));
+        assert_eq!(runs.writes(), expected, "{command} of {state}");
+        assert_eq!(runs.worktrees(), 1);
+    }
+}
+
+/// `call`, after which the reads find what the scenario file `next` says.
+fn then(mut call: Value, next: &str) -> Value {
+    call["then"] = next.into();
+    call
+}
+
+fn with_rev(mut recorded: Value, rev: i64) -> Value {
+    recorded["items"]["value"][0]["rev"] = rev.into();
+    recorded
+}
+
+const CLAIM_AND_COMMIT: [&str; 4] = ["--assigned-to", "me", "--state", "Committed"];
+
+impl AzureRuns {
+    fn put(&self, file: &str, scenario: &Value) {
+        std::fs::write(self.fake_file(file), scenario.to_string()).unwrap();
+    }
+
+    fn branches(&self) -> String {
+        git(self.farm.clone.path(), &["branch", "--list", "*/1-*"])
+    }
+
+    async fn error_of(&self, command: &str, body: &Value) -> String {
+        let (status, body) = self.command(command, body).await;
+        assert_eq!(status, 502, "{body}");
+        body["error"].as_str().unwrap().into()
+    }
+
+    async fn move_to(&self, action: &str) -> (u16, Value) {
+        self.command("move", &json!({ "action": action })).await
+    }
+}
+
+/// Whether a `Bash(...)` rule of the agent matches the whole command, as the CLI matches it.
+fn is_denied(agent: &Value, command: &str) -> bool {
+    fn matches(rule: &str, command: &str) -> bool {
+        match rule.split_once('*') {
+            None => rule == command,
+            Some((start, rest)) => command.strip_prefix(start).is_some_and(|after| {
+                let mut ends = (0..=after.len()).filter(|i| after.is_char_boundary(*i));
+                ends.any(|i| matches(rest, &after[i..]))
+            }),
+        }
+    }
+    // The real CLI matches a here-string but drops a heredoc, operator and all.
+    let command = command.split("<<'").next().unwrap();
+    let rules = agent["claude"].as_array().unwrap().iter();
+    let mut rules = rules.filter_map(|r| r.as_str()?.strip_prefix("Bash(")?.strip_suffix(')'));
+    rules.any(|rule| matches(rule, command))
+}
+
+/// The `az` and `git push` commands that a prompt names, those that span lines too.
+fn commands_in(prompt: &str) -> Vec<&str> {
+    let inline = prompt.split('`').skip(1).step_by(2);
+    let blocks = prompt.split("\n\n").filter(|b| b.starts_with("az "));
+    let starts = |c: &&str| c.starts_with("az ") && c.contains("--") || c.starts_with("git push ");
+    inline.chain(blocks).filter(starts).collect()
+}
+
+#[tokio::test]
+async fn a_planted_azure_devops_work_item_goes_through_every_stage_to_a_draft_pull_request() {
+    let seed = azure_seed("New", "ready-for-agent", "");
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let mut drafted = with_rev(azure_seed("Committed", "", "me"), 6);
+    let pull_request = "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f\
+        00000000-0000-0000-0000-000000000002%2f1";
+    drafted["items"]["value"][0]["relations"] = json!([
+        {"rel": "ArtifactLink", "url": pull_request, "attributes": {"name": "Pull Request"}}
+    ]);
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
+    let link = format!("{AZURE_URL}/_git/agents-farm/pullrequest/1");
+    let open = format!(
+        "git push -q -u origin {SEED_BRANCH} && mv {} {}",
+        runs.fake_file("drafted.json"),
+        runs.fake_file("scenario.json"),
+    );
+    let done = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+    let claude = working(json!({"draft-pr": {"run": open, "outcome": done}}));
+    runs.put("drafted.json", &azure_run_scenario(&drafted, &[], &claude));
+    runs.put("scenario.json", &{
+        let writes = [
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            az_patch(4, &[set_tags("")], 200, &json!({})),
+        ];
+        azure_run_scenario(&seed, &writes, &claude)
+    });
+
+    let (status, body) = runs.command("work", &json!({})).await;
+
+    assert_eq!(status, 200, "{body}");
+    runs.until_run_is("finished").await;
+    runs.until("drafted", false).await;
+    let pushed = git(runs.remote.path(), &["branch", "--list", SEED_BRANCH]);
+    assert!(!pushed.is_empty());
+    let prompts = runs.prompts();
+    let agents = runs.farm.host.calls("claude");
+    assert_eq!(prompts.len(), STAGES.len());
+    let item = format!(
+        "work item #1 of the Azure DevOps project agents-farm ({AZURE_URL}/_workitems/edit/1)"
+    );
+    for (prompt, agent) in prompts.iter().zip(&agents) {
+        assert!(prompt.contains(&item), "{prompt}");
+        assert!(!prompt.contains("`gh ") && !prompt.contains("Fixes "));
+        let commands = commands_in(prompt);
+        assert!(commands[0].starts_with("az boards work-item show --id 1 "));
+        for command in commands {
+            assert!(!is_denied(agent, command), "{command}");
+        }
+    }
+    let on =
+        format!("--project 'agents-farm' --repository 'agents-farm' --source-branch {SEED_BRANCH}");
+    for command in [
+        format!("git push -u origin {SEED_BRANCH}"),
+        format!("az repos pr list {on} --status active"),
+        format!("az repos pr create --draft true {on} --work-items 1"),
+        "az repos pr work-item add --id <pull request id> --work-items 1".into(),
+    ] {
+        let named = commands_in(&prompts[3]);
+        assert!(named.iter().any(|c| c.starts_with(&command)), "{command}");
+    }
+    assert!(prompts[3].contains(&format!("{AZURE_URL}/_git/agents-farm/pullrequest/")));
+}
+
+#[tokio::test]
+async fn no_azure_devops_agent_may_do_what_the_factory_never_does() {
+    let claude = json!({"until": "/never"});
+    let writes = [az_update(
+        &["--assigned-to", "me"],
+        &azure_seed("New", "", "me"),
+    )];
+    let scenario = azure_run_scenario(&azure_seed("New", "", ""), &writes, &claude);
+    let runs = AzureRuns::start(scenario).await;
+
+    assert_eq!(runs.command("triage", &json!({})).await.0, 200);
+
+    wait_for(|| !runs.farm.host.calls("stdin").is_empty()).await;
+    let agent = &runs.farm.host.calls("claude")[0];
+    let prompt = &runs.prompts()[0];
+    assert!(prompt.starts_with(&format!(
+        "/mattpocock-skills:triage Triage work item #1 of the Azure DevOps project agents-farm \
+         ({AZURE_URL}/_workitems/edit/1), and only that work item."
+    )));
+    assert!(!prompt.contains("`gh "), "{prompt}");
+    let named = commands_in(prompt);
+    for part in [
+        "work-item show",
+        "--resource batch",
+        "format=markdown --http-method POST",
+    ] {
+        assert!(named.iter().any(|c| c.contains(part)), "{part}: {named:?}");
+    }
+    for command in &named {
+        assert!(!is_denied(agent, command), "{command}");
+    }
+    let batch = named.iter().find(|c| c.contains("--resource batch"));
+    let set_state = batch.unwrap().replace("System.Tags", "System.State");
+    let delete = batch.unwrap().replace("\"PATCH\"", "\"DELETE\"");
+    for command in [
+        &set_state,
+        &delete,
+        "az rest --method patch --url https://dev.azure.com/acme",
+        "az repos pr update --id 1 --status completed",
+        "az repos pr create --auto-complete true",
+        "az boards work-item update --id 1 --state Done",
+        "az boards work-item update --id 1 --fields System.State=Done",
+        "az repos pr update --id 1 --status abandoned",
+        "az devops invoke --area git --resource pullRequests --http-method PATCH --in-file a",
+        "az devops invoke --http-method=PATCH --resource pullRequestThreads --area=git",
+        "az repos ref create --name heads/other --object-id 1",
+        "az repos ref delete --name heads/other --object-id 1",
+        "az repos pr update --id 1 --draft false",
+    ] {
+        assert!(is_denied(agent, command), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_azure_devops_transition_starts_no_run_and_leaves_nothing_written() {
+    let mut blocked = az_update(&CLAIM_AND_COMMIT, &azure_seed("New", "", ""));
+    blocked["exit"] = 1.into();
+    blocked["stderr"] = "ERROR: The field 'State' contains the value 'Committed' that is not in \
+        the list of supported values"
+        .into();
+    let seed = azure_seed("New", "ready-for-agent", "");
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &[blocked], &json!({}))).await;
+
+    let error = runs.error_of("work", &json!({})).await;
+
+    assert!(error.contains("not in the list of supported"), "{error}");
+    let update = [&["--id", "1"], &CLAIM_AND_COMMIT[..]].concat();
+    assert_eq!(runs.writes(), [json!(update)]);
+    let poll = runs.until("ready-for-agent", false).await;
+    assert_eq!(poll["runs"], json!({}));
+    assert_eq!(
+        (runs.worktrees(), runs.branches()),
+        (0, String::new()),
+        "the cut is undone"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_tag_removal_takes_the_claim_and_the_state_back() {
+    let refused = json!({"errorMessage": "TF401320: Rule Error for field Tags."});
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let undo = [set_field("AssignedTo", ""), set_field("State", "New")];
+    let moved_on = with_rev(azure_seed("Done", "ready-for-agent", "octocat"), 5);
+    for (now, undone) in [(&claimed, Some((4, &undo))), (&moved_on, None)] {
+        let after = undone.map(|(rev, undo)| az_patch(rev, undo, 200, &json!({})));
+        let writes = [
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            then(az_patch(4, &[set_tags("")], 400, &refused), "claimed.json"),
+        ];
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &json!({}))).await;
+        let after: Vec<Value> = after.into_iter().collect();
+        runs.put("claimed.json", &azure_run_scenario(now, &after, &json!({})));
+
+        let error = runs.error_of("work", &json!({})).await;
+
+        assert_eq!(error, "TF401320: Rule Error for field Tags.");
+        let mut expected = vec![
+            json!([&["--id", "1"], &CLAIM_AND_COMMIT[..]].concat()),
+            json!([set_tags("")]),
+        ];
+        expected.extend(undone.map(|(_, undo)| json!(undo)));
+        assert_eq!(runs.writes(), expected);
+        assert_eq!((runs.worktrees(), runs.branches()), (0, String::new()));
+    }
+}
+
+#[tokio::test]
+async fn a_run_start_that_fails_after_its_write_went_through_takes_the_write_back() {
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let untagged = with_rev(azure_seed("Committed", "", "me"), 5);
+    let lost = |mut call: Value, next: &str| {
+        call["stdout"] = "".into();
+        call["exit"] = 1.into();
+        call["stderr"] = "ERROR: Connection aborted.".into();
+        then(call, next)
+    };
+    let released = [set_field("AssignedTo", ""), set_field("State", "New")];
+    let retagged = [&released[..], &[set_tags("ready-for-agent")]].concat();
+    let update = || az_update(&CLAIM_AND_COMMIT, &claimed);
+    let untag = az_patch(4, &[set_tags("")], 200, &json!({}));
+    for (writes, now, undo) in [
+        (
+            vec![lost(update(), "now.json")],
+            &claimed,
+            released.to_vec(),
+        ),
+        (vec![update(), lost(untag, "now.json")], &untagged, retagged),
+    ] {
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &json!({}))).await;
+        let rev = now["items"]["value"][0]["rev"].as_i64().unwrap();
+        let taken_back = [az_patch(rev, &undo, 200, &json!({}))];
+        runs.put(
+            "now.json",
+            &azure_run_scenario(now, &taken_back, &json!({})),
+        );
+
+        let error = runs.error_of("work", &json!({})).await;
+
+        assert!(error.contains("Connection aborted"), "{error}");
+        assert_eq!(runs.writes().last(), Some(&json!(undo)));
+    }
+}
+
+#[tokio::test]
+async fn a_tag_that_someone_adds_at_the_same_moment_survives_the_run_start() {
+    let bug = |mut recorded: Value| {
+        recorded["items"]["value"][0]["fields"]["System.WorkItemType"] = "Bug".into();
+        recorded
+    };
+    let seed = bug(azure_seed("New", "ready-for-agent", ""));
+    let claimed = bug(with_rev(
+        azure_seed("Committed", "ready-for-agent", "me"),
+        4,
+    ));
+    let tagged = bug(with_rev(
+        azure_seed("Committed", "frost; ready-for-agent", "me"),
+        5,
+    ));
+    let stale = json!({"count": 1, "value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let claude = json!({"until": "/never"});
+    let writes = [
+        az_update(&CLAIM_AND_COMMIT, &claimed),
+        then(az_patch(4, &[set_tags("")], 412, &stale), "tagged.json"),
+    ];
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &claude)).await;
+    let retry = [az_patch(5, &[set_tags("frost")], 200, &json!({}))];
+    runs.put("tagged.json", &azure_run_scenario(&tagged, &retry, &claude));
+
+    let (status, body) = runs.command("work", &json!({})).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(runs.writes()[2], json!([set_tags("frost")]));
+    let branch = "fix/1-water-the-seedlings-on-a-timer";
+    assert!(runs.branches().contains(branch), "a Bug gets a fix branch");
+}
+
+#[tokio::test]
+async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
+    let release = [set_field("AssignedTo", "")];
+    for (before, after, released) in [
+        ("", azure_seed("New", "needs-info", "me"), true),
+        ("", azure_seed("New", "ready-for-agent", "me"), false),
+        ("", azure_seed("New", "needs-info", "octocat"), false),
+        ("", azure_seed("New", "wontfix", "me"), true),
+        ("me", azure_seed("New", "needs-info", "me"), false),
+    ] {
+        let claim = az_update(&["--assigned-to", "me"], &azure_seed("New", "", "me"));
+        let seed = azure_seed("New", "", before);
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
+        let end = format!(
+            "mv {} {}",
+            runs.fake_file("after.json"),
+            runs.fake_file("scenario.json"),
+        );
+        let patch = az_patch(3, &release, 200, &json!({}));
+        runs.put(
+            "after.json",
+            &azure_run_scenario(&after, &[patch], &json!({})),
+        );
+        let start = azure_run_scenario(&seed, &[claim], &json!({"run": end, "result": done()}));
+        runs.put("scenario.json", &start);
+
+        assert_eq!(runs.command("triage", &json!({})).await.0, 200);
+
+        runs.until_run_is("finished").await;
+        let releases = runs
+            .writes()
+            .iter()
+            .filter(|w| **w == json!(release))
+            .count();
+        assert_eq!(releases, usize::from(released), "{after}");
+    }
+}
+
+#[tokio::test]
+async fn each_move_writes_to_azure_devops_once() {
+    let pull_request = |recorded: Value, number: i64| {
+        let mut recorded = recorded;
+        let url = format!(
+            "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f\
+             00000000-0000-0000-0000-000000000002%2f{number}"
+        );
+        recorded["items"]["value"][0]["relations"] = json!([
+            {"rel": "ArtifactLink", "url": url, "attributes": {"name": "Pull Request"}}
+        ]);
+        recorded
+    };
+    let publish = |id: &str, draft: &str| {
+        let args = ["repos", "pr", "update", "--id", id, "--draft", draft];
+        let written = json!(["--id", id, "--draft", draft]);
+        (az_call(&args, Value::Null, &json!({})), written)
+    };
+    let patch = |change: Value| {
+        (
+            az_patch(3, std::slice::from_ref(&change), 200, &json!({})),
+            json!([change]),
+        )
+    };
+    let committed = || azure_seed("Committed", "", "me");
+    // The recorded poll has pull request 1 as a draft and 2 published.
+    for (action, item, (call, written)) in [
+        (
+            "ready-for-agent",
+            azure_seed("New", "irrigation; needs-info", ""),
+            patch(set_tags("irrigation; ready-for-agent")),
+        ),
+        (
+            "ready-for-human",
+            azure_seed("New", "ready-for-agent; irrigation", ""),
+            patch(set_tags("irrigation; ready-for-human")),
+        ),
+        (
+            "new",
+            azure_seed("New", "ready-for-agent; irrigation; needs-info", ""),
+            patch(set_tags("irrigation; needs-info")),
+        ),
+        (
+            "publish",
+            pull_request(committed(), 1),
+            publish("1", "false"),
+        ),
+        (
+            "unpublish",
+            pull_request(committed(), 2),
+            publish("2", "true"),
+        ),
+        ("send-back", committed(), patch(set_field("State", "New"))),
+        (
+            "send-back",
+            azure_seed("Committed", "needs-info", ""),
+            patch(set_field("State", "New")),
+        ),
+    ] {
+        let runs = AzureRuns::start(azure_run_scenario(&item, &[call], &json!({}))).await;
+        let refused = MOVES.into_iter().find(|m| match action {
+            "publish" | "unpublish" => *m == "send-back",
+            _ => *m == "publish",
+        });
+        assert_eq!(runs.move_to(refused.unwrap()).await.0, 409);
+
+        let (status, body) = runs.move_to(action).await;
+
+        assert_eq!(status, 200, "{action}: {body}");
+        assert_eq!(runs.writes(), [written], "{action}");
+        assert!(runs.farm.host.calls("claude").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_move_that_an_edit_at_the_same_moment_overtakes_writes_nothing_more() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let change = [set_field("State", "New")];
+    let send_back = then(az_patch(3, &change, 412, &stale), "done.json");
+    let committed = azure_seed("Committed", "", "me");
+    let runs = AzureRuns::start(azure_run_scenario(&committed, &[send_back], &json!({}))).await;
+    let done = with_rev(azure_seed("Done", "", "me"), 4);
+    runs.put("done.json", &azure_run_scenario(&done, &[], &json!({})));
+
+    let (status, body) = runs.move_to("send-back").await;
+
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(runs.writes().len(), 1);
+    runs.until("done", false).await;
+}
+
+#[tokio::test]
+async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
+    let claude = working(json!({}));
+    let seed = azure_seed("New", "ready-for-agent", "");
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &claude)).await;
+    let env_file = runs.fake_file(".env");
+    std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    let (status, body) = runs.move_to("ready-for-human").await;
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = runs.command("work", &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+
+    runs.until_run_is("finished").await;
+    assert_eq!(runs.writes(), [json!(null); 0]);
+    for prompt in runs.prompts() {
+        assert!(prompt.contains("Tracker writes are switched off"));
+        assert!(!prompt.contains("`gh "), "{prompt}");
+    }
+    for agent in runs.farm.host.calls("claude") {
+        for command in [
+            "az boards work-item update --id 1 --assigned-to me",
+            "az repos pr create --draft true",
+            "az repos pr work-item add --id 1 --work-items 1",
+            "az devops invoke --area wit --resource comments --http-method POST",
+        ] {
+            assert!(is_denied(&agent, command), "{command}");
+        }
+        let reading = "az devops invoke --area wit --resource comments --org a";
+        assert!(!is_denied(&agent, reading));
+    }
 }

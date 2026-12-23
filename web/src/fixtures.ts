@@ -35,6 +35,7 @@ export function item({
 		bodyFormat: "markdown",
 		labels: [],
 		assignees: [],
+		inProgress: false,
 		state: "new",
 		owner: "unassigned",
 		agentActive: false,

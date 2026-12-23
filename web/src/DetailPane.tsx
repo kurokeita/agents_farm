@@ -461,6 +461,7 @@ export function DetailPane({
 						/>
 						{item && (
 							<MoveMenu
+								projectId={project.id}
 								item={item}
 								onMove={(action) => onMove(number, action)}
 							/>

@@ -14,9 +14,10 @@ use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
 use crate::tracker_writes;
-use crate::work_items::{WorkItem, from_issue, from_pages, plot_holders};
+use crate::work_items::{Owner, WorkItem, from_issue, from_pages, plot_holders};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
+pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
 
 #[derive(Serialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -227,9 +228,9 @@ pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: 
 }
 
 /// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
-pub async fn reread(state: &AppState, id: i64, repo: &Repo, number: i64) {
-    match repo.read_issue(number).await {
-        Ok(item) => replace(state, id, &Tracker::GitHub(repo.clone()), number, item),
+pub async fn reread(state: &AppState, id: i64, tracker: &Tracker, number: i64) {
+    match tracker.read_one(number, &[number]).await {
+        Ok(item) => replace(state, id, tracker, number, item),
         Err(e) => {
             eprintln!("could not read #{number} of project {id} again: {e}");
             poll_now(state, id);
@@ -264,6 +265,15 @@ pub async fn refresh_one(
     Ok(Json(json!({})))
 }
 
+/// What a run start wrote, so that one that fails can take it back.
+#[derive(Default)]
+pub struct StartWrites {
+    pub claimed: bool,
+    pub untagged: bool,
+    /// To this state. Only on Azure DevOps.
+    pub moved: Option<String>,
+}
+
 /// The tracker scope that a project reads.
 #[derive(Clone, PartialEq)]
 pub enum Tracker {
@@ -274,14 +284,59 @@ pub enum Tracker {
 impl Tracker {
     /// `None` is a Tracker URL that no save lets through.
     pub fn of(project: &Project) -> Option<Tracker> {
-        Tracker::at(&project.tracker, &project.tracker_url, &project.scope)
+        Tracker::at(&project.tracker_url, &project.scope)
     }
 
-    pub fn at(tracker: &str, url: &str, scope: &Scope) -> Option<Tracker> {
-        if tracker == "azure_devops" {
-            Board::of(url, scope.clone()).map(Tracker::AzureDevOps)
-        } else {
-            Repo::of(url).map(Tracker::GitHub)
+    /// The host in `url` says which tracker it is.
+    pub fn at(url: &str, scope: &Scope) -> Option<Tracker> {
+        let board = Board::of(url, scope.clone()).map(Tracker::AzureDevOps);
+        board.or_else(|| Repo::of(url).map(Tracker::GitHub))
+    }
+
+    pub fn url_of(&self, number: i64) -> String {
+        match self {
+            Tracker::GitHub(repo) => {
+                format!("https://github.com/{}/issues/{number}", repo.path())
+            }
+            Tracker::AzureDevOps(board) => board.url_of(number),
+        }
+    }
+
+    /// As part of a folder name and of a git ref.
+    pub fn slug(&self) -> String {
+        match self {
+            Tracker::GitHub(repo) => repo.path().replace('/', "_"),
+            Tracker::AzureDevOps(board) => board.slug(),
+        }
+    }
+
+    pub async fn start_writes(
+        &self,
+        item: &WorkItem,
+        triages: bool,
+        written: &mut StartWrites,
+    ) -> Result<(), String> {
+        match self {
+            Tracker::GitHub(repo) => repo.start_writes(item, written).await,
+            Tracker::AzureDevOps(board) => board.start_writes(item, triages, written).await,
+        }
+    }
+
+    /// `item` is the work item from before the writes.
+    pub async fn undo_start(&self, item: &WorkItem, written: &StartWrites) {
+        let undone = match self {
+            Tracker::GitHub(repo) => repo.undo_start(item, written).await,
+            Tracker::AzureDevOps(board) => board.undo_start(item, written).await,
+        };
+        if let Err(e) = undone {
+            eprintln!("could not undo the run start on #{}: {e}", item.number);
+        }
+    }
+
+    pub async fn release(&self, number: i64) -> Result<(), String> {
+        match self {
+            Tracker::GitHub(repo) => repo.edit(number, RELEASE).await.map(drop),
+            Tracker::AzureDevOps(board) => board.release(number).await,
         }
     }
 
@@ -293,7 +348,7 @@ impl Tracker {
     }
 
     /// `None` is Hidden, or outside the scope.
-    async fn read_one(&self, number: i64, kept: &[i64]) -> Result<Option<WorkItem>, String> {
+    pub async fn read_one(&self, number: i64, kept: &[i64]) -> Result<Option<WorkItem>, String> {
         match self {
             Tracker::GitHub(repo) => repo.read_issue(number).await,
             Tracker::AzureDevOps(board) => Ok(board.read(kept, Some(number)).await?.pop()),
@@ -346,6 +401,34 @@ impl Repo {
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
     }
 
+    async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {
+        if item.owner == Owner::Unassigned {
+            let claim = ["--add-assignee", "@me"];
+            written.claimed = self.edit(item.number, &claim).await?;
+        }
+        let ready_tags = item.ready_tags().join(",");
+        if !ready_tags.is_empty() {
+            let untag = ["--remove-label", &ready_tags];
+            written.untagged = self.edit(item.number, &untag).await?;
+        }
+        Ok(())
+    }
+
+    async fn undo_start(&self, item: &WorkItem, written: &StartWrites) -> Result<(), String> {
+        let released = if written.claimed {
+            self.edit(item.number, RELEASE).await
+        } else {
+            Ok(true)
+        };
+        let ready_tags = item.ready_tags().join(",");
+        let retagged = if written.untagged {
+            self.edit(item.number, &["--add-label", &ready_tags]).await
+        } else {
+            Ok(true)
+        };
+        released.and(retagged).map(drop)
+    }
+
     /// See `write`.
     pub async fn edit(&self, number: i64, change: &[&str]) -> Result<bool, String> {
         let (number, repo) = (number.to_string(), self.path());
@@ -357,8 +440,7 @@ impl Repo {
 
 /// `false` when tracker writes are off, so nothing was written.
 pub async fn write(args: &[&str]) -> Result<bool, String> {
-    if !tracker_writes::are_on() {
-        eprintln!("tracker writes are off, skipped: gh {}", args.join(" "));
+    if !tracker_writes::allow(&format!("gh {}", args.join(" "))) {
         return Ok(false);
     }
     let written = gh(args).await.map(|_| true);

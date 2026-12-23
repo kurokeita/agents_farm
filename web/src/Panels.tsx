@@ -218,6 +218,7 @@ export function SeedBag({
 													{plant}
 												</Button>
 												<MoveMenu
+													projectId={projectId}
 													item={seed}
 													onMove={(action) => onMove(seed.number, action)}
 												/>
