@@ -288,6 +288,23 @@ async fn nothing_is_written_into_the_clone() {
 }
 
 #[tokio::test]
+async fn a_tracker_url_belongs_to_one_project() {
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some("https://github.com/acme/widgets.git")),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let (status, body) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
+    assert_eq!(status, 200, "{body}");
+
+    let again = "https://github.com/Acme/Widgets/";
+    let (status, body) = add_project(&host, clone.path(), again).await;
+
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(projects(&host).await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn edit_project_changes_the_saved_values() {
     let (data, clone) = (
         tempfile::tempdir().unwrap(),

@@ -319,6 +319,13 @@ async fn save(
     {
         input.tracker_url = old.clone();
     }
+    // Two projects on one tracker could each run an agent on the same work item.
+    let reads_it =
+        |p: &Project| Some(p.id) != id && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url);
+    if let Some(other) = state.list().into_iter().find(reads_it) {
+        let message = format!("The project {} already reads this Tracker URL", other.name);
+        return Err(refuse(StatusCode::CONFLICT, message));
+    }
     let repo_url = origin_url(&input.clone_path).await?;
     let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
         bad_request(format!(
