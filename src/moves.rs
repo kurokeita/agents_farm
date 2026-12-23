@@ -34,6 +34,7 @@ pub async fn make(
     state.reserve_move(project_id, number)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let moving = tokio::spawn(async move {
+        poll::refresh(&state, project_id);
         let result = carry_out(&state, project_id, &url, &tracker, number, action).await;
         state.moving.lock().unwrap().remove(&(project_id, number));
         poll::refresh(&state, project_id);

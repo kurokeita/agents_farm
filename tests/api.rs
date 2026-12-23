@@ -2923,8 +2923,16 @@ async fn a_moved_item_is_pending_in_its_target_state_and_then_settles_with_no_po
     let farm = TriageFarm::start(&move_scenario(held.clone(), &[])).await;
     farm.host.script(&with_no_polls(held));
     poll_until(&farm.host, |p| p["status"] == "failed").await;
+    let mut stream = EventStream::open(&farm.host).await;
 
     let while_it_moves = async {
+        let first_pending = stream.find(|_, data| {
+            let snapshot: Value = serde_json::from_str(data).ok()?;
+            let poll = snapshot["farm"]["polls"].as_object()?.values().next()?;
+            item(poll, TRIAGED).filter(|w| w["pending"] == true).cloned()
+        });
+        let before_its_target_is_known = &first_pending.await["state"];
+        assert_eq!(before_its_target_is_known, "working");
         wait_for(|| !farm.gh_writes().is_empty()).await;
         let pending = poll_until(&farm.host, |_| true).await;
         let shown = item(&pending, TRIAGED).unwrap();
