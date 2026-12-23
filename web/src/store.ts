@@ -140,7 +140,7 @@ export async function request<T>(
 	url: string,
 	method?: "POST" | "PUT",
 	data?: object,
-): Promise<{ body?: T; error?: string }> {
+): Promise<{ body?: T; error?: string; status?: number }> {
 	try {
 		const res = await fetch(
 			url,
@@ -151,7 +151,7 @@ export async function request<T>(
 			},
 		);
 		const body = await res.json();
-		return res.ok ? { body } : { error: body.error };
+		return res.ok ? { body } : { error: body.error, status: res.status };
 	} catch {
 		return { error: "Could not reach the factory." };
 	}
