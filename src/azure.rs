@@ -545,12 +545,12 @@ impl Board {
             return Ok(());
         }
         let before = place(item)?;
-        let undo = |now: &WorkItem| {
+        let undo = |now: &WorkItem, state_too: bool| {
             let mut changes = vec![];
             if written.claimed && now.owner == Owner::Mine {
                 changes.push(set("System.AssignedTo", ""));
             }
-            if written.moved.as_ref() == Some(&now.place.as_ref()?.state) {
+            if state_too && written.moved.as_ref() == Some(&now.place.as_ref()?.state) {
                 changes.push(set("System.State", &before.state));
             }
             let mut lost = item.ready_tags();
@@ -561,10 +561,15 @@ impl Board {
             }
             Some(changes)
         };
-        match self.read_any(item.number).await? {
-            Some(now) => self.patch(now, undo).await.map(drop),
-            None => Ok(()),
+        let Some(now) = self.read_any(item.number).await? else {
+            return Ok(());
+        };
+        let undone = self.patch(now.clone(), |now| undo(now, true)).await;
+        if undone.is_err() && written.moved.is_some() {
+            // A rule can allow a state change one way only. The claim and the tags still go back.
+            self.patch(now, |now| undo(now, false)).await?;
         }
+        undone.map(drop)
     }
 
     /// Leaves an assignment to anyone else alone, such as one made during the run.

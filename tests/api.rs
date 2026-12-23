@@ -4506,6 +4506,29 @@ async fn a_failed_tag_removal_takes_the_claim_and_the_state_back() {
 }
 
 #[tokio::test]
+async fn a_state_that_cannot_go_back_does_not_keep_the_claim_of_a_failed_start() {
+    let refused = json!({"errorMessage": "TF401320: Rule Error."});
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let undo = [set_field("AssignedTo", ""), set_field("State", "New")];
+    let writes = [
+        az_update(&CLAIM_AND_COMMIT, &claimed),
+        then(az_patch(4, &[set_tags("")], 400, &refused), "claimed.json"),
+    ];
+    let seed = azure_seed("New", "ready-for-agent", "");
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &json!({}))).await;
+    let undos = [
+        az_patch(4, &undo, 400, &refused),
+        az_patch(4, &undo[..1], 200, &json!({})),
+    ];
+    let claimed = azure_run_scenario(&claimed, &undos, &json!({}));
+    runs.put("claimed.json", &claimed);
+
+    runs.error_of("work", &run_settings()).await;
+
+    assert_eq!(runs.writes().last(), Some(&json!(undo[..1])));
+}
+
+#[tokio::test]
 async fn a_run_start_that_fails_after_its_write_went_through_takes_the_write_back() {
     let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
     let untagged = with_rev(azure_seed("Committed", "", "me"), 5);
