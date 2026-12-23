@@ -10,7 +10,7 @@ use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
@@ -27,6 +27,8 @@ pub struct AppState {
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
     pub transcript: broadcast::Sender<String>,
     pub polls: Mutex<BTreeMap<i64, PollResult>>,
+    /// Ends a project's wait for its next poll.
+    pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// The farmhand of each Plant whose tracker writes are still on their way, by project and
     /// work item.
     pub planting: Mutex<BTreeMap<(i64, i64), i64>>,
@@ -70,6 +72,7 @@ impl AppState {
             changes: broadcast::channel(16).0,
             transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
+            repoll: Mutex::default(),
             planting: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),

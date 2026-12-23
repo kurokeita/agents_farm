@@ -18,6 +18,10 @@ impl Host {
 
     /// Starts the host with the fakes first on PATH, replaying `scenario`.
     fn start_with(data_dir: &Path, scenario: Value) -> Host {
+        Host::start_polling(data_dir, scenario, 100)
+    }
+
+    fn start_polling(data_dir: &Path, scenario: Value, poll_interval_ms: u64) -> Host {
         let fakes = tempfile::tempdir().unwrap();
         for fake in ["gh", "claude"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -38,7 +42,7 @@ impl Host {
             .env("AGENTS_FARM_DATA_DIR", data_dir)
             .env("AGENTS_FARM_PORT", "0")
             .env("AGENTS_FARM_HEARTBEAT_MS", "200")
-            .env("AGENTS_FARM_POLL_INTERVAL_MS", "100")
+            .env("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms.to_string())
             .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
             .spawn()
@@ -618,6 +622,21 @@ async fn a_new_tracker_url_drops_the_old_work_items() {
     // acme/widgets has no scripted poll, so its polls fail and nothing refills the items.
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
     assert_eq!(poll["workItems"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_new_tracker_url_is_polled_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_polling(data.path(), poll_scenario(RECORDED_ISSUES, 0), 60_000);
+    let clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+
+    let url = "https://github.com/acme/widgets";
+    let (status, body) = edit_project(&host, 1, clone.path(), url).await;
+    assert_eq!(status, 200, "{body}");
+
+    // acme/widgets has no scripted poll, so a failed status shows that it was read.
+    poll_until(&host, |p| p["status"] == "failed").await;
 }
 
 #[tokio::test]
