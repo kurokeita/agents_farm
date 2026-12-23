@@ -4058,7 +4058,7 @@ fn azure_run_scenario(recorded: &Value, writes: &[Value], claude: &Value) -> Val
     let planted = format!("{IN_SPRINT} OR [System.Id] IN ({SEED})");
     let mut scenario = azure_scenario(recorded, &[IN_SPRINT, &planted]);
     let calls = scenario["az"].as_array_mut().unwrap();
-    let one = format!("({planted}) AND [System.Id] = {SEED}");
+    let one = format!("[System.Id] = {SEED}");
     let of_me = format!("{one} AND [System.AssignedTo] = @Me");
     calls.push(wiql(&one, 0, 5_000, &ids(&recorded["items"]["value"])));
     calls.push(wiql(&of_me, 0, 5_000, &ids(&recorded["mine"]["workItems"])));
@@ -4672,6 +4672,39 @@ async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
             .count();
         assert_eq!(releases, usize::from(released), "{after}");
     }
+}
+
+#[tokio::test]
+async fn an_azure_devops_run_can_be_stopped_after_its_project_moved_to_another_tracker() {
+    let seed = azure_seed("New", "", "");
+    let mine = azure_seed("New", "", "me");
+    let claim = then(az_update(&["--assigned-to", "me"], &mine), "mine.json");
+    let claude = json!({"until": "/never"});
+    let runs = AzureRuns::start(azure_run_scenario(&seed, &[claim], &claude)).await;
+    let release = [set_field("AssignedTo", "")];
+    let released = az_patch(3, &release, 200, &json!({}));
+    let mine = azure_run_scenario(&mine, &[released], &claude);
+    runs.put("mine.json", &mine);
+    assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
+    let of_the_run = async |command: &str| {
+        let path = format!("/api/runs/1/{command}");
+        send(reqwest::Method::POST, &runs.farm.host, &path, &json!({})).await
+    };
+    assert_eq!(of_the_run("pause").await.0, 200);
+    let clone = runs.farm.clone.path();
+    git(clone, &["remote", "set-url", "origin", AZURE_ORIGIN]);
+    let other = json!({
+        "trackerUrl": "https://dev.azure.com/acme/other",
+        "areaPath": "other\\Orchard",
+        "team": "Orchard",
+    });
+    let (status, body) = runs.farm.save(reqwest::Method::PUT, "/1", other).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = of_the_run("stop").await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(runs.writes().last(), Some(&json!(release)));
 }
 
 #[tokio::test]

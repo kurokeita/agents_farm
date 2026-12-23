@@ -305,10 +305,11 @@ impl Board {
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
-        let mut scope = self.in_scope(kept);
-        if let Some(number) = only {
-            scope += &format!(" AND [System.Id] = {number}");
-        }
+        let scope = match only {
+            Some(number) if kept.contains(&number) => format!(" AND [System.Id] = {number}"),
+            Some(number) => format!("{} AND [System.Id] = {number}", self.in_scope(kept)),
+            None => self.in_scope(kept),
+        };
         // No call names the account that `az` runs as, but a query knows it.
         let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
         let (kinds, ids, mine) = tokio::try_join!(

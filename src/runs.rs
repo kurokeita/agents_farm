@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{self, Handlers, Spawn};
+use crate::azure::Scope;
 use crate::branch;
 use crate::inbox::{self, Asker, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, PollResult, StartWrites, Tracker};
@@ -570,6 +571,8 @@ impl AppState {
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
         project.tracker_url = tracker_url;
+        // It reads its one work item by number, so the present scope must not get in the way.
+        project.scope = Scope::default();
         project.settings = Settings::stored(settings);
         // A run from before these columns has neither.
         project.clone_path = clone_path.unwrap_or(project.clone_path);

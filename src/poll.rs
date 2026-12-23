@@ -209,7 +209,9 @@ pub fn refresh(state: &AppState, id: i64) {
 /// Swaps in fresh facts of one work item. `None` is Hidden. The caller refreshes.
 pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: Option<WorkItem>) {
     let mut polls = state.polls.lock().unwrap();
-    let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker == *tracker) else {
+    // Not the whole tracker: a run has no scope, and the project may have a new one.
+    let same_item = |p: &&mut PollResult| p.tracker.url_of(number) == tracker.url_of(number);
+    let Some(poll) = polls.get_mut(&id).filter(same_item) else {
         return;
     };
     poll.replaced += 1;
