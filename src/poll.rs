@@ -59,8 +59,18 @@ impl PollResult {
         }
     }
 
+    /// With the moves on their way too. The plots leave those out: a move that fails has to find its
+    /// work item in its old place.
     pub fn with_runs(mut self, state: &AppState, id: i64) -> PollResult {
-        self.work_items = self.work_items.map(|items| with_runs(state, id, items));
+        self.work_items = self.work_items.map(|items| {
+            let items = with_runs(state, id, items);
+            let moving = state.moving.lock().unwrap();
+            let shown = |item: WorkItem| match moving.get(&(id, item.number)) {
+                Some(target) => item.moving_to(*target),
+                None => item,
+            };
+            items.into_iter().map(shown).collect()
+        });
         self.runs = state.listed_runs(id);
         self
     }
@@ -115,6 +125,10 @@ pub fn reset(state: &AppState, id: i64, tracker: Tracker, keep_plots: bool) {
     let poll = PollResult::waiting(tracker, plots);
     store_plots(state, id, &poll.plots);
     polls.insert(id, poll);
+    poll_now(state, id);
+}
+
+fn poll_now(state: &AppState, id: i64) {
     if let Some(repoll) = state.repoll.lock().unwrap().get(&id) {
         repoll.notify_one();
     }
@@ -209,6 +223,17 @@ pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: 
         }
         (None, Some(item)) => items.push(item),
         (None, None) => {}
+    }
+}
+
+/// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
+pub async fn reread(state: &AppState, id: i64, repo: &Repo, number: i64) {
+    match repo.read_issue(number).await {
+        Ok(item) => replace(state, id, &Tracker::GitHub(repo.clone()), number, item),
+        Err(e) => {
+            eprintln!("could not read #{number} of project {id} again: {e}");
+            poll_now(state, id);
+        }
     }
 }
 
@@ -321,20 +346,25 @@ impl Repo {
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
     }
 
-    /// `false` when tracker writes are off, so nothing was written.
+    /// See `write`.
     pub async fn edit(&self, number: i64, change: &[&str]) -> Result<bool, String> {
-        if !tracker_writes::are_on() {
-            eprintln!("tracker writes are off, skipped on #{number}: {change:?}");
-            return Ok(false);
-        }
         let (number, repo) = (number.to_string(), self.path());
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
-        let edited = gh(&args).await.map(|_| true);
-        // GitHub asks for at least one second between mutating requests.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        edited
+        write(&args).await
     }
+}
+
+/// `false` when tracker writes are off, so nothing was written.
+pub async fn write(args: &[&str]) -> Result<bool, String> {
+    if !tracker_writes::are_on() {
+        eprintln!("tracker writes are off, skipped: gh {}", args.join(" "));
+        return Ok(false);
+    }
+    let written = gh(args).await.map(|_| true);
+    // GitHub asks for at least one second between mutating requests.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    written
 }
 
 #[cfg(test)]

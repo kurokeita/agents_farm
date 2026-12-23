@@ -2,15 +2,15 @@
 // Fake `gh`. Put it first on PATH and point AGENTS_FARM_FAKE_SCENARIO at a JSON file:
 //   {"gh": [{"args": ["repo", "view", "a/b"], "stdout": "{}", "stderr": "", "exit": 0}]}
 // A call replays the first entry whose args equal its own, exactly. Any other call exits 99.
-// Every `gh issue edit` and `gh pr create` also lands in calls.jsonl beside the scenario, so a test
-// can read the writes.
+// Every `gh issue edit`, `gh label create`, `gh pr create` and `gh pr ready` also lands in calls.jsonl
+// beside the scenario, so a test can read the writes.
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const scenario = process.env.AGENTS_FARM_FAKE_SCENARIO;
 const argv = process.argv.slice(2);
 const calls = scenario ? (JSON.parse(readFileSync(scenario, "utf8")).gh ?? []) : [];
-if (scenario && ["edit", "create"].includes(argv[1])) {
+if (scenario && ["edit", "create", "ready"].includes(argv[1])) {
 	appendFileSync(join(dirname(scenario), "calls.jsonl"), `${JSON.stringify({ gh: argv })}\n`);
 }
 const hit = calls.find((c) => JSON.stringify(c.args) === JSON.stringify(argv));

@@ -21,10 +21,11 @@ use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::runs::{self, Halt, Planting};
 use crate::tracker_writes;
+use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting or asked, then db or freed_farmhands.
+// Lock order: polls, planting or asked, moving, then db or freed_farmhands.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -36,6 +37,8 @@ pub struct AppState {
     pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// Each run start whose tracker writes are still on their way, by project and work item.
     pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
+    /// The same for each move, with the state it leads to once that is known.
+    pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -103,6 +106,7 @@ impl AppState {
             polls: Mutex::default(),
             repoll: Mutex::default(),
             planting: Mutex::default(),
+            moving: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
