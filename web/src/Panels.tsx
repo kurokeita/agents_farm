@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
+import { FormError } from "./FormError";
 import { postCommand, type WorkItem } from "./store";
 
 const SEED_GROUPS = [
@@ -146,16 +147,22 @@ export function SeedBag({
 	projectId,
 	items,
 	onOpenItem,
+	error,
+	onError,
 	...props
-}: PanelProps & { projectId: number | undefined }) {
-	const [error, setError] = useState<string>();
+}: PanelProps & {
+	projectId: number | undefined;
+	/** Of the last Plant. The caller holds it, since a Plant can fail after the bag is closed. */
+	error: string | undefined;
+	onError: (error: string | undefined) => void;
+}) {
 	const [asking, setAsking] = useState<WorkItem>();
 
 	async function triage(seed: WorkItem) {
 		setAsking(undefined);
-		setError(undefined);
+		onError(undefined);
 		const failure = await postCommand(projectId, seed.number, "triage");
-		if (failure) setError(`#${seed.number}: ${failure}`);
+		if (failure) onError(`#${seed.number}: ${failure}`);
 	}
 
 	return (
@@ -166,11 +173,7 @@ export function SeedBag({
 			className="seed-bag"
 			{...props}
 		>
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 			<div className="seed-groups">
 				{SEED_GROUPS.map(({ state, label, plant }) => {
 					const seeds = items.filter((w) => w.state === state);

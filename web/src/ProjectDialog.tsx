@@ -4,7 +4,8 @@ import { Field } from "@base-ui/react/field";
 import { Select } from "@base-ui/react/select";
 import { type FormEvent, useId, useState } from "react";
 import { PathField } from "./FolderPicker";
-import { navigate, type Project, upsertProject } from "./store";
+import { FormError } from "./FormError";
+import { navigate, type Project, request, upsertProject } from "./store";
 
 const TRACKERS = [
 	{ value: "azure_devops", label: "Azure DevOps" },
@@ -19,13 +20,20 @@ type Props = {
 };
 
 export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
+	// A save on its way keeps the dialog open, whatever closes it: the answer may bring a warning.
+	const [saving, setSaving] = useState(false);
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+		<Dialog.Root
+			open={open || saving}
+			onOpenChange={(next) => !next && !saving && onClose()}
+		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop" />
 				<Dialog.Popup className="dialog">
 					<ProjectForm
 						project={project}
+						saving={saving}
+						onSaving={setSaving}
 						onClose={onClose}
 						onWarned={onWarned}
 					/>
@@ -55,9 +63,14 @@ function TextField(props: {
 
 function ProjectForm({
 	project,
+	saving,
+	onSaving,
 	onClose,
 	onWarned,
-}: Pick<Props, "project" | "onClose" | "onWarned">) {
+}: Pick<Props, "project" | "onClose" | "onWarned"> & {
+	saving: boolean;
+	onSaving: (saving: boolean) => void;
+}) {
 	const [savedId, setSavedId] = useState(project?.id);
 	const [name, setName] = useState(project?.name ?? "");
 	const [tracker, setTracker] = useState<string>(project?.tracker ?? "github");
@@ -65,41 +78,32 @@ function ProjectForm({
 	const [clonePath, setClonePath] = useState(project?.clonePath ?? "");
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
-	const [saving, setSaving] = useState(false);
 	const trackerLabel = useId();
 
 	async function save(event: FormEvent) {
 		event.preventDefault();
-		setSaving(true);
+		onSaving(true);
 		setError(undefined);
 		setWarning(undefined);
-		try {
-			const res = await fetch(
-				savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
-				{
-					method: savedId === undefined ? "POST" : "PUT",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ name, tracker, trackerUrl, clonePath }),
-				},
-			);
-			const body = await res.json();
-			if (!res.ok) {
-				setError(body.error);
-				return;
-			}
-			setSavedId(body.project.id);
-			upsertProject(body.project);
-			navigate(`/projects/${body.project.id}`);
-			if (body.warning) {
-				setWarning(body.warning);
-				onWarned();
-			} else {
-				onClose();
-			}
-		} catch {
-			setError("Could not reach the factory.");
-		} finally {
-			setSaving(false);
+		const { body, error } = await request<{
+			project: Project;
+			warning: string | null;
+		}>(
+			savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
+			savedId === undefined ? "POST" : "PUT",
+			{ name, tracker, trackerUrl, clonePath },
+		);
+		onSaving(false);
+		setError(error);
+		if (!body) return;
+		setSavedId(body.project.id);
+		upsertProject(body.project);
+		navigate(`/projects/${body.project.id}`);
+		if (body.warning) {
+			setWarning(body.warning);
+			onWarned();
+		} else {
+			onClose();
 		}
 	}
 
@@ -143,18 +147,19 @@ function ProjectForm({
 				onChange={setTrackerUrl}
 			/>
 			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">
 					Saved, but the auth check failed. {warning}
 				</p>
 			)}
 			<div className="form-actions">
-				<Button type="button" className="pixel-button" onClick={onClose}>
+				<Button
+					type="button"
+					className="pixel-button"
+					disabled={saving}
+					onClick={onClose}
+				>
 					Close
 				</Button>
 				<Button

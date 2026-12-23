@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::projects::{AppState, Failure, refuse};
+use crate::projects::{AppState, Failure, bad_request, refuse};
 use crate::stream::Asking;
 
 // AUTOINCREMENT, so an answer sent late never lands on a newer entry that got the same id.
@@ -63,33 +63,28 @@ pub struct Entry {
 
 impl AppState {
     pub fn inbox(&self) -> Vec<Entry> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
-                        title, body, options, multi_select
-                 FROM inbox ORDER BY id",
-            )
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok(Entry {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                project: r.get(2)?,
-                work_item: r.get(3)?,
-                run: r.get(4)?,
-                stage: r.get(5)?,
-                agent: r.get(6)?,
-                created_at: r.get(7)?,
-                title: r.get(8)?,
-                body: r.get(9)?,
-                options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
-                multi_select: r.get(11)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        self.rows(
+            "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
+                    title, body, options, multi_select
+             FROM inbox ORDER BY id",
+            [],
+            |r| {
+                Ok(Entry {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    project: r.get(2)?,
+                    work_item: r.get(3)?,
+                    run: r.get(4)?,
+                    stage: r.get(5)?,
+                    agent: r.get(6)?,
+                    created_at: r.get(7)?,
+                    title: r.get(8)?,
+                    body: r.get(9)?,
+                    options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                    multi_select: r.get(11)?,
+                })
+            },
+        )
     }
 
     /// Posts one entry per question. The receiver gets the input with all `answers` once the last
@@ -156,7 +151,7 @@ pub async fn answer(
     // The Agent SDK docs name this separator for a multi-select answer.
     let answer = answers.join(", ");
     if answer.trim().is_empty() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "The answer is empty"));
+        return Err(bad_request("The answer is empty"));
     }
     let internal =
         |e: rusqlite::Error| refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("not saved: {e}"));

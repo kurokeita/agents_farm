@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -73,7 +75,7 @@ fn snapshot_event(state: &AppState) -> Event {
 }
 
 async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse {
-    let changes = BroadcastStream::new(state.subscribe()).map({
+    let changes = BroadcastStream::new(state.changes.subscribe()).map({
         let state = state.clone();
         move |_| snapshot_event(&state)
     });
@@ -110,6 +112,20 @@ async fn bundle_file(uri: Uri) -> Response {
     }
 }
 
+/// A website can point its own name at this machine (DNS rebinding). The browser then counts its
+/// page as this origin, so only the name the request was sent under tells it apart.
+async fn local_names_only(request: Request, next: Next) -> Response {
+    let host = request.headers().get(header::HOST);
+    let host = host.and_then(|h| h.to_str().ok()).unwrap_or_default();
+    let name = host.rsplit_once(':').map_or(host, |(name, _port)| name);
+    if matches!(name, "localhost" | "127.0.0.1") {
+        next.run(request).await
+    } else {
+        let message = "the factory answers under localhost and 127.0.0.1 only";
+        (StatusCode::FORBIDDEN, message).into_response()
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
@@ -117,12 +133,10 @@ async fn main() {
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
     let state = AppState::new(db, data_dir, config.poll_interval);
-    let heartbeat = config.heartbeat;
-    let events_state = state.clone();
     let app = Router::new()
         .route(
             "/api/events",
-            get(move || events(events_state.clone(), heartbeat)),
+            get(move |State(state)| events(state, config.heartbeat)),
         )
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
@@ -138,6 +152,7 @@ async fn main() {
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .fallback(bundle_file)
+        .layer(middleware::from_fn(local_names_only))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))

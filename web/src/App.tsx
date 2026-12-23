@@ -13,6 +13,8 @@ import {
 	workItemInPane,
 } from "./store";
 
+type Panel = "seeds" | "warehouse" | "inbox";
+
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
 	const projects = useFarm((s) => s.farm.projects);
@@ -22,12 +24,19 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const items = poll?.workItems ?? [];
 	const inPane = useFarm(workItemInPane);
 	const main = useRef<HTMLElement>(null);
+	const [panel, setPanel] = useState<Panel | null>(null);
+	const shownPanel = inPane === undefined ? panel : null;
+	const [plantError, setPlantError] = useState<string>();
+	// The seed bag shows the error itself, and one banner fits on the farm.
+	const plantFailed =
+		live && plantError !== undefined && shownPanel !== "seeds";
+	/** The number of the card, or the id of the inbox entry, that opened the detail pane. */
 	const [lastOpened, setLastOpened] = useState<number>();
 	const openItem = (number: number) => {
 		setLastOpened(number);
 		navigate(`/projects/${active?.id}/work-items/${number}`);
 	};
-	const openPanel = (next: "seeds" | "warehouse" | "inbox") => {
+	const openPanel = (next: Panel) => {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
@@ -37,10 +46,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
 	}, [inbox.length]);
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
-	const [panel, setPanel] = useState<"seeds" | "warehouse" | "inbox" | null>(
-		null,
-	);
-	const open = dialog !== null || (live && projects.length === 0);
+	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
+	const [wasLive, setWasLive] = useState(live);
+	if (live && !wasLive) setWasLive(true);
+	const open = dialog !== null || (wasLive && projects.length === 0);
 	const mode = dialog ?? "add";
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
 		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
@@ -92,7 +101,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						</Button>
 					</div>
 				)}
-				{live && poll && poll.status !== "ok" && (
+				{plantFailed && (
+					<div className="banner" role="alert">
+						Plant failed. {plantError}
+						<Button
+							className="pixel-button"
+							onClick={() => setPlantError(undefined)}
+						>
+							Dismiss
+						</Button>
+					</div>
+				)}
+				{live && !plantFailed && poll && poll.status !== "ok" && (
 					<div className="banner" role="status">
 						{poll.status === "failed"
 							? "Tracker data is stale: the last poll failed."
@@ -144,26 +164,30 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				</footer>
 			</main>
 			<InboxPanel
-				open={panel === "inbox" && inPane === undefined}
+				open={shownPanel === "inbox"}
 				entries={inbox}
 				container={main}
+				focusEntry={lastOpened}
 				onClose={() => setPanel(null)}
-				onOpen={({ project, workItem }) =>
-					navigate(`/projects/${project}/work-items/${workItem}`)
-				}
+				onOpen={({ id, project, workItem }) => {
+					setLastOpened(id);
+					navigate(`/projects/${project}/work-items/${workItem}`);
+				}}
 			/>
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
+				error={plantError}
+				onError={setPlantError}
 				focusItem={lastOpened}
-				open={panel === "seeds" && inPane === undefined}
+				open={shownPanel === "seeds"}
 				onClose={() => setPanel(null)}
 				items={items}
 				onOpenItem={openItem}
 			/>
 			<Warehouse
 				focusItem={lastOpened}
-				open={panel === "warehouse" && inPane === undefined}
+				open={shownPanel === "warehouse"}
 				onClose={() => setPanel(null)}
 				items={items}
 				onOpenItem={openItem}

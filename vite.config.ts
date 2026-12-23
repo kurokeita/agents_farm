@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
@@ -11,13 +10,8 @@ const vitePort = Number(process.env.AGENTS_FARM_VITE_PORT ?? 5173);
 export default defineConfig({
 	root: "web",
 	// Vite allows one dev server per cache folder, so each port gets its own.
-	cacheDir: resolve(
-		import.meta.dirname,
-		"node_modules/.vite",
-		String(vitePort),
-	),
+	cacheDir: `../node_modules/.vite/${vitePort}`,
 	plugins: [react()],
-	build: { outDir: "dist", emptyOutDir: true },
 	server: {
 		port: vitePort,
 		strictPort: true,
@@ -26,5 +20,7 @@ export default defineConfig({
 	test: {
 		environment: "jsdom",
 		setupFiles: ["./src/test-setup.ts"],
+		restoreMocks: true,
+		unstubGlobals: true,
 	},
 });

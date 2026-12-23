@@ -6,8 +6,9 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { gadgets, item, widgets } from "./fixtures";
 import {
 	type Farmhands,
 	type Poll,
@@ -16,16 +17,8 @@ import {
 	type WorkItem,
 } from "./store";
 
-const widgets: Project = {
-	id: 1,
-	name: "Widgets",
-	tracker: "github",
-	trackerUrl: "https://github.com/acme/widgets",
-	clonePath: "/work/widgets",
-	repoUrl: "https://github.com/acme/widgets.git",
-};
-const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 const farmhands: Farmhands = { limit: 12, busy: [] };
+const farm = () => useFarm.getState().farm;
 
 beforeEach(() => {
 	useFarm.setState({
@@ -35,7 +28,6 @@ beforeEach(() => {
 	});
 	history.replaceState(null, "", "/");
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const listings: Record<string, unknown> = {
 	"": { path: "/work", parent: "/", folders: ["widgets", "gadgets"] },
@@ -47,7 +39,9 @@ function stubFetch(status: number, body: unknown) {
 	const fetchMock = vi.fn(async (url: string) => {
 		if (url.startsWith("/api/folders")) {
 			const path = new URL(url, "http://x").searchParams.get("path") ?? "";
-			return Response.json(listings[path]);
+			return path in listings
+				? Response.json(listings[path])
+				: Response.json({ error: `${path} is not a folder` }, { status: 400 });
 		}
 		return Response.json(body, { status });
 	});
@@ -63,6 +57,11 @@ async function pickWidgetsFolder() {
 	await waitFor(() =>
 		expect(screen.getByLabelText("Clone path")).toHaveValue("/work/widgets"),
 	);
+}
+
+function showProjects(path: string, ...projects: Project[]) {
+	useFarm.setState({ farm: { farmhands, polls: {}, projects }, path });
+	render(<App reconnect={() => {}} />);
 }
 
 function fill(label: string, value: string) {
@@ -93,6 +92,16 @@ test("with no project the add-project dialog is open and holds the four fields",
 	expect(screen.getByRole("combobox", { name: "Tracker" })).toBeVisible();
 });
 
+test("the add-project dialog keeps what was typed while the stream is down", () => {
+	render(<App reconnect={() => {}} />);
+	fill("Name", "Widgets");
+
+	act(() => useFarm.setState({ live: false }));
+
+	expect(screen.getByRole("dialog", { name: "Add project" })).toBeVisible();
+	expect(screen.getByLabelText("Name")).toHaveValue("Widgets");
+});
+
 test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 	render(<App reconnect={() => {}} />);
 	fireEvent.click(screen.getByRole("combobox", { name: "Tracker" }));
@@ -103,11 +112,7 @@ test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 });
 
 test("the top bar has one tab per project and the URL picks the open one", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", widgets, gadgets);
 	expect(screen.queryByRole("dialog")).toBeNull();
 	expect(screen.getByRole("tab", { name: "Gadgets" })).toHaveAttribute(
 		"aria-selected",
@@ -122,22 +127,23 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 });
 
 test("the plus opens an empty dialog to add a project", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	expect(screen.getByRole("dialog", { name: "Add project" })).toBeVisible();
 	expect(screen.getByLabelText("Name")).toHaveValue("");
 });
 
+test.each(["/", "/projects/99"])(
+	"at %s the address comes to name the project that is shown",
+	(path) => {
+		showProjects(path, widgets, gadgets);
+		expect(location.pathname).toBe("/projects/1");
+		expect(useFarm.getState().path).toBe("/projects/1");
+	},
+);
+
 test("the gear opens the dialog filled with the active project", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", widgets, gadgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	expect(screen.getByRole("dialog", { name: "Edit project" })).toBeVisible();
 	expect(screen.getByLabelText("Name")).toHaveValue("Gadgets");
@@ -146,11 +152,7 @@ test("the gear opens the dialog filled with the active project", () => {
 
 test("saving posts the project, opens its tab and closes the dialog", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", gadgets);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
@@ -176,11 +178,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 
 test("editing puts to the project's own route", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	fill("Name", "Renamed");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -206,6 +204,19 @@ test("the clone path is chosen in a folder browser, never typed", async () => {
 	fireEvent.click(await screen.findByRole("button", { name: "Up one folder" }));
 	await screen.findByRole("button", { name: "work" });
 	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+});
+
+test("a clone folder that is gone opens the folder browser at the home folder", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", { ...widgets, clonePath: "/gone" });
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+
+	expect(await screen.findByRole("button", { name: "widgets" })).toBeVisible();
+	expect(screen.getByRole("alert")).toHaveTextContent("/gone is not a folder");
+	fireEvent.click(screen.getByRole("button", { name: "widgets" }));
+	await screen.findByText("/work/widgets");
+	expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("closing the folder browser keeps the earlier clone path", async () => {
@@ -240,6 +251,36 @@ test("a failed auth check is saved and shown as a warning in the open dialog", a
 	expect(location.pathname).toBe("/projects/1");
 });
 
+test("a save on its way keeps the dialog, so its warning still shows", async () => {
+	const warning = "Auth check failed: HTTP 404";
+	const fetchMock = stubFetch(200, { project: widgets, warning });
+	const answer = fetchMock.getMockImplementation();
+	let send = () => {};
+	const held = new Promise<void>((resolve) => {
+		send = resolve;
+	});
+	fetchMock.mockImplementation(async (url) => {
+		if (!url.startsWith("/api/folders")) await held;
+		return (answer as NonNullable<typeof answer>)(url);
+	});
+	render(<App reconnect={() => {}} />);
+	fill("Name", "Widgets");
+	fill("Tracker URL", widgets.trackerUrl);
+	await pickWidgetsFolder();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	// The snapshot with the new project can come before the answer, and so can Escape.
+	act(() => useFarm.setState({ farm: { ...farm(), projects: [widgets] } }));
+	fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+	expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+	send();
+
+	expect(
+		await screen.findByRole("status", { name: "Warning" }),
+	).toHaveTextContent("HTTP 404");
+	expect(screen.getByLabelText("Name")).toHaveValue("Widgets");
+});
+
 test("a refused save shows the reason and keeps the dialog open", async () => {
 	stubFetch(400, { error: "the clone's origin is on gitlab.com" });
 	render(<App reconnect={() => {}} />);
@@ -253,11 +294,7 @@ test("a refused save shows the reason and keeps the dialog open", async () => {
 });
 
 test("the dialog moves focus inside, closes on Escape and gives focus back", async () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	const plus = screen.getByRole("button", { name: "Add project" });
 	plus.focus();
 	fireEvent.click(plus);
@@ -276,20 +313,14 @@ function workItem(
 	number: number,
 	state: WorkItem["state"],
 	owner: WorkItem["owner"] = "unassigned",
-): WorkItem {
-	return {
+) {
+	return item({
 		number,
 		title: `Item ${number}`,
-		url: `https://github.com/acme/widgets/issues/${number}`,
-		body: "",
-		labels: [],
 		assignees: owner === "unassigned" ? [] : ["someone"],
 		state,
 		owner,
-		noAgent: state === "working",
-		agentActive: false,
-		pending: false,
-	};
+	});
 }
 
 function polled(
@@ -448,6 +479,18 @@ test("a Plant that fails shows the error in the seed bag", async () => {
 	expect(await bag.findByRole("alert")).toHaveTextContent(
 		"#2: HTTP 403: Must have triage rights",
 	);
+});
+
+test("a Plant that fails after the seed bag is closed shows the error on the farm", async () => {
+	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	fireEvent.click(bag.getByRole("button", { name: "Close the bag" }));
+
+	const banner = await screen.findByRole("alert");
+	expect(banner).toHaveTextContent("#2: HTTP 403: Must have triage rights");
+	fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+	expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("the warehouse lists Done work items, newest first, linked to the tracker", () => {

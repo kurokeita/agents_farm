@@ -102,7 +102,9 @@ a {
 }
 
 .pixel-button.go,
-.tab[aria-selected="true"] {
+.tab[aria-selected="true"],
+.option[aria-pressed="true"],
+.chip.go {
 	background: var(--go);
 }
 
@@ -163,7 +165,7 @@ a {
 	border: 0;
 }
 
-button.place {
+button.place:enabled {
 	cursor: pointer;
 }
 
@@ -187,7 +189,6 @@ button.place {
 	left: 50%;
 	padding: 0 8px;
 	font-size: calc(var(--art) * 6);
-	line-height: 1.15;
 	transform: translateX(-50%);
 }
 
@@ -197,7 +198,6 @@ button.place {
 	left: 0;
 	padding: 2px 5px;
 	font-size: calc(var(--art) * 6.67);
-	line-height: 1.15;
 	border-bottom-width: calc(var(--art) * 2);
 }
 
@@ -255,7 +255,8 @@ button.place {
 	transform: translate(-50%, -50%);
 }
 
-.project-form {
+.project-form,
+.folder-list {
 	display: grid;
 	gap: 12px;
 }
@@ -319,11 +320,6 @@ button.place {
 	flex: 1;
 }
 
-.folder-list {
-	display: grid;
-	gap: 12px;
-}
-
 .folder-list ul {
 	max-height: 40vh;
 	margin: 0;
@@ -337,16 +333,22 @@ button.place {
 	word-break: break-all;
 }
 
-.pixel-option {
+.pixel-option,
+.card-title,
+.fold {
 	display: block;
-	width: 100%;
-	padding: 4px 8px;
+	padding: 0;
 	font: inherit;
 	color: inherit;
 	text-align: left;
 	background: none;
 	border: 0;
 	cursor: pointer;
+}
+
+.pixel-option {
+	width: 100%;
+	padding: 4px 8px;
 }
 
 .pixel-option:focus-visible {
@@ -435,16 +437,9 @@ button.place {
 }
 
 .card-title {
-	display: block;
-	padding: 0;
-	font: inherit;
 	color: #2a6396;
-	text-align: left;
 	text-decoration: underline;
 	overflow-wrap: anywhere;
-	background: none;
-	border: 0;
-	cursor: pointer;
 }
 
 .card small {
@@ -459,11 +454,6 @@ button.place {
 	padding: 5px 6px;
 	font-size: 8px;
 	box-shadow: 2px 2px 0 var(--ink);
-}
-
-button.place:disabled {
-	color: inherit;
-	cursor: default;
 }
 
 .pane-backdrop {
@@ -527,10 +517,6 @@ button.place:disabled {
 	display: block;
 }
 
-.option[aria-pressed="true"] {
-	background: var(--go);
-}
-
 .pane h2 {
 	margin: 4px 0;
 	overflow-wrap: anywhere;
@@ -542,9 +528,6 @@ button.place:disabled {
 	flex-wrap: wrap;
 	gap: 6px;
 	align-items: center;
-	margin: 0;
-	padding: 0;
-	list-style: none;
 }
 
 .pane-actions .pixel-button {
@@ -556,10 +539,6 @@ button.place:disabled {
 	font-size: 16px;
 	background: #fffbe6;
 	border: 2px solid var(--ink);
-}
-
-.chip.go {
-	background: var(--go);
 }
 
 .chip.warn {
@@ -694,18 +673,10 @@ button.run-bar {
 }
 
 .transcript-row .fold {
-	display: block;
 	width: 100%;
-	padding: 0;
 	overflow: hidden;
-	font: inherit;
-	color: inherit;
-	text-align: left;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	cursor: pointer;
-	background: none;
-	border: 0;
 }
 
 .transcript-row .error {

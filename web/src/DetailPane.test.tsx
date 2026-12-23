@@ -6,25 +6,12 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import {
-	type Poll,
-	type Project,
-	type Run,
-	useFarm,
-	type WorkItem,
-} from "./store";
+import { item, widgets } from "./fixtures";
+import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
-const widgets: Project = {
-	id: 1,
-	name: "Widgets",
-	tracker: "github",
-	trackerUrl: "https://github.com/acme/widgets",
-	clonePath: "/work/widgets",
-	repoUrl: "https://github.com/acme/widgets.git",
-};
 const url = "https://github.com/acme/widgets/issues/7";
 const running: Run = {
 	id: 3,
@@ -33,23 +20,6 @@ const running: Run = {
 	agent: 5,
 	lastEventAt: null,
 };
-
-function item(changes: Partial<WorkItem> = {}): WorkItem {
-	return {
-		number: 7,
-		title: "Add a farewell",
-		url,
-		body: "",
-		labels: [],
-		assignees: [],
-		state: "new",
-		owner: "unassigned",
-		noAgent: false,
-		agentActive: false,
-		pending: false,
-		...changes,
-	};
-}
 
 /** With no work item, the tracker has not answered since the factory started. */
 function show(
@@ -98,13 +68,8 @@ const start: LoggedEvent = { line: 0, event: { type: "stage-start" } };
 beforeEach(() => {
 	// jsdom lays nothing out, and a virtual list with no height renders no row.
 	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
-	fetchMock.mockClear();
 	vi.stubGlobal("fetch", fetchMock);
 	transcriptOf([start]);
-});
-afterEach(() => {
-	vi.restoreAllMocks();
-	vi.unstubAllGlobals();
 });
 
 test("the seed bag opens the pane, puts it in the URL and comes back on close", async () => {
@@ -253,7 +218,9 @@ test("every run has a header, and only the latest is open until another is click
 	expect(latest).toHaveAttribute("aria-expanded", "true");
 	expect(older).toHaveTextContent("STOPPED at implement · last event 1h 0m");
 	expect(older).toHaveAttribute("aria-expanded", "false");
-	expect(fetchMock).not.toHaveBeenCalledWith("/api/agents/4/transcript");
+	const asked = fetchMock.mock.calls.map(([url]) => url);
+	expect(asked).toContain("/api/agents/5/transcript");
+	expect(asked).not.toContain("/api/agents/4/transcript");
 
 	transcriptOf([start], old.lastEventAt ?? 0);
 	fireEvent.click(older);
@@ -322,7 +289,6 @@ test("the transcript folds the prompt, tool calls and results to one line each",
 		fireEvent.click(row);
 		expect(log).not.toHaveTextContent(rest);
 	}
-	expect(fetchMock).toHaveBeenCalledWith("/api/agents/5/transcript");
 });
 
 test("tokens grow one message until the whole message replaces them", async () => {

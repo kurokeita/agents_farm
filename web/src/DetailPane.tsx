@@ -4,6 +4,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { FormError } from "./FormError";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import {
@@ -280,11 +281,7 @@ function Refresh({ projectId, number }: { projectId: number; number: number }) {
 			>
 				Refresh
 			</Button>
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 		</>
 	);
 }
@@ -304,7 +301,7 @@ function PaneTabs({
 	inbox: InboxEntry[];
 	missing: string;
 }) {
-	const runBar = <RunBar run={runs[0]} noAgent={item?.noAgent} />;
+	const runBar = <RunBar run={runs[0]} noAgent={item?.state === "working"} />;
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">

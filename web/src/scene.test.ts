@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { CROPS } from "./cropArt";
+import { item } from "./fixtures";
 import {
 	fieldAt,
 	plotAt,
@@ -11,25 +12,8 @@ import {
 } from "./scene";
 import type { WorkItem } from "./store";
 
-function workItem(
-	number: number,
-	state: WorkItem["state"],
-	noAgent = false,
-): WorkItem {
-	return {
-		number,
-		title: `Item ${number}`,
-		url: "",
-		body: "",
-		labels: [],
-		assignees: [],
-		state,
-		owner: "mine",
-		noAgent,
-		agentActive: false,
-		pending: false,
-	};
-}
+const workItem = (number: number, state: WorkItem["state"]) =>
+	item({ number, title: `Item ${number}`, state, owner: "mine" });
 
 test("a triage run shows the triage crop, pending until its writes are through", () => {
 	const triaging = workItem(5, "triaging");
@@ -80,7 +64,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 			workItems: [
 				workItem(4, "drafted"),
 				workItem(7, "ready-for-merge"),
-				workItem(9, "working", true),
+				workItem(9, "working"),
 				workItem(12, "new"),
 			],
 		},

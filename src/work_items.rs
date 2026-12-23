@@ -91,7 +91,7 @@ pub enum State {
     Done,
 }
 
-pub const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
+const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -113,14 +113,14 @@ pub struct WorkItem {
     assignees: Vec<String>,
     state: State,
     pub owner: Owner,
-    no_agent: bool,
     agent_active: bool,
     pending: bool,
 }
 
 impl WorkItem {
-    pub fn has_tag(&self, tag: &str) -> bool {
-        self.labels.iter().any(|l| l == tag)
+    pub fn ready_tags(&self) -> Vec<&str> {
+        let is_set = |tag: &&str| self.labels.iter().any(|l| l == tag);
+        READY_TAGS.into_iter().filter(is_set).collect()
     }
 
     pub fn can_be_triaged(&self) -> bool {
@@ -141,7 +141,6 @@ impl WorkItem {
         );
         if (pending || active) && !outranked {
             self.state = State::Triaging;
-            self.no_agent = false;
         }
         self
     }
@@ -212,7 +211,6 @@ fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
         title: issue.title,
         url: issue.url,
         body: issue.body,
-        no_agent: state == State::Working,
         agent_active: false,
         pending: false,
         labels,
@@ -240,7 +238,7 @@ mod tests {
             "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
             "assignees": {"nodes": assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
             "closedByPullRequestsReferences": {"nodes": prs.iter()
-                .map(|(draft, state)| json!({"number": 1, "isDraft": draft, "state": state}))
+                .map(|(draft, state)| json!({"isDraft": draft, "state": state}))
                 .collect::<Vec<_>>()},
         }))
         .unwrap()
@@ -300,7 +298,7 @@ mod tests {
         let with_run = |issue: Issue| {
             let item = derive(issue, "me").unwrap().with_triage_run(false, true);
             assert!(item.agent_active);
-            (item.state, item.no_agent)
+            item.state
         };
         for issue in [
             open(&[], &[], &[]),
@@ -308,16 +306,10 @@ mod tests {
             open(&["ready-for-human"], &[], &[]),
             open(&[], &["me"], &[]),
         ] {
-            assert_eq!(with_run(issue), (State::Triaging, false));
+            assert_eq!(with_run(issue), State::Triaging);
         }
-        assert_eq!(
-            with_run(open(&[], &[], &[(true, "OPEN")])).0,
-            State::Drafted
-        );
-        assert_eq!(
-            with_run(issue("CLOSED", None, &[], &[], &[])).0,
-            State::Done
-        );
+        assert_eq!(with_run(open(&[], &[], &[(true, "OPEN")])), State::Drafted);
+        assert_eq!(with_run(issue("CLOSED", None, &[], &[], &[])), State::Done);
     }
 
     #[test]
@@ -337,9 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn row_9_open_and_assigned_is_working_with_no_agent() {
-        let item = derive(open(&[], &["someone"], &[]), "me").unwrap();
-        assert_eq!((item.state, item.no_agent), (State::Working, true));
+    fn row_9_open_and_assigned_is_working() {
+        assert_eq!(state(open(&[], &["someone"], &[])), Some(State::Working));
     }
 
     #[test]
@@ -349,7 +340,6 @@ mod tests {
             state(open(&["needs-triage", "bug"], &[], &[])),
             Some(State::New)
         );
-        assert!(!derive(open(&[], &[], &[]), "me").unwrap().no_agent);
     }
 
     #[test]

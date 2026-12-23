@@ -9,15 +9,14 @@ use axum::http::StatusCode;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::process::Command;
 
 use crate::agent;
 use crate::inbox::Asker;
 use crate::poll::{self, Tracker};
-use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse};
+use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse, run_command};
 use crate::stream::{Event, Outcome, Status};
 use crate::transcript::AgentFiles;
-use crate::work_items::{Owner, READY_TAGS, WorkItem};
+use crate::work_items::{Owner, WorkItem};
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
@@ -26,10 +25,9 @@ pub const TABLES: &str = "
         work_item INTEGER NOT NULL,
         stage TEXT NOT NULL,
         state TEXT NOT NULL,
-        claimed INTEGER NOT NULL
+        claimed INTEGER NOT NULL,
+        tracker_url TEXT
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_run ON runs (project_id, work_item)
-        WHERE state NOT IN ('stopped', 'finished');
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY,
         run_id INTEGER NOT NULL,
@@ -39,6 +37,18 @@ pub const TABLES: &str = "
         pid_started TEXT,
         farmhand INTEGER
     );";
+
+/// A work item number means another work item under another Tracker URL, so a run belongs to the
+/// URL it started under. Runs once every run has the column: a file from before it gets it late.
+pub const RUNS_BY_TRACKER: &str = "
+    UPDATE runs SET tracker_url = (SELECT tracker_url FROM projects WHERE id = project_id)
+        WHERE tracker_url IS NULL;
+    DROP INDEX IF EXISTS one_unfinished_run;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_run_per_tracker
+        ON runs (project_id, tracker_url, work_item) WHERE state NOT IN ('stopped', 'finished');";
+
+/// Narrows the runs of project `?1` to those of the Tracker URL it has now.
+const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
 const TRIAGE: &str = "triage";
 const JUDGING_MODEL: &str = "opus";
@@ -86,22 +96,17 @@ fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
 
 impl AppState {
     pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
-        let planting = self.planting.lock().unwrap().clone();
-        self.busy_with(&planting)
+        self.busy_with(&self.planting.lock().unwrap())
     }
 
     fn busy_with(&self, planting: &BTreeMap<(i64, i64), i64>) -> Vec<BusyFarmhand> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
-                    OR EXISTS (SELECT 1 FROM inbox i WHERE i.agent_id = a.id)
-                 FROM agents a JOIN runs r ON r.id = a.run_id
-                 WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
-            )
-            .unwrap();
-        let mut busy: Vec<BusyFarmhand> = stmt
-            .query_map([], |r| {
+        let mut busy = self.rows(
+            "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
+                OR EXISTS (SELECT 1 FROM inbox i WHERE i.agent_id = a.id)
+             FROM agents a JOIN runs r ON r.id = a.run_id
+             WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
+            [],
+            |r| {
                 Ok(BusyFarmhand {
                     farmhand: r.get(0)?,
                     project: r.get(1)?,
@@ -109,10 +114,8 @@ impl AppState {
                     waiting_on_dev: r.get(3)?,
                     planted: true,
                 })
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+            },
+        );
         for (&(project, work_item), &farmhand) in planting {
             if busy.iter().all(|b| b.farmhand != farmhand) {
                 busy.push(BusyFarmhand {
@@ -148,31 +151,30 @@ impl AppState {
     }
 
     pub fn unfinished_runs(&self, project_id: i64) -> BTreeSet<i64> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
+        self.rows(
+            &format!(
                 "SELECT work_item FROM runs
-                 WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')",
-            )
-            .unwrap();
-        stmt.query_map([project_id], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
+                 WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')
+                    AND {OF_ITS_TRACKER}"
+            ),
+            [project_id],
+            |r| r.get(0),
+        )
+        .into_iter()
+        .collect()
     }
 
     /// Every run of the project by work item number, the newest first.
     pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
+        let rows = self.rows(
+            &format!(
                 "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
                  FROM runs r JOIN agents a ON a.run_id = r.id
-                 WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map([project_id], |r| {
+                 WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
+                 GROUP BY r.id ORDER BY r.id DESC"
+            ),
+            [project_id],
+            |r| {
                 let (id, agent) = (r.get(1)?, r.get(4)?);
                 let run = ListedRun {
                     id,
@@ -182,11 +184,10 @@ impl AppState {
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
                 };
                 Ok((r.get(0)?, run))
-            })
-            .unwrap();
+            },
+        );
         let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
-        for row in rows {
-            let (work_item, run) = row.unwrap();
+        for (work_item, run) in rows {
             runs.entry(work_item).or_default().push(run);
         }
         runs
@@ -207,7 +208,7 @@ impl AppState {
     /// the process dies at once. Returns both ids and the session id.
     fn add_run(
         &self,
-        project_id: i64,
+        project: &Project,
         work_item: i64,
         claimed: bool,
         farmhand: i64,
@@ -215,9 +216,9 @@ impl AppState {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT INTO runs (project_id, work_item, stage, state, claimed)
-             VALUES (?1, ?2, ?3, 'running', ?4)",
-            params![project_id, work_item, TRIAGE, claimed],
+            "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5)",
+            params![project.id, work_item, TRIAGE, claimed, project.tracker_url],
         )?;
         let run = tx.last_insert_rowid();
         let hex: String = tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
@@ -262,22 +263,15 @@ fn uuid_v4(hex: &str) -> String {
 }
 
 async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
-        .args(["-C", clone_path])
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("could not run git: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    let args = [&["-C", clone_path], args].concat();
+    run_command("git", &args).await.map(drop)
 }
 
 async fn cut_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
     let path = worktree.to_string_lossy();
     if worktree.exists() {
-        std::fs::remove_dir_all(worktree)
+        tokio::fs::remove_dir_all(worktree)
+            .await
             .map_err(|e| format!("could not remove the old worktree: {e}"))?;
     }
     // A ref of its own: any other fetch in this clone rewrites FETCH_HEAD.
@@ -292,41 +286,10 @@ async fn cut_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
     added
 }
 
-async fn remove_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
+async fn remove_worktree(clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    git(clone_path, &["worktree", "remove", "--force", &path]).await
-}
-
-/// The run-start writes. A failure leaves the tracker as it was, a claim made here included.
-async fn write_run_start(tracker: &Tracker, item: &WorkItem) -> Result<bool, String> {
-    let claimed = item.owner == Owner::Unassigned;
-    if claimed {
-        tracker
-            .edit(item.number, &["--add-assignee", "@me"])
-            .await?;
-    }
-    let ready_tags = READY_TAGS.map(|tag| item.has_tag(tag).then_some(tag));
-    let ready_tags = ready_tags
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(",");
-    if !ready_tags.is_empty()
-        && let Err(e) = tracker
-            .edit(item.number, &["--remove-label", &ready_tags])
-            .await
-    {
-        if claimed {
-            release_claim(tracker, item.number).await;
-        }
-        return Err(e);
-    }
-    Ok(claimed)
-}
-
-async fn release_claim(tracker: &Tracker, number: i64) {
-    if let Err(e) = tracker.edit(number, RELEASE).await {
-        eprintln!("could not release the claim on #{number}: {e}");
+    if let Err(e) = git(clone_path, &["worktree", "remove", "--force", &path]).await {
+        eprintln!("could not remove {path}: {e}");
     }
 }
 
@@ -386,20 +349,26 @@ async fn start_triage(
     cut_worktree(&project.clone_path, &worktree)
         .await
         .map_err(failed)?;
+    let ready_tags = item.ready_tags().join(",");
+    let (mut claimed, mut untagged) = (false, false);
     let started = async {
-        let claimed = write_run_start(&tracker, &item).await?;
-        match state.add_run(project.id, number, claimed, farmhand) {
-            Ok(added) => Ok::<_, String>((added, claimed)),
-            Err(e) => {
-                if claimed {
-                    release_claim(&tracker, number).await;
-                }
-                Err(format!("could not store the run: {e}"))
-            }
+        if item.owner == Owner::Unassigned {
+            tracker.edit(number, &["--add-assignee", "@me"]).await?;
+            claimed = true;
         }
-    };
-    match started.await {
-        Ok(((id, agent, session_id), claimed)) => Ok(Run {
+        if !ready_tags.is_empty() {
+            tracker
+                .edit(number, &["--remove-label", &ready_tags])
+                .await?;
+            untagged = true;
+        }
+        state
+            .add_run(&project, number, claimed, farmhand)
+            .map_err(|e| format!("could not store the run: {e}"))
+    }
+    .await;
+    match started {
+        Ok((id, agent, session_id)) => Ok(Run {
             id,
             project,
             tracker,
@@ -411,9 +380,13 @@ async fn start_triage(
             farmhand,
         }),
         Err(e) => {
-            if let Err(e) = remove_worktree(&project.clone_path, &worktree).await {
-                eprintln!("could not remove {}: {e}", worktree.display());
+            if claimed && let Err(e) = tracker.edit(number, RELEASE).await {
+                eprintln!("could not release the claim on #{number}: {e}");
             }
+            if untagged && let Err(e) = tracker.edit(number, &["--add-label", &ready_tags]).await {
+                eprintln!("could not put the ready tags back on #{number}: {e}");
+            }
+            remove_worktree(&project.clone_path, &worktree).await;
             Err(failed(e))
         }
     }
@@ -426,7 +399,7 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
     } else {
         Err(outcome.summary)
     };
-    let next = match ended {
+    let next = match &ended {
         Ok(()) => "finished",
         Err(reason) => {
             eprintln!("run {} paused: {reason}", run.id);
@@ -436,7 +409,7 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
     if let Err(e) = state.set_run_state(run.id, next) {
         eprintln!("could not store run {} as {next}: {e}", run.id);
     }
-    if next == "finished" {
+    if ended.is_ok() {
         state.freed_farmhands.lock().unwrap().push(run.farmhand);
     }
     poll::refresh(&state, run.project.id);
@@ -445,15 +418,15 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
 /// An error leaves the run paused, so it still remembers a claim that was not released.
 async fn finish(state: &AppState, run: &Run) -> Result<(), String> {
     let number = run.item.number;
-    let mut read = Ok(run.tracker.read_issue(number).await?);
-    let ready = |item: &WorkItem| READY_TAGS.iter().any(|tag| item.has_tag(tag));
-    if run.claimed && matches!(&read, Ok(item) if !item.as_ref().is_some_and(ready)) {
+    let item = run.tracker.read_issue(number).await?;
+    let is_ready = item.as_ref().is_some_and(|i| !i.ready_tags().is_empty());
+    let read = if run.claimed && !is_ready {
         run.tracker.edit(number, RELEASE).await?;
-        read = run.tracker.read_issue(number).await;
-    }
-    if let Err(e) = remove_worktree(&run.project.clone_path, &run.worktree).await {
-        eprintln!("could not remove {}: {e}", run.worktree.display());
-    }
+        run.tracker.read_issue(number).await
+    } else {
+        Ok(item)
+    };
+    remove_worktree(&run.project.clone_path, &run.worktree).await;
     match read {
         Ok(item) => poll::replace(
             state,
@@ -478,8 +451,11 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
     let agent = run.agent;
     let line = AtomicU64::new(0);
     // Every event names its line in the stream log. Stage boundaries take the places around it.
-    let forward = |events: Vec<Event>| {
+    let forward = |mut events: Vec<Event>| {
         let line = line.fetch_add(1, Ordering::Relaxed);
+        if events.is_empty() {
+            events.push(Event::Activity);
+        }
         for event in events {
             let message = json!({"project": run.project.id, "workItem": run.item.number,
                 "run": run.id, "agent": agent, "stage": TRIAGE, "line": line, "event": event});
@@ -531,13 +507,10 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
 }
 
 async fn start_time(pid: u32) -> String {
-    let out = Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .output()
-        .await;
-    out.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default()
+    let pid = pid.to_string();
+    let ps = ["LC_ALL=C", "ps", "-o", "lstart=", "-p", &pid];
+    let started = run_command("env", &ps).await.unwrap_or_default();
+    started.trim().to_string()
 }
 
 /// The slash command comes first: the CLI expands one only at the start of a prompt.

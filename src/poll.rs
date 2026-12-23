@@ -7,6 +7,7 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, gh, host_and_path, refuse};
@@ -60,7 +61,7 @@ impl PollResult {
 }
 
 fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
-    let planting = state.planting.lock().unwrap().clone();
+    let planting = state.planting.lock().unwrap();
     let runs = state.unfinished_runs(id);
     items
         .into_iter()
@@ -74,9 +75,10 @@ fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
 
 /// Polls one project until it is gone. The sleep follows the poll, so polls never overlap.
 pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
-    let plots = state.plots(id).expect("read plots");
-    let poll = PollResult::waiting(tracker_url, plots);
+    let poll = PollResult::waiting(tracker_url, state.plots(id));
     state.polls.lock().unwrap().insert(id, poll);
+    let repoll = Arc::new(Notify::new());
+    state.repoll.lock().unwrap().insert(id, repoll.clone());
     let state = state.clone();
     tokio::spawn(async move {
         while let Some(tracker_url) = state.tracker_url(id) {
@@ -86,17 +88,24 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
                 eprintln!("poll of project {id} failed: {e}");
             }
             if record(&state, id, &tracker_url, replaced, result.ok()) {
-                tokio::time::sleep(state.poll_interval).await;
+                tokio::select! {
+                    () = tokio::time::sleep(state.poll_interval) => {}
+                    () = repoll.notified() => {}
+                }
             }
         }
     });
 }
 
+/// For a new Tracker URL: the plots go, and the next poll starts at once.
 pub fn reset(state: &AppState, id: i64, tracker_url: &str) {
     let mut polls = state.polls.lock().unwrap();
     let poll = PollResult::waiting(tracker_url, vec![None]);
     store_plots(state, id, &poll.plots);
     polls.insert(id, poll);
+    if let Some(repoll) = state.repoll.lock().unwrap().get(&id) {
+        repoll.notify_one();
+    }
 }
 
 fn store_plots(state: &AppState, id: i64, plots: &[Option<i64>]) {

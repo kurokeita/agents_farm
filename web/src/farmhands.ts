@@ -41,16 +41,11 @@ export type Scene = {
 	 * `left` is the part that stands at `starts`. Without a free farmhand, a plot waits.
 	 */
 	destroying: Destroying[];
-	/** Seeds on their way. What is missing of a plot is built from `arrives` until `built`. */
-	planting: {
-		plot: number;
-		by: number;
-		left: number;
-		arrives: number;
-		built: number;
-		until: number;
-	}[];
+	planting: Planting[];
 };
+
+/** A seed on its way. The part of the plot that `left` does not cover is built once it `arrives`. */
+type Planting = { plot: number; by: number; left: number; arrives: number };
 
 type Destroying = {
 	plot: number;
@@ -247,6 +242,9 @@ export function plotsWaitingOnDev({ farmhands }: Scene): Set<number> {
 const standing = ({ starts, left }: Destroying, now: number) =>
 	left - Math.max(0, now - starts) / DESTROY;
 
+const builtAt = ({ arrives, left }: Planting) => arrives + (1 - left) * BUILD;
+const plantedAt = (seed: Planting) => builtAt(seed) + PLANT;
+
 export function plotsShown({ plots, destroying }: Scene, now: number): number {
 	const still = destroying.filter((d) => standing(d, now) > 0);
 	return Math.max(plots, ...still.map((d) => d.plot + 1));
@@ -254,8 +252,12 @@ export function plotsShown({ plots, destroying }: Scene, now: number): number {
 
 export function plotPhases(scene: Scene, now: number): PlotPhase[] {
 	return Array.from({ length: plotsShown(scene, now) }, (_, plot) => {
-		const seed = scene.planting.find((p) => p.plot === plot && p.until > now);
-		if (seed) return now < seed.built ? "unbuilt" : "unplanted";
+		const seed = scene.planting.find(
+			(p) => p.plot === plot && plantedAt(p) > now,
+		);
+		if (seed) {
+			return seed.left < 1 && now < builtAt(seed) ? "unbuilt" : "unplanted";
+		}
 		if (plot < scene.plots) return "shown";
 		const going = scene.destroying.find((d) => d.plot === plot);
 		const part = going ? standing(going, now) : 0;
@@ -267,7 +269,7 @@ export function plotPhases(scene: Scene, now: number): PlotPhase[] {
 /** Each plot being built, and still there while its seed is planted, or being destroyed. */
 export function buildingAt({ planting, destroying }: Scene, now: number) {
 	const growing = planting
-		.filter((p) => p.built > p.arrives && now < p.until)
+		.filter((p) => p.left < 1 && now < plantedAt(p))
 		.map(({ plot, arrives, left }) => ({
 			plot,
 			progress: Math.min(1, left + Math.max(0, now - arrives) / BUILD),
@@ -345,7 +347,7 @@ export function nextScene(
 	};
 	const planting = (previous?.planting ?? []).filter(
 		(p) =>
-			p.until > now &&
+			plantedAt(p) > now &&
 			farmhands.get(p.by)?.post?.plot === p.plot &&
 			!arriving.some((a) => a.id === p.by),
 	);
@@ -363,23 +365,15 @@ export function nextScene(
 			const fetch = walk(from, door, limit);
 			const bring = { ...walk(door, goal, limit), carrying: true };
 			const left = partLeft(post.plot);
-			const build = (1 - left) * BUILD;
 			legs = [
 				fetch,
 				stay(door, TAKE_SEED),
 				bring,
-				stay(goal, build),
+				stay(goal, (1 - left) * BUILD),
 				{ ...stay(goal, PLANT), carrying: true },
 			];
 			const arrives = now + fetch.seconds + TAKE_SEED + bring.seconds;
-			planting.push({
-				plot: post.plot,
-				by: id,
-				left,
-				arrives,
-				built: left < 1 ? arrives + build : now,
-				until: arrives + build + PLANT,
-			});
+			planting.push({ plot: post.plot, by: id, left, arrives });
 		}
 		farmhands.set(id, {
 			post: { ...post, rank },

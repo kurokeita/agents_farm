@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { request } from "./store";
 
 export type AgentEvent =
 	| { type: "stage-start" }
@@ -86,32 +87,23 @@ export async function loadTranscript() {
 	load += 1;
 	const thisLoad = load;
 	loading = true;
-	let next: Partial<Transcript>;
-	try {
-		const res = await fetch(`/api/agents/${agent}/transcript`);
-		if (res.ok) {
-			const { events, lastEventAt } = (await res.json()) as {
-				events: LoggedEvent[];
-				lastEventAt: number | null;
-			};
-			const { lastEvents } = useTranscript.getState();
-			next = {
-				status: "ready",
-				entries: append([], events),
-				lastEvents: { ...lastEvents, [agent]: lastEventAt },
-			};
-			if (thisLoad === load) {
-				lastLoadedLine = events.reduce((max, e) => Math.max(max, e.line), -1);
-			}
-		} else {
-			next = { status: res.status === 410 ? "deleted" : "failed" };
-		}
-	} catch {
-		next = { status: "failed" };
-	}
+	const { body, status } = await request<{
+		events: LoggedEvent[];
+		lastEventAt: number | null;
+	}>(`/api/agents/${agent}/transcript`);
 	if (thisLoad !== load) return;
 	loading = false;
-	useTranscript.setState(next);
+	if (body) {
+		const { events, lastEventAt } = body;
+		lastLoadedLine = events.reduce((max, e) => Math.max(max, e.line), -1);
+		useTranscript.setState(({ lastEvents }) => ({
+			status: "ready",
+			entries: append([], events),
+			lastEvents: { ...lastEvents, [agent]: lastEventAt },
+		}));
+	} else {
+		useTranscript.setState({ status: status === 410 ? "deleted" : "failed" });
+	}
 	applyWaiting();
 }
 

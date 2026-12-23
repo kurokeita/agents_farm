@@ -6,11 +6,11 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
@@ -27,6 +27,8 @@ pub struct AppState {
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
     pub transcript: broadcast::Sender<String>,
     pub polls: Mutex<BTreeMap<i64, PollResult>>,
+    /// Ends a project's wait for its next poll.
+    pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// The farmhand of each Plant whose tracker writes are still on their way, by project and
     /// work item.
     pub planting: Mutex<BTreeMap<(i64, i64), i64>>,
@@ -43,6 +45,8 @@ impl AppState {
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
+        // The same for a file from before runs knew their Tracker URL.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN tracker_url TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -60,12 +64,15 @@ impl AppState {
             )",
         )
         .expect("create tables");
+        db.execute_batch(runs::RUNS_BY_TRACKER)
+            .expect("tie runs to their tracker");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,
             changes: broadcast::channel(16).0,
             transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
+            repoll: Mutex::default(),
             planting: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
@@ -77,24 +84,32 @@ impl AppState {
         state
     }
 
-    pub fn tracker_url(&self, id: i64) -> Option<String> {
+    /// Every row of a query that only a bug can make fail. `read` must not use the database.
+    pub fn rows<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnMut(&Row) -> rusqlite::Result<T>,
+    ) -> Vec<T> {
         let db = self.db.lock().unwrap();
-        db.query_row(
-            "SELECT tracker_url FROM projects WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .ok()
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map(params, read)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
-    pub fn plots(&self, project_id: i64) -> rusqlite::Result<Plots> {
-        let db = self.db.lock().unwrap();
-        let mut stmt =
-            db.prepare("SELECT work_item FROM plots WHERE project_id = ?1 ORDER BY position")?;
-        let plots: Plots = stmt
-            .query_map([project_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(if plots.is_empty() { vec![None] } else { plots })
+    pub fn tracker_url(&self, id: i64) -> Option<String> {
+        self.project(id).map(|p| p.tracker_url)
+    }
+
+    pub fn plots(&self, project_id: i64) -> Plots {
+        let plots = self.rows(
+            "SELECT work_item FROM plots WHERE project_id = ?1 ORDER BY position",
+            [project_id],
+            |r| r.get(0),
+        );
+        if plots.is_empty() { vec![None] } else { plots }
     }
 
     pub fn save_plots(&self, project_id: i64, plots: &[Option<i64>]) -> rusqlite::Result<()> {
@@ -108,10 +123,6 @@ impl AppState {
             )?;
         }
         tx.commit()
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<()> {
-        self.changes.subscribe()
     }
 
     pub fn snapshot(&self) -> String {
@@ -136,64 +147,45 @@ impl AppState {
     }
 
     fn list(&self) -> Vec<Project> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare("SELECT id, name, tracker, tracker_url, clone_path, repo_url FROM projects ORDER BY id")
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok(Project {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                tracker: r.get(2)?,
-                tracker_url: r.get(3)?,
-                clone_path: r.get(4)?,
-                repo_url: r.get(5)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        self.rows(
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url FROM projects ORDER BY id",
+            [],
+            |r| {
+                Ok(Project {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    tracker: r.get(2)?,
+                    tracker_url: r.get(3)?,
+                    clone_path: r.get(4)?,
+                    repo_url: r.get(5)?,
+                })
+            },
+        )
     }
 
-    fn exists(&self, id: i64) -> bool {
+    /// With no id, SQLite gives the project a new one.
+    fn save(&self, id: Option<i64>, input: ProjectInput, repo_url: String) -> Project {
+        let ProjectInput {
+            name,
+            tracker,
+            tracker_url,
+            clone_path,
+        } = input;
         let db = self.db.lock().unwrap();
-        db.query_row("SELECT 1 FROM projects WHERE id = ?1", [id], |_| Ok(()))
-            .is_ok()
-    }
-
-    fn save(&self, id: Option<i64>, input: &ProjectInput, repo_url: &str) -> Project {
-        let db = self.db.lock().unwrap();
-        let mut project = Project {
-            id: id.unwrap_or_default(),
-            name: input.name.trim().into(),
-            tracker: input.tracker.clone(),
-            tracker_url: input.tracker_url.trim().into(),
-            clone_path: input.clone_path.trim().into(),
-            repo_url: repo_url.into(),
-        };
-        let Project {
+        db.execute(
+            "INSERT OR REPLACE INTO projects (id, name, tracker, tracker_url, clone_path, repo_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, tracker, tracker_url, clone_path, repo_url],
+        )
+        .unwrap();
+        Project {
+            id: db.last_insert_rowid(),
             name,
             tracker,
             tracker_url,
             clone_path,
             repo_url,
-            ..
-        } = &project;
-        if id.is_some() {
-            db.execute(
-                "UPDATE projects SET name = ?1, tracker = ?2, tracker_url = ?3, clone_path = ?4, repo_url = ?5 WHERE id = ?6",
-                params![name, tracker, tracker_url, clone_path, repo_url, project.id],
-            )
-            .unwrap();
-        } else {
-            db.execute(
-                "INSERT INTO projects (name, tracker, tracker_url, clone_path, repo_url) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![name, tracker, tracker_url, clone_path, repo_url],
-            )
-            .unwrap();
-            project.id = db.last_insert_rowid();
         }
-        project
     }
 }
 
@@ -223,6 +215,10 @@ pub fn refuse(status: StatusCode, message: impl Into<String>) -> Failure {
     (status, Json(json!({"error": message.into()})))
 }
 
+pub fn bad_request(message: impl Into<String>) -> Failure {
+    refuse(StatusCode::BAD_REQUEST, message)
+}
+
 /// Splits a git remote or tracker URL into its host and `owner/repo` path.
 /// Handles `https://host/o/r(.git)`, `ssh://git@host/o/r.git` and `git@host:o/r.git`.
 pub fn host_and_path(url: &str) -> Option<(String, String)> {
@@ -232,46 +228,50 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
         None => url.split_once('@')?.1.split_once(':')?,
     };
     let host = host.rsplit('@').next()?.to_lowercase();
+    let host = host.split(':').next()?;
+    // GitHub's SSH over the HTTPS port.
+    let host = if host == "ssh.github.com" {
+        "github.com"
+    } else {
+        host
+    };
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.split('/');
     let (owner, repo) = (parts.next()?, parts.next()?);
     (!host.is_empty() && !owner.is_empty() && !repo.is_empty() && parts.next().is_none())
-        .then(|| (host, format!("{owner}/{repo}")))
+        .then(|| (host.into(), format!("{owner}/{repo}")))
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
-    let out = Command::new("git")
-        .args(["-C", clone_path, "remote", "get-url", "origin"])
-        .output()
-        .await;
-    match out {
-        Ok(out) if out.status.success() => {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        }
-        _ => Err(refuse(
-            StatusCode::BAD_REQUEST,
-            format!("{clone_path} is not a git clone with an origin remote"),
-        )),
+    match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
+        Ok(url) => Ok(url.trim().to_string()),
+        Err(_) => Err(bad_request(format!(
+            "{clone_path} is not a git clone with an origin remote"
+        ))),
     }
 }
 
-pub async fn gh(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh")
+pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
         .args(args)
         .output()
         .await
-        .map_err(|e| format!("could not run gh: {e}"))?;
+        .map_err(|e| format!("could not run {program}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
 }
 
+pub async fn gh(args: &[&str]) -> Result<String, String> {
+    run_command("gh", args).await
+}
+
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.
 /// A failure is a warning, never a refusal to save.
 async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
-    let tracker = gh(&[
+    let tracker_args = [
         "issue",
         "list",
         "--repo",
@@ -282,12 +282,13 @@ async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
         "1",
         "--json",
         "number",
-    ])
-    .await
-    .err()
-    .map(|e| format!("Auth check failed for the tracker {tracker_repo}: {e}"));
-    let repo = gh(&["repo", "view", origin_repo, "--json", "nameWithOwner"])
-        .await
+    ];
+    let repo_args = ["repo", "view", origin_repo, "--json", "nameWithOwner"];
+    let (tracker, repo) = tokio::join!(gh(&tracker_args), gh(&repo_args));
+    let tracker = tracker
+        .err()
+        .map(|e| format!("Auth check failed for the tracker {tracker_repo}: {e}"));
+    let repo = repo
         .err()
         .map(|e| format!("Auth check failed for the repo {origin_repo}: {e}"));
     let failures: Vec<String> = tracker.into_iter().chain(repo).collect();
@@ -299,55 +300,53 @@ async fn save(
     id: Option<i64>,
     mut input: ProjectInput,
 ) -> Result<Json<Value>, Failure> {
-    if input.name.trim().is_empty() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "Name is required"));
+    input.name = input.name.trim().into();
+    input.clone_path = input.clone_path.trim().into();
+    if input.name.is_empty() {
+        return Err(bad_request("Name is required"));
     }
     match input.tracker.as_str() {
         "github" => {}
-        "azure_devops" => {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "Azure DevOps projects cannot be saved yet",
-            ));
-        }
-        other => {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                format!("unknown tracker {other:?}"),
-            ));
-        }
+        "azure_devops" => return Err(bad_request("Azure DevOps projects cannot be saved yet")),
+        other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     }
-    let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url).ok_or_else(|| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            "Tracker URL must look like https://github.com/owner/repo",
-        )
-    })?;
+    let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url)
+        .ok_or_else(|| bad_request("Tracker URL must look like https://github.com/owner/repo"))?;
     if tracker_host != "github.com" {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "A GitHub project's Tracker URL must be on github.com",
         ));
     }
     // One spelling per repo, so an edit that only respells the URL does not count as a new tracker.
     input.tracker_url = format!("https://{tracker_host}/{tracker_repo}");
-    let repo_url = origin_url(input.clone_path.trim()).await?;
-    let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            format!("the origin remote {repo_url} is not a URL the factory understands"),
-        )
+    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
+    // GitHub ignores case in owner and repo names, so the stored spelling stays.
+    if let Some(old) = &old_tracker_url
+        && old.eq_ignore_ascii_case(&input.tracker_url)
+    {
+        input.tracker_url = old.clone();
+    }
+    // Two projects on one tracker could each run an agent on the same work item.
+    let reads_it =
+        |p: &Project| Some(p.id) != id && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url);
+    if let Some(other) = state.list().into_iter().find(reads_it) {
+        let message = format!("The project {} already reads this Tracker URL", other.name);
+        return Err(refuse(StatusCode::CONFLICT, message));
+    }
+    let origin = origin_url(&input.clone_path).await?;
+    let (origin_host, origin_repo) = host_and_path(&origin).ok_or_else(|| {
+        bad_request("the clone's origin remote is not a URL the factory understands")
     })?;
+    // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
+    let repo_url = format!("https://{origin_host}/{origin_repo}");
     if origin_host != tracker_host {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
-            format!("the clone's origin is on {origin_host} but the tracker is on {tracker_host}"),
-        ));
+        return Err(bad_request(format!(
+            "the clone's origin is on {origin_host} but the tracker is on {tracker_host}"
+        )));
     }
 
     let warning = auth_check(&tracker_repo, &origin_repo).await;
-    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
-    let project = state.save(id, &input, &repo_url);
+    let project = state.save(id, input, repo_url);
     match old_tracker_url {
         None => poll::start(state, project.id, &project.tracker_url),
         Some(old) if old != project.tracker_url => {
@@ -371,7 +370,7 @@ pub async fn edit(
     UrlPath(id): UrlPath<i64>,
     Json(input): Json<ProjectInput>,
 ) -> Result<Json<Value>, Failure> {
-    if !state.exists(id) {
+    if state.project(id).is_none() {
         return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
     }
     save(&state, Some(id), input).await

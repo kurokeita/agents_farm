@@ -36,7 +36,6 @@ export type WorkItem = {
 		| "ready-for-merge"
 		| "done";
 	owner: "mine" | "unassigned" | "other";
-	noAgent: boolean;
 	agentActive: boolean;
 	pending: boolean;
 };
@@ -108,9 +107,20 @@ export const saveDraft = (entry: number, draft: Draft) =>
 	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
 
 export function navigate(path: string) {
+	if (path === useFarm.getState().path) return;
 	history.pushState(null, "", path);
 	useFarm.setState({ path });
 }
+
+// The address names the open project, so a reload or a copied link opens the same one.
+useFarm.subscribe((state) => {
+	const active = activeProject(state);
+	if (active && route(state.path).project !== active.id) {
+		const path = `/projects/${active.id}`;
+		history.replaceState(null, "", path);
+		useFarm.setState({ path });
+	}
+});
 
 export function upsertProject(project: Project) {
 	useFarm.setState((s) => {
@@ -137,25 +147,35 @@ export function workItemInPane(state: FarmState): number | undefined {
 		: undefined;
 }
 
-/** Sends a command. The answer is the error to show, if any. */
-async function post(url: string, body: object): Promise<string | undefined> {
+export async function request<T>(
+	url: string,
+	method?: "POST" | "PUT",
+	data?: object,
+): Promise<{ body?: T; error?: string; status?: number }> {
 	try {
-		const res = await fetch(url, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(body),
-		});
-		return res.ok ? undefined : (await res.json()).error;
+		const res = await fetch(
+			url,
+			method && {
+				method,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(data),
+			},
+		);
+		const body = await res.json();
+		return res.ok ? { body } : { error: body.error, status: res.status };
 	} catch {
-		return "Could not reach the factory.";
+		return { error: "Could not reach the factory." };
 	}
 }
 
-export const postCommand = (
+export async function postCommand(
 	projectId: number | undefined,
 	number: number,
 	command: "triage" | "refresh",
-) => post(`/api/projects/${projectId}/work-items/${number}/${command}`, {});
+) {
+	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
+	return (await request(url, "POST", {})).error;
+}
 
-export const answerQuestion = (entry: number, answers: string[]) =>
-	post(`/api/inbox/${entry}/answer`, { answers });
+export const answerQuestion = async (entry: number, answers: string[]) =>
+	(await request(`/api/inbox/${entry}/answer`, "POST", { answers })).error;
