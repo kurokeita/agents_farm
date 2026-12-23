@@ -120,7 +120,7 @@ Settled when the first GitHub project shipped:
 | Setting | Meaning | Default |
 | - | - | - |
 | Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
-| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
+| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is one shell command line, which the host runs with `sh -c` in the worktree. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
@@ -189,9 +189,9 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Trackers
 
-The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `az rest`, `gh api`).
+The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `gh api`).
 
-The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with two exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, and the Azure DevOps reads were checked on a scratch project on 2026-12-23. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with two exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, and the Azure DevOps reads and work item writes were checked on a scratch project on 2026-12-23. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
 
 ### What the factory reads and writes
 
@@ -201,10 +201,11 @@ The facts below come from the official documentation, the local help output and 
 | Read one work item | The same two calls, with the id in the query | `gh issue view N --json ...` |
 | Read states | `workItemTypes` through `az devops invoke` | Not needed: `open` or `closed`, plus `state_reason` |
 | Claim (assign to the dev) | `az boards work-item update --id N --assigned-to me` | `gh issue edit N --add-assignee "@me"` |
-| Release a claim | `az boards work-item update --id N --assigned-to ""` | `gh issue edit N --remove-assignee "@me"` |
-| Set state | `az boards work-item update --id N --state "<state name>"` | No state write besides open and closed, which the factory never writes |
-| Add a tag or label | `az boards work-item update --id N --fields "System.Tags=<tag>"` | `gh issue edit N --add-label "<label>"` |
-| Remove a tag or label | REST JSON Patch `replace` on `System.Tags` | `gh issue edit N --remove-label "<label>"` |
+| Release a claim | JSON Patch that empties `System.AssignedTo`, through the `batch` resource | `gh issue edit N --remove-assignee "@me"` |
+| Set state | At a run start `--state "<state name>"` in the same command as the claim, otherwise the same JSON Patch | No state write besides open and closed, which the factory never writes |
+| Add a tag or label | JSON Patch `replace` on `System.Tags` with the full list | `gh issue edit N --add-label "<label>"` |
+| Remove a tag or label | The same | `gh issue edit N --remove-label "<label>"` |
+| Comment on a work item | POST to the `comments` resource with `format=markdown` | `gh issue comment N` |
 | Find linked pull requests | `ArtifactLink` relations of the work item | `closedByPullRequestsReferences` of the issue, or `gh pr list --head <branch>` |
 | Read draft state | `az repos pr list --status active`, field `isDraft` | `gh pr view P --json isDraft,state,mergedAt` |
 | Publish a draft | `az repos pr update --id P --draft false` | `gh pr ready P` |
@@ -248,9 +249,10 @@ What an organization can change, and what follows for the factory:
 - `validateOnly=true` on the REST update checks a change without saving it.
 - `bypassRules=true` needs a special project permission. The factory does not use it.
 
-**Unverified:** the error text an API caller receives when a rule blocks a transition.
+- A work item can return from an In Progress state to a Proposed one.
+- A refused state fails the whole update, so a claim in the same command is not written either. `az` exits 1 and prints one line, for example "The field 'State' contains the value 'X' that is not in the list of supported values".
 
-**Unverified:** that a work item can return from an In Progress state to a Proposed category state.
+**Unverified:** the error text an API caller receives when a rule, and not an unknown state, blocks a transition.
 
 ### Azure DevOps: querying work items
 
@@ -272,7 +274,7 @@ The poll:
 
 - The host runs the `wiql` resource through `az devops invoke`, ordered by id and with `$top=5000`, and asks again for the ids after the last one until a page is not full. It then reads the fields and relations with `workItemsBatch`, 200 ids per call.
 - A second query adds `[System.AssignedTo] = @Me`. Its ids are the work items that are mine, so the host never needs the name of the account.
-- The query also names every work item that holds a plot. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot.
+- The query also names every work item that holds a plot or has an unfinished run. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot. Any other that left the scope gets no run and no move.
 
 Query limits:
 
@@ -288,32 +290,36 @@ Query limits:
 ### Azure DevOps: REST route
 
 - `az devops invoke` is a generic REST caller. Its `--api-version` defaults to 5.0, so every call passes the version.
-- The area is `wit`. The resources are `wiql`, `workItemsBatch`, `workItemTypes` and `workItemTypeStates`.
+- The area is `wit`. The resources are `wiql`, `workItemsBatch`, `workItemTypes`, `batch` and `comments`.
+- `comments` is a preview resource and takes `--api-version 7.1-preview`. A longer form such as `7.1-preview.4` breaks the extension.
 - `az rest` uses only the `az login` account. With a token stored by `az devops login` it fails with TF400813, so the factory never uses it.
-- A work item update through REST is a JSON Patch with content type `application/json-patch+json`.
-
-**Unverified:** the `--resource` name that `az devops invoke` needs for a work item update.
+- A work item update through REST is a JSON Patch with content type `application/json-patch+json`, which `az devops invoke` cannot send. The `batch` resource takes it inside a plain JSON POST: a list of requests, each with `method`, `uri`, `headers` and `body`.
+- A batch answers with one `code` and `body` per request. `az` exits 0 whatever the codes are, so the host reads them. A missing work item fails the whole call instead.
 
 ### Azure DevOps: assignee, state and tag writes
 
 - The factory claims a work item with `az boards work-item update --id N --assigned-to me`. The extension resolves the literal `me`, in any case, to the signed-in identity.
-- An empty string in `--assigned-to` unassigns.
+- An empty `System.AssignedTo` unassigns.
+- No call that the factory can make names the signed-in account, so a JSON Patch cannot claim. Only `--assigned-to me` can.
 - `az boards work-item update` takes `--id` only, with no project flag.
 - Every flag of the command becomes a JSON Patch `add` on the field. The command never sends `replace`, `remove` or `test`.
 - One update can carry assignee, state and fields together. Each update creates a revision, single-field updates are the leading cause of rate limiting, and REST updates stop at 10,000 revisions per work item.
-- There is no atomic claim through the CLI. The REST update accepts a `{"op":"test","path":"/rev","value":N}` step that fails the update when the work item changed since revision N.
+- There is no atomic claim through the CLI. The REST update accepts a `{"op":"test","path":"/rev","value":N}` step that fails the update when the work item changed since revision N. The `batch` resource then answers with the code 412.
 
-**Unverified:** that `--assigned-to me` assigns the signed-in user and that an empty string unassigns; both are read from the extension source and were not run.
+Settled when the first Azure DevOps write shipped:
+
+- The host reads the work item again once the worktree is cut, right before the first write, since the fetch before the cut can take long. On either tracker, one that was taken or closed meanwhile gets no run.
+- A run start makes at most two updates. The first is one CLI command with the claim and the state, so a refused state leaves nothing written. The second replaces the tags, and only a run start with a ready tag needs it.
+- Every update after the claim is a JSON Patch that begins with the `/rev` test. On 412 the host reads the work item again, checks that the change still applies, works it out afresh and tries again, three times at most. A tag that someone adds at the same moment survives that way.
+- A write that fails can have gone through. So when a run start fails, the host reads the work item and takes back what it finds there: its claim, its state and the ready tags. It leaves an assignment or a state that someone else set since. When the state cannot go back, the claim and the tags still do.
 
 Tags:
 
 - `System.Tags` is one string field, with tags separated by a semicolon and a space, for example `"Tag1; Tag2"`.
-- The CLI has no per-tag add or remove flag. `--fields "System.Tags=<tag>"` sends `add`, which the documentation's sample suggests merges with the existing tags.
-- If `add` merges, the CLI can add a tag but cannot remove one. Removal is a REST `replace` on `/fields/System.Tags` with the full remaining list, which works either way.
+- The CLI has no per-tag add or remove flag. `--fields "System.Tags=<tag>"` sends `add`, which merges with the existing tags.
+- So the CLI can add a tag but cannot remove one. A JSON Patch `replace` on `/fields/System.Tags` with the full list does both. It works on a work item without tags too, and an empty list clears them.
 - A tag holds 400 characters or fewer and no comma or semicolon. A work item holds at most 100 tags. Tags are case-sensitive.
 - Creating a tag that does not exist yet needs the project-level "Create tag definition" permission.
-
-**Unverified:** whether `add` on `System.Tags` merges with the existing tags or overwrites them. This is the first tracker fact to test.
 
 ### Azure DevOps: text fields and comments
 
@@ -322,11 +328,12 @@ Tags:
 - A field saved as Markdown cannot go back to HTML.
 - `az boards work-item update --description` sends no format operation, so Markdown written through the CLI lands in an HTML field. Writing Markdown needs the REST patch.
 - `az boards work-item update --discussion` writes a comment to `System.History`.
+- A POST to the `comments` resource with the query parameter `format=markdown` writes a Markdown comment. Without it the text is stored as HTML.
 - Long text fields hold up to 1 million characters.
 - A read returns `multilineFieldsFormat`, which names the fields that hold Markdown. A field it does not name is HTML.
 - A read returns the quotes of a Markdown field as `&quot;`. The host turns them back into quotes.
 
-**Unverified:** the `multilineFieldsFormat` patch, its one-way nature, and the format of comments; these come from a search summary of a blog post, not from a page read in full.
+**Unverified:** the `multilineFieldsFormat` patch and its one-way nature; these come from a search summary of a blog post, not from a page read in full.
 
 **Unverified:** how Azure DevOps reports threading in work item comments.
 
@@ -345,8 +352,6 @@ Draft state and status:
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
 - Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
-
-**Unverified:** that a published pull request goes back to draft through the CLI; the command is read from help output and was not run.
 
 Review threads and the clip:
 
@@ -594,15 +599,11 @@ Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
 **A working run start** makes these writes, before the first stage and with no agent:
 
 - The host claims the work item.
-
-  **Unverified:** that `az boards work-item update --assigned-to me` assigns the signed-in user; this was read from the extension source and never run.
 - The host removes any ready tag.
+- The host moves an Azure DevOps work item to the first state in the In Progress category that its kind has, in the order of the process. An item already in that category keeps its state. GitHub has no such state, so the claim is the only write there besides the tag removal.
+- If a transition rule blocks the move, or the kind has no In Progress state, no run starts and the error shows.
 
-  **Unverified:** how a tag is removed on Azure DevOps; the CLI has no remove flag, so removal likely needs a REST `replace` of the whole tag field.
-- The host moves an Azure DevOps work item to its In Progress category state. GitHub has no such state, so the claim is the only write there besides the tag removal.
-- If a transition rule blocks the move, no run starts.
-
-  **Unverified:** the error an API caller receives when an Azure DevOps rule blocks a state transition.
+  **Unverified:** the error an API caller receives when an Azure DevOps rule blocks a state transition. The error for a state that does not exist was checked.
 
 See Pipeline for the stage a working run starts at, and Run lifecycle for worktree creation.
 
@@ -621,15 +622,14 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 - The menu shows only the actions that apply to the work item. While tracker writes are off it shows them disabled and says why.
 - If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed. The host reads the work item again after a failure too, so one that was partly un-published shows as Drafted.
 - A work item with an unfinished run refuses these actions and the triage tag actions, a paused or waiting run included.
+- On Azure DevOps, Send back to the bag changes only the state. The assignee stays, and the confirm says so. A kind without a Proposed state gives an error.
 - On GitHub, Send back to the bag unassigns only the dev. An item with other assignees stays with them, in progress, and is no longer the dev's to act on. The confirm says so.
-- A GitHub item that Send back applies to never has a ready tag, since a ready tag comes before the assignee in the rule list. Nothing is left to remove there.
+- An item that Send back applies to never has a ready tag, since a ready tag comes before the assignee in the rule list. Nothing is left to remove there.
 - An item with an open pull request is not sent back. The dev first closes the pull request on the tracker.
 - No agent ever publishes or un-publishes.
 - Sending an item back removes only the ready tags. An item that still carries `needs-info` then derives to Needs-info.
 
-**Unverified:** that both trackers let a published pull request go back to a draft through their CLI; `az repos pr update --draft true` and `gh pr ready --undo` are known from help text only and were never run.
-
-**Unverified:** that Azure DevOps lets a work item return to a Proposed category state.
+**Unverified:** that a published GitHub pull request goes back to a draft with `gh pr ready --undo`, which is known from help text only. The Azure DevOps command was run on the scratch project.
 
 ### Setting a triage tag
 
@@ -716,7 +716,8 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 6 | Resolve a review thread |
 | 7 | Publish a pull request, or turn a published one back into a draft |
 
-- While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. See Backend.
+- On Azure DevOps `az rest` is denied as a whole, and so is every `az devops invoke` that names an HTTP method and the `git` area or a pull request resource. That covers pull requests, their threads and branches. A triage agent needs the `wit` area, so there the list denies only a state change and a delete. The rules of the CLI see a here-string but not a heredoc, a pipe or a file, so the triage prompt gives the tag command as a here-string. In the other forms only the prompt forbids a state change.
+- While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. On Azure DevOps it denies the `az boards work-item` and `az repos pr` commands that write, and every `az devops invoke` that names an HTTP method. See Backend.
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
 - The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. For an agent with no branch to push, and for every agent while tracker writes are off, entry 4 denies every `git push`. For any other agent it denies a push to `main` or `master`, a push with a refspec or a full `refs/heads/` name, and a push of all branches or tags. A push that names another local branch passes the rules, so only the prompt forbids that.
@@ -1028,7 +1029,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - There is no security scan stage in v1. See Out of scope.
 - **Review, Judge and Fix** are described under Review.
 - **Final browser check** repeats the walk on the fixed code and records the clip.
-- **Draft PR** has no skill. Its prompt has it push the run's branch and open the pull request as a draft. The agent writes the work item link into the description, as `Fixes <owner>/<repo>#<number>` on GitHub. See The clip for when the host posts the clip.
+- **Draft PR** has no skill. Its prompt has it push the run's branch and open the pull request as a draft. When the branch already has an open pull request, the agent uses that one. On GitHub the agent writes the work item link into the description, as `Fixes <owner>/<repo>#<number>`. On Azure DevOps it links the work item with `--work-items` when it opens the pull request, or with `az repos pr work-item add` on one that is open. See The clip for when the host posts the clip.
 - A done Draft PR stage needs the pull request link in its outcome, or it counts as failed. With tracker writes off there is no pull request, so it needs none.
 - **Summary** has no skill. It writes only inside the factory: its outcome's summary is the run's summary, which the dev reads in the "run finished" Notice and in the stage's transcript. See Inbox. It writes no comment on the work item or the pull request.
 
@@ -1678,7 +1679,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
 - Any value but `on` is off, so a typo never writes to a tracker.
 - The host checks the switch every second. It logs the setting at startup and on every change, and sends a fresh snapshot, whose `trackerWrites` says whether they are on. The top bar shows "Tracker writes off" while they are off.
-- While tracker writes are off, the host skips the claim, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment, or its pull request's title and description, in the outcome's summary. It cannot push either.
+- While tracker writes are off, the host skips the claim, the state move, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment, or its pull request's title and description, in the outcome's summary. It cannot push either.
 - An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
@@ -2166,19 +2167,14 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | Fact | Relied on in |
 | - | - |
 | The error an API caller gets when a rule blocks a state transition. | Trackers, Commands and consent |
-| A work item can return from an In Progress state to a Proposed category state. | Trackers, Commands and consent |
-| The `az devops invoke` resource name for a work item update. | Trackers |
 | Whether the time of day in a `ChangedDate` literal counts when `timePrecision` is not set. | Trackers |
-| `--assigned-to me` assigns the signed-in user, and an empty string unassigns. | Trackers, Commands and consent |
-| Whether `add` on `System.Tags` merges with the existing tags, and so how a tag is removed. | Trackers, Commands and consent |
-| The `multilineFieldsFormat` patch for Markdown, its one-way nature, and the format of comments. | Trackers |
+| The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
 | How work item comments report threading. | Trackers, Farm view |
-| A published pull request goes back to a draft with `az repos pr update --draft true`. | Trackers, Commands and consent |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
 | The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
 
-Checked by hand on the scratch project on 2026-12-23, and still cases for the live suite: the state categories of the Scrum kinds, `Removed` included; the `wiql`, `workItemsBatch` and `workItemTypes` resources; `@project`, `@CurrentIteration` and `@Me` in a query; the pull request relation; `isDraft`; `multilineFieldsFormat` on a read; the two calls of the setup auth check.
+Checked by hand on the scratch project on 2026-12-23, and still cases for the live suite: the state categories of the Scrum kinds, `Removed` included; the `wiql`, `workItemsBatch` and `workItemTypes` resources; `@project`, `@CurrentIteration` and `@Me` in a query; the pull request relation; `isDraft`; `multilineFieldsFormat` on a read; the two calls of the setup auth check; `--assigned-to me`, and an empty `System.AssignedTo`; the claim and the state in one update, and the error for a state that does not exist; the `batch` resource, with its 412 for an old `/rev`; `replace` on `System.Tags`, and `add`, which merges; a move from In Progress back to Proposed; a Markdown comment through `comments`; a linked draft pull request, published and turned back into a draft.
 
 ### GitHub
 

@@ -1,4 +1,4 @@
-//! Azure DevOps through `az`. Reads only.
+//! Azure DevOps through `az`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,8 +7,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::poll::StartWrites;
 use crate::projects::run_with_input;
-use crate::work_items::{Category, Facts, Format, Owner, WorkItem, derive};
+use crate::tracker_writes;
+use crate::work_items::{
+    Action, Category, Facts, Format, OpenPullRequest, Owner, Place, READY_FOR_AGENT,
+    READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
+};
 
 /// How many ids one query asks for. The server fails a query that finds over 20,000.
 const PAGE: usize = 5_000;
@@ -16,6 +21,8 @@ const PAGE: usize = 5_000;
 const BATCH: usize = 200;
 /// Low, since a server cap under it would end the list early.
 const PULL_REQUESTS: usize = 100;
+/// How often an update starts over because someone else changed the work item.
+const ATTEMPTS: usize = 3;
 
 const URL_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -114,7 +121,7 @@ fn organization_and_path(url: &str) -> Option<(String, Vec<String>)> {
     (is_name && !organization.is_empty()).then(|| (organization, parts.collect()))
 }
 
-fn organization_url(organization: &str) -> String {
+pub fn organization_url(organization: &str) -> String {
     format!("https://dev.azure.com/{organization}")
 }
 
@@ -123,9 +130,9 @@ fn encoded(part: &str) -> String {
 }
 
 pub struct Repo {
-    organization: String,
-    project: String,
-    name: String,
+    pub organization: String,
+    pub project: String,
+    pub name: String,
 }
 
 impl Repo {
@@ -184,8 +191,8 @@ async fn az<T: DeserializeOwned>(
 
 #[derive(Clone, PartialEq)]
 pub struct Board {
-    organization: String,
-    project: String,
+    pub organization: String,
+    pub project: String,
     scope: Scope,
 }
 
@@ -207,6 +214,17 @@ impl Board {
     pub fn url(&self) -> String {
         let organization = organization_url(&self.organization);
         format!("{organization}/{}", encoded(&self.project))
+    }
+
+    pub fn url_of(&self, number: i64) -> String {
+        format!("{}/_workitems/edit/{number}", self.url())
+    }
+
+    pub fn slug(&self) -> String {
+        let project = self
+            .project
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        format!("{}_{project}", self.organization)
     }
 
     async fn invoke<T: DeserializeOwned>(
@@ -273,19 +291,28 @@ impl Board {
     }
 
     /// Every work item in the scope and those in `kept`, or just the one numbered `only` of them.
+    pub async fn read(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<WorkItem>, String> {
+        let facts = self.read_facts(kept, only).await?;
+        Ok(facts.into_iter().filter_map(derive).collect())
+    }
+
+    /// Reads it wherever it is in the project, a Hidden one too. `None` is gone.
+    async fn read_any(&self, number: i64) -> Result<Option<WorkItem>, String> {
+        let facts = self.read_facts(&[number], Some(number)).await?.pop();
+        Ok(facts.map(derive_shown))
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
-    pub async fn read(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<WorkItem>, String> {
-        let mut scope = self.in_scope(kept);
-        if let Some(number) = only {
-            scope += &format!(" AND [System.Id] = {number}");
-        }
-        // No call names the account that `az` runs as, but a query knows it.
-        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
-        let (kinds, ids, mine) = tokio::try_join!(
+    async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
+        let scope = match only {
+            Some(number) if kept.contains(&number) => format!(" AND [System.Id] = {number}"),
+            Some(number) => format!("{} AND [System.Id] = {number}", self.in_scope(kept)),
+            None => self.in_scope(kept),
+        };
+        let (kinds, ids) = tokio::try_join!(
             self.invoke::<List<Kind>>("workItemTypes", &[], None),
             self.ids(&scope),
-            self.ids(&of_me),
         )?;
         let mut items = vec![];
         for ids in ids.chunks(BATCH) {
@@ -294,15 +321,17 @@ impl Board {
             let batch: List<Option<Item>> = self.invoke("workItemsBatch", &[], Some(body)).await?;
             items.extend(batch.value.into_iter().flatten());
         }
+        // No call names the account that `az` runs as, but a query knows it. It comes after the
+        // revisions, so a write fails on an assignment that was made in between.
+        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
+        let (mine, drafts) = tokio::try_join!(self.ids(&of_me), self.open_pull_requests(&items))?;
         let evidence = Evidence {
-            drafts: self.open_pull_requests(&items).await?,
-            categories: categories(kinds.value),
+            drafts,
+            states: states(kinds.value),
             mine: mine.into_iter().collect(),
         };
         let items = items.into_iter();
-        Ok(items
-            .filter_map(|item| derive(self.facts(item, &evidence)))
-            .collect())
+        Ok(items.map(|item| self.facts(item, &evidence)).collect())
     }
 
     /// Whether each open pull request is a draft, by its id, which is unique in the organization.
@@ -337,14 +366,27 @@ impl Board {
 
     fn facts(&self, item: Item, evidence: &Evidence) -> Facts {
         let pull_requests = item.pull_requests();
+        let labels = item.fields.tags();
         let Item {
             id,
+            rev,
             fields,
             multiline_fields_format: formats,
             ..
         } = item;
-        let tags = fields.tags.unwrap_or_default();
-        let in_state = (fields.kind, fields.state);
+        let states = evidence
+            .states
+            .get(&fields.kind)
+            .map_or(&[][..], Vec::as_slice);
+        let first = |category| {
+            let state = states.iter().find(|s| s.category == category)?;
+            Some(state.name.clone())
+        };
+        // A state that its kind no longer has says nothing, so the other facts decide.
+        let category = states
+            .iter()
+            .find(|s| s.name == fields.state)
+            .map_or(Category::Proposed, |s| s.category);
         let repro_steps = fields.repro_steps.map(|text| (REPRO_STEPS, text));
         let description = fields.description.map(|text| (DESCRIPTION, text));
         let (field, body) = repro_steps.or(description).unwrap_or_default();
@@ -360,7 +402,7 @@ impl Board {
         Facts {
             number: id,
             title: fields.title,
-            url: format!("{}/_workitems/edit/{id}", self.url()),
+            url: self.url_of(id),
             body,
             body_format,
             owner: match &fields.assigned_to {
@@ -368,28 +410,294 @@ impl Board {
                 None => Owner::Unassigned,
                 Some(_) => Owner::Other,
             },
-            labels: tags
-                .split(';')
-                .map(|tag| tag.trim().to_string())
-                .filter(|tag| !tag.is_empty())
-                .collect(),
+            labels,
             assignees: fields
                 .assigned_to
                 .map(|a| a.display_name)
                 .into_iter()
                 .collect(),
-            // A state that its kind no longer has says nothing, so the other facts decide.
-            category: evidence
-                .categories
-                .get(&in_state)
-                .copied()
-                .unwrap_or(Category::Proposed),
-            open_drafts: pull_requests
+            category,
+            open_pull_requests: pull_requests
                 .iter()
-                .filter_map(|(_, id)| evidence.drafts.get(id).copied())
+                .filter_map(|(_, id)| {
+                    Some(OpenPullRequest {
+                        is_draft: *evidence.drafts.get(id)?,
+                        handle: id.to_string(),
+                    })
+                })
                 .collect(),
-            kind: in_state.0,
+            place: Some(Place {
+                rev,
+                state: fields.state,
+                category,
+                first_in_progress: first(Category::InProgress),
+                first_proposed: first(Category::Proposed),
+            }),
+            kind: fields.kind,
         }
+    }
+}
+
+fn set(field: &str, value: &str) -> Value {
+    json!({"op": "add", "path": format!("/fields/{field}"), "value": value})
+}
+
+/// Not `add`, which only ever puts tags on top of those the work item has.
+fn set_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Value {
+    let tags: Vec<&str> = tags.into_iter().collect();
+    json!({"op": "replace", "path": "/fields/System.Tags", "value": tags.join("; ")})
+}
+
+fn tags_without<'a>(item: &'a WorkItem, gone: &[&str]) -> Vec<&'a str> {
+    let tags = item.labels.iter().map(String::as_str);
+    tags.filter(|tag| !gone.contains(tag)).collect()
+}
+
+fn without_ready_tags(item: &WorkItem) -> Value {
+    set_tags(tags_without(item, &item.ready_tags()))
+}
+
+fn first_state<'a>(
+    state: Option<&'a String>,
+    item: &WorkItem,
+    category: &str,
+) -> Result<&'a str, String> {
+    let missing = || {
+        let number = item.number;
+        format!("The kind of #{number} has no state in the {category} category")
+    };
+    state.map(String::as_str).ok_or_else(missing)
+}
+
+fn place(item: &WorkItem) -> Result<&Place, String> {
+    let unread = || format!("#{} was not read from Azure DevOps", item.number);
+    item.place.as_ref().ok_or_else(unread)
+}
+
+/// `read_any` reads a Hidden work item like any other.
+fn hides(item: &WorkItem) -> bool {
+    let place = item.place.as_ref();
+    place.is_some_and(|at| is_hidden(&item.labels, at.category))
+}
+
+fn still_fits(item: &WorkItem, action: Action) -> Option<()> {
+    (!hides(item) && item.target_of(action).is_some()).then_some(())
+}
+
+/// Each write answers `false` when tracker writes are off, so nothing was written.
+impl Board {
+    /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
+    /// undo. The ready tags take a second one: only this CLI command knows who the dev is, and it
+    /// cannot remove a tag.
+    pub async fn start_writes(
+        &self,
+        item: &WorkItem,
+        triages: bool,
+        written: &mut StartWrites,
+    ) -> Result<(), String> {
+        let mut item = item.clone();
+        let at = place(&item)?;
+        let moves_to = if triages || at.category == Category::InProgress {
+            None
+        } else {
+            let state = at.first_in_progress.as_ref();
+            Some(first_state(state, &item, "In Progress")?.to_string())
+        };
+        let claims = item.owner == Owner::Unassigned;
+        let mut changes = vec![];
+        if claims {
+            changes.extend(["--assigned-to", "me"]);
+        }
+        if let Some(state) = &moves_to {
+            changes.extend(["--state", state]);
+        }
+        let number = item.number.to_string();
+        let mut args = vec!["boards", "work-item", "update", "--id", &number];
+        args.extend(&changes);
+        // Each write counts before its answer: one that fails can have gone through all the same.
+        // `undo_start` looks at the work item to see.
+        if !changes.is_empty() {
+            written.claimed = claims;
+            written.moved = moves_to.clone();
+            match self.write::<Updated>(&args, None).await? {
+                Some(updated) => {
+                    // Someone may have added a tag since the read.
+                    item.labels = updated.fields.tags();
+                    if let Some(place) = &mut item.place {
+                        place.rev = updated.rev;
+                    }
+                }
+                None => *written = StartWrites::default(),
+            }
+        }
+        if !item.ready_tags().is_empty() {
+            let untag = |item: &WorkItem| {
+                let fits = !hides(item) && item.can_start(triages);
+                fits.then(|| vec![without_ready_tags(item)])
+            };
+            written.untagged = true;
+            written.untagged = self.patch(item, untag).await?;
+        }
+        Ok(())
+    }
+
+    /// `item` is the work item from before the writes.
+    pub async fn undo_start(&self, item: &WorkItem, written: &StartWrites) -> Result<(), String> {
+        if !(written.claimed || written.moved.is_some() || written.untagged) {
+            return Ok(());
+        }
+        let before = place(item)?;
+        let undo = |now: &WorkItem, state_too: bool| {
+            let mut changes = vec![];
+            if written.claimed && now.owner == Owner::Mine {
+                changes.push(set("System.AssignedTo", ""));
+            }
+            if state_too && written.moved.as_ref() == Some(&now.place.as_ref()?.state) {
+                changes.push(set("System.State", &before.state));
+            }
+            let mut lost = item.ready_tags();
+            lost.retain(|tag| !now.has_label(tag));
+            if written.untagged && !lost.is_empty() {
+                let tags = now.labels.iter().map(String::as_str);
+                changes.push(set_tags(tags.chain(lost)));
+            }
+            Some(changes)
+        };
+        let Some(now) = self.read_any(item.number).await? else {
+            return Ok(());
+        };
+        let undone = self.patch(now.clone(), |now| undo(now, true)).await;
+        if undone.is_err() && written.moved.is_some() {
+            // A rule can allow a state change one way only. The claim and the tags still go back.
+            self.patch(now, |now| undo(now, false)).await?;
+        }
+        undone.map(drop)
+    }
+
+    /// Leaves an assignment to anyone else alone, such as one made during the run.
+    pub async fn release(&self, number: i64) -> Result<(), String> {
+        // Before the read, so a Stop with nothing to write cannot fail on it.
+        if !tracker_writes::allow(&format!("release the claim on #{number}")) {
+            return Ok(());
+        }
+        let unassign = |item: &WorkItem| {
+            let is_mine = item.owner == Owner::Mine;
+            Some(
+                is_mine
+                    .then(|| set("System.AssignedTo", ""))
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        match self.read_any(number).await? {
+            Some(item) => self.patch(item, unassign).await.map(drop),
+            None => Ok(()),
+        }
+    }
+
+    pub async fn make_move(&self, item: &WorkItem, action: Action) -> Result<bool, String> {
+        match action {
+            Action::Publish | Action::Unpublish => {
+                let publishes = matches!(action, Action::Publish);
+                let draft = if publishes { "false" } else { "true" };
+                for id in item.open_pull_requests(publishes) {
+                    let args = ["repos", "pr", "update", "--id", id, "--draft", draft];
+                    if self.write::<Value>(&args, None).await?.is_none() {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Action::ReadyForAgent => self.set_triage_tag(item, action, READY_FOR_AGENT).await,
+            Action::ReadyForHuman => self.set_triage_tag(item, action, READY_FOR_HUMAN).await,
+            Action::New => {
+                let untag = |item: &WorkItem| {
+                    still_fits(item, action)?;
+                    Some(vec![without_ready_tags(item)])
+                };
+                self.patch(item.clone(), untag).await
+            }
+            Action::SendBack => {
+                let state = place(item)?.first_proposed.as_ref();
+                let state = first_state(state, item, "Proposed")?;
+                let send_back = |item: &WorkItem| {
+                    still_fits(item, action)?;
+                    Some(vec![set("System.State", state)])
+                };
+                self.patch(item.clone(), send_back).await
+            }
+        }
+    }
+
+    async fn set_triage_tag(
+        &self,
+        item: &WorkItem,
+        action: Action,
+        tag: &str,
+    ) -> Result<bool, String> {
+        let retag = |item: &WorkItem| {
+            still_fits(item, action)?;
+            let mut tags = tags_without(item, &item.triage_tags_besides(tag));
+            if !item.has_label(tag) {
+                tags.push(tag);
+            }
+            Some(vec![set_tags(tags)])
+        };
+        self.patch(item.clone(), retag).await
+    }
+
+    /// Makes the changes only to the revision they were worked out for, so an edit that someone
+    /// else makes at the same moment is never lost: `changes` then gets the fresh work item. `None`
+    /// from it is a work item that the changes no longer fit.
+    async fn patch(
+        &self,
+        mut item: WorkItem,
+        changes: impl Fn(&WorkItem) -> Option<Vec<Value>>,
+    ) -> Result<bool, String> {
+        let number = item.number;
+        for _ in 0..ATTEMPTS {
+            let outdated = || format!("#{number} was changed on Azure DevOps at the same moment");
+            let changes = changes(&item).ok_or_else(outdated)?;
+            if changes.is_empty() {
+                return Ok(true);
+            }
+            let mut patch = vec![json!({"op": "test", "path": "/rev", "value": place(&item)?.rev})];
+            patch.extend(changes);
+            let request = json!([{
+                "method": "PATCH",
+                "uri": format!("/_apis/wit/workitems/{number}?api-version=7.1"),
+                "headers": {"Content-Type": "application/json-patch+json"},
+                "body": patch,
+            }]);
+            // `az devops invoke` cannot send a patch by itself, but a batch can hold one.
+            let mut args = vec!["devops", "invoke", "--area", "wit", "--resource", "batch"];
+            args.extend(["--api-version", "7.1"]);
+            let Some(answers) = self.write::<List<Answer>>(&args, Some(request)).await? else {
+                return Ok(false);
+            };
+            match answers.value.first() {
+                Some(answer) if answer.code == 412 => {}
+                Some(answer) if !(200..300).contains(&answer.code) => return Err(answer.error()),
+                Some(_) => return Ok(true),
+                None => return Err("Azure DevOps gave no answer to the update".into()),
+            }
+            let gone = || format!("#{number} is gone from Azure DevOps");
+            item = self.read_any(number).await?.ok_or_else(gone)?;
+        }
+        Err(format!(
+            "#{number} keeps changing on Azure DevOps, so it could not be updated"
+        ))
+    }
+
+    async fn write<T: DeserializeOwned>(
+        &self,
+        args: &[&str],
+        body: Option<Value>,
+    ) -> Result<Option<T>, String> {
+        if !tracker_writes::allow(&format!("az {}", args.join(" "))) {
+            return Ok(None);
+        }
+        az(&self.organization, args, body).await.map(Some)
     }
 }
 
@@ -409,18 +717,14 @@ pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
 
 /// What a poll knows besides the work items themselves.
 struct Evidence {
-    categories: BTreeMap<(String, String), Category>,
+    states: BTreeMap<String, Vec<KindState>>,
     mine: BTreeSet<i64>,
     drafts: BTreeMap<i64, bool>,
 }
 
-/// By kind and state name.
-fn categories(kinds: Vec<Kind>) -> BTreeMap<(String, String), Category> {
-    let of_kind = |kind: Kind| {
-        let states = kind.states.into_iter();
-        states.map(move |state| ((kind.name.clone(), state.name), state.category))
-    };
-    kinds.into_iter().flat_map(of_kind).collect()
+/// By kind, in the order of the process.
+fn states(kinds: Vec<Kind>) -> BTreeMap<String, Vec<KindState>> {
+    kinds.into_iter().map(|k| (k.name, k.states)).collect()
 }
 
 #[derive(Deserialize)]
@@ -455,6 +759,7 @@ struct KindState {
 #[serde(rename_all = "camelCase")]
 struct Item {
     id: i64,
+    rev: i64,
     fields: Fields,
     #[serde(default)]
     relations: Vec<Relation>,
@@ -507,6 +812,44 @@ struct Fields {
     repro_steps: Option<String>,
 }
 
+impl Fields {
+    fn tags(&self) -> Vec<String> {
+        let tags = self.tags.as_deref().unwrap_or_default().split(';');
+        let tags = tags.map(|tag| tag.trim().to_string());
+        tags.filter(|tag| !tag.is_empty()).collect()
+    }
+}
+
+/// What `az boards work-item update` answers.
+#[derive(Deserialize)]
+struct Updated {
+    rev: i64,
+    fields: Fields,
+}
+
+/// What the `batch` resource says about one of its requests. It answers with success whatever
+/// `code` is.
+#[derive(Deserialize)]
+struct Answer {
+    code: u16,
+    body: String,
+}
+
+impl Answer {
+    fn error(&self) -> String {
+        let body: Value = serde_json::from_str(&self.body).unwrap_or_default();
+        let messages = [
+            &body["errorMessage"],
+            &body["message"],
+            &body["value"]["Message"],
+        ];
+        match messages.into_iter().find_map(Value::as_str) {
+            Some(message) => message.into(),
+            None => format!("Azure DevOps answered {}: {}", self.code, self.body),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
@@ -538,6 +881,7 @@ mod tests {
         let link = |id: &i64| json!({"rel": "ArtifactLink", "url": format!("vstfs:///Git/PullRequestId/a1%2fb2%2f{id}")});
         let item = json!({
             "id": 7,
+            "rev": 1,
             "fields": {
                 "System.WorkItemType": "Story", "System.State": state, "System.Title": "T",
                 "System.Tags": tags,
@@ -556,7 +900,7 @@ mod tests {
             {"name": "Task", "states": [{"name": "Idea", "category": "Completed"}]},
         ]);
         let evidence = Evidence {
-            categories: categories(serde_json::from_value(kinds).unwrap()),
+            states: states(serde_json::from_value(kinds).unwrap()),
             mine: (assignee == Some("me")).then_some(7).into_iter().collect(),
             drafts: BTreeMap::from([(1, true), (2, false)]),
         };
