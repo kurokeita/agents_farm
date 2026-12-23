@@ -39,7 +39,8 @@ export function RunSettingsDialog({
 	};
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
-			<Dialog.Portal>
+			{/* By default it would mount in the detail pane's portal, under the pane. */}
+			<Dialog.Portal container={document.body}>
 				<Dialog.Backdrop className="dialog-backdrop" forceRender />
 				<Dialog.Popup className="dialog panel run-settings">
 					<Dialog.Title>

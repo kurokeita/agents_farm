@@ -24,6 +24,12 @@ const issue = {
 	assignees: { nodes: [{ login: "me" }] },
 	closedByPullRequestsReferences: { nodes: [] },
 };
+const working = {
+	...issue,
+	number: 8,
+	title: "Greet twice",
+	labels: { nodes: [] },
+};
 const says = (text: string) => ({
 	type: "assistant",
 	message: { content: [{ type: "text", text }] },
@@ -52,7 +58,7 @@ function scenario(replay: string, until: string) {
 			graphql(
 				"Issues",
 				["--paginate", "--slurp"],
-				[page({ issues: { nodes: [issue] } })],
+				[page({ issues: { nodes: [issue, working] } })],
 			),
 			graphql("OneIssue", ["-F", "number=7"], page({ issue })),
 			{ args: auth.split(" "), stdout: "[]" },
@@ -128,6 +134,28 @@ test.afterEach(async () => {
 
 const fromEnd = (log: Locator) =>
 	log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+
+test("the run settings that Start work opens lie above the detail pane", async ({
+	page,
+}) => {
+	await page.goto(`${host.base}/projects/1/work-items/8`);
+	const pane = page.getByRole("dialog", { name: "Greet twice" });
+	await pane.getByRole("button", { name: "Start work" }).click();
+	const settings = page.getByRole("dialog", { name: "Start work on #8" });
+
+	await settings.getByRole("combobox", { name: "Reviewers" }).click();
+	await page.getByRole("option", { name: "5" }).click();
+	await expect(
+		settings.getByRole("combobox", { name: "Reviewers" }),
+	).toHaveText("5");
+	await settings.getByRole("button", { name: "Start run" }).click({
+		trial: true,
+	});
+	await settings.getByRole("button", { name: "Cancel" }).click();
+
+	await expect(settings).toBeHidden();
+	await expect(pane).toBeVisible();
+});
 
 test("the live transcript stays pinned to its end while the last message grows", async ({
 	page,
