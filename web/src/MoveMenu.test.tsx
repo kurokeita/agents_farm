@@ -184,6 +184,18 @@ test("a failed move shows its error in the pane, also after the item went and ca
 	expect(trigger()).toBeVisible();
 });
 
+test("a confirm that no longer applies stays closed when its move applies again", async () => {
+	const drafted: Partial<WorkItem> = { state: "drafted", owner: "mine" };
+	showInPane(drafted);
+	await choose("Publish");
+	await screen.findByRole("dialog", { name: "Publish #7?" });
+	act(() => brings(item({ ...drafted, agentActive: true })));
+	expect(screen.queryByRole("dialog", { name: "Publish #7?" })).toBeNull();
+	act(() => brings(item(drafted)));
+	expect(trigger()).toBeVisible();
+	expect(screen.queryByRole("dialog", { name: "Publish #7?" })).toBeNull();
+});
+
 test("a failed move of a seed shows in the bag, and on the farm once the bag is closed", async () => {
 	answer.mockImplementation(() =>
 		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),

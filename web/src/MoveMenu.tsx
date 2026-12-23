@@ -74,8 +74,8 @@ export function MoveMenu({
 	const trigger = useRef<HTMLButtonElement>(null);
 	const [asking, setAsking] = useState<MoveAction>();
 	const moves = movesOf(item);
-	const confirm =
-		asking && moves.includes(asking) ? confirmOf(asking, item) : undefined;
+	if (asking && !moves.includes(asking)) setAsking(undefined);
+	const confirm = asking && confirmOf(asking, item);
 
 	if (moves.length === 0) return null;
 	return (
