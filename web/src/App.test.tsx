@@ -18,6 +18,7 @@ import {
 } from "./store";
 
 const farmhands: Farmhands = { limit: 12, busy: [] };
+const farm = () => useFarm.getState().farm;
 
 beforeEach(() => {
 	useFarm.setState({
@@ -239,6 +240,36 @@ test("a failed auth check is saved and shown as a warning in the open dialog", a
 	).toHaveTextContent("HTTP 404");
 	expect(screen.getByRole("dialog")).toBeVisible();
 	expect(location.pathname).toBe("/projects/1");
+});
+
+test("a save on its way keeps the dialog, so its warning still shows", async () => {
+	const warning = "Auth check failed: HTTP 404";
+	const fetchMock = stubFetch(200, { project: widgets, warning });
+	const answer = fetchMock.getMockImplementation();
+	let send = () => {};
+	const held = new Promise<void>((resolve) => {
+		send = resolve;
+	});
+	fetchMock.mockImplementation(async (url) => {
+		if (!url.startsWith("/api/folders")) await held;
+		return (answer as NonNullable<typeof answer>)(url);
+	});
+	render(<App reconnect={() => {}} />);
+	fill("Name", "Widgets");
+	fill("Tracker URL", widgets.trackerUrl);
+	await pickWidgetsFolder();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	// The snapshot with the new project can come before the answer, and so can Escape.
+	act(() => useFarm.setState({ farm: { ...farm(), projects: [widgets] } }));
+	fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+	expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+	send();
+
+	expect(
+		await screen.findByRole("status", { name: "Warning" }),
+	).toHaveTextContent("HTTP 404");
+	expect(screen.getByLabelText("Name")).toHaveValue("Widgets");
 });
 
 test("a refused save shows the reason and keeps the dialog open", async () => {
