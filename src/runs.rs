@@ -383,18 +383,7 @@ impl AppState {
              FROM runs r JOIN agents a ON a.run_id = r.id
              WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
             [id],
-            |r| {
-                let row = (
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                );
-                Ok((row, (stage_in(r, 7)?, r.get(8)?, r.get(9)?)))
-            },
+            |r| Ok((r.try_into()?, (stage_in(r, 7)?, r.get(8)?, r.get(9)?))),
         );
         let (row, (stage, branch, settings)) = row.ok()?;
         let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
