@@ -239,6 +239,11 @@ export function farmhandsAt({ farmhands }: Scene, now: number): Shown[] {
 		.map(([id, f]) => farmhandAt(id, f, now));
 }
 
+export function plotsWaitingOnDev({ farmhands }: Scene): Set<number> {
+	const posts = [...farmhands.values()].flatMap(({ post }) => post ?? []);
+	return new Set(posts.filter((p) => p.waitingOnDev).map((p) => p.plot));
+}
+
 const standing = ({ starts, left }: Destroying, now: number) =>
 	left - Math.max(0, now - starts) / DESTROY;
 

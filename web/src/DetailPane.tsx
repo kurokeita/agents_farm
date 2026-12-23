@@ -2,27 +2,19 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Tabs } from "@base-ui/react/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import {
-	Fragment,
-	type RefObject,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { type Poll, postCommand, type Run, type WorkItem } from "./store";
-import { renderMarkdown } from "./trackerContent";
+import { InboxEntries } from "./Inbox";
+import { ItemContent } from "./ItemContent";
+import {
+	type InboxEntry,
+	type Poll,
+	postCommand,
+	type Run,
+	useFarm,
+	type WorkItem,
+} from "./store";
 import { type Entry, openTranscript, useTranscript } from "./transcript";
-
-function ItemContent({ body, url }: { body: string; url: string }) {
-	const content = useRef<HTMLDivElement>(null);
-	useLayoutEffect(() => {
-		content.current?.replaceChildren(renderMarkdown(body, url));
-	}, [body, url]);
-	if (!body.trim()) return <p>The tracker holds no description.</p>;
-	return <div ref={content} className="item-content" />;
-}
 
 function ago(since: number, now: number) {
 	const seconds = Math.max(0, Math.floor((now - since) / 1000));
@@ -302,12 +294,14 @@ function PaneTabs({
 	runs,
 	openRun,
 	onOpenRun,
+	inbox,
 	missing,
 }: {
 	item?: WorkItem;
 	runs: Run[];
 	openRun?: Run;
 	onOpenRun: (id: number | null) => void;
+	inbox: InboxEntry[];
 	missing: string;
 }) {
 	const runBar = <RunBar run={runs[0]} noAgent={item?.noAgent} />;
@@ -316,12 +310,13 @@ function PaneTabs({
 			<Tabs.List className="pane-tab-list">
 				<Tabs.Tab value="overview">Overview</Tabs.Tab>
 				<Tabs.Tab value="transcript">Transcript</Tabs.Tab>
+				<Tabs.Tab value="inbox">{`Inbox (${inbox.length})`}</Tabs.Tab>
 			</Tabs.List>
 			<Tabs.Panel value="overview">
-				{item ? (
+				{item?.body.trim() ? (
 					<ItemContent body={item.body} url={item.url} />
 				) : (
-					<p>{missing}</p>
+					<p>{item ? "The tracker holds no description." : missing}</p>
 				)}
 				{runBar}
 			</Tabs.Panel>
@@ -351,6 +346,9 @@ function PaneTabs({
 					);
 				})}
 			</Tabs.Panel>
+			<Tabs.Panel value="inbox">
+				<InboxEntries entries={inbox} />
+			</Tabs.Panel>
 		</Tabs.Root>
 	);
 }
@@ -370,6 +368,9 @@ export function DetailPane({
 }) {
 	const item = poll?.workItems?.find((w) => w.number === number);
 	const runs = poll?.runs[number] ?? [];
+	const inbox = useFarm((s) => s.inbox).filter(
+		(entry) => entry.project === project.id && entry.workItem === number,
+	);
 	/** Undefined follows the latest run, and null is none. */
 	const [chosen, setChosen] = useState<number | null>();
 	const openRun =
@@ -408,6 +409,7 @@ export function DetailPane({
 						runs={runs}
 						openRun={openRun}
 						onOpenRun={setChosen}
+						inbox={inbox}
 						missing={
 							poll?.workItems
 								? "It is not among this project's work items."

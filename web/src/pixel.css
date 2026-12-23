@@ -201,6 +201,10 @@ button.place {
 	border-bottom-width: calc(var(--art) * 2);
 }
 
+.plot-sign.warn {
+	border-bottom-color: #e0851f;
+}
+
 .plot-sign b,
 .plot-sign small {
 	display: block;
@@ -484,6 +488,49 @@ button.place:disabled {
 	box-shadow: -8px 0 0 rgb(0 0 0 / 20%);
 }
 
+.pane.inbox {
+	right: auto;
+	left: 0;
+	gap: 10px;
+	align-items: flex-start;
+	width: min(360px, 100%);
+	border-right: 4px solid var(--ink);
+	border-left: 0;
+	box-shadow: 8px 0 0 rgb(0 0 0 / 20%);
+}
+
+.pane.inbox .cards {
+	width: 100%;
+}
+
+.entry {
+	border-left-color: #e0851f;
+}
+
+.entry .card-title {
+	display: inline;
+}
+
+.entry form {
+	display: grid;
+	gap: 8px;
+	margin: 0 3px 3px 0;
+}
+
+.option {
+	font-family: inherit;
+	font-size: inherit;
+	text-align: left;
+}
+
+.option small {
+	display: block;
+}
+
+.option[aria-pressed="true"] {
+	background: var(--go);
+}
+
 .pane h2 {
 	margin: 4px 0;
 	overflow-wrap: anywhere;
@@ -574,6 +621,14 @@ button.run-bar {
 .item-content {
 	margin-bottom: 12px;
 	overflow-wrap: anywhere;
+}
+
+.entry .item-content {
+	margin: 0;
+}
+
+.entry .item-content > * {
+	margin-block: 6px;
 }
 
 .item-content pre,

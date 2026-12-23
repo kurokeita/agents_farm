@@ -48,13 +48,44 @@ pub enum Event {
     Activity,
 }
 
+#[derive(Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    #[serde(default)]
+    pub header: String,
+    pub options: Vec<AnswerOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+pub struct AnswerOption {
+    label: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// One `AskUserQuestion` call.
+#[derive(PartialEq, Debug)]
+pub struct Asking {
+    pub request_id: String,
+    pub questions: Vec<Question>,
+    /// As it came, since it goes back with the answers.
+    pub input: Value,
+}
+
 #[derive(PartialEq, Debug)]
 pub enum Line {
     /// Empty for every line the host has no use for, unknown types included.
     Events(Vec<Event>),
+    Asking(Asking),
+    UnreadableQuestion {
+        request_id: String,
+    },
+    /// Any other tool.
     PermissionRequest {
         request_id: String,
-        tool: String,
     },
     Result(Result<Outcome, String>),
 }
@@ -126,9 +157,18 @@ pub fn parse(line: &[u8]) -> Line {
             Line::Events(token.into_iter().collect())
         }
         Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
-            Line::PermissionRequest {
-                request_id: text(&message["request_id"]),
-                tool: text(&message["request"]["tool_name"]),
+            let request_id = text(&message["request_id"]);
+            if message["request"]["tool_name"] != "AskUserQuestion" {
+                return Line::PermissionRequest { request_id };
+            }
+            let input = message["request"]["input"].clone();
+            match serde_json::from_value::<Vec<Question>>(input["questions"].clone()) {
+                Ok(questions) if !questions.is_empty() => Line::Asking(Asking {
+                    request_id,
+                    questions,
+                    input,
+                }),
+                _ => Line::UnreadableQuestion { request_id },
             }
         }
         Some("result") => Line::Result(outcome(&message)),
@@ -170,7 +210,9 @@ mod tests {
                     Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
                     _ => None,
                 })),
-                Line::PermissionRequest { tool, .. } => seen.push(format!("asks for {tool}")),
+                Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
+                Line::UnreadableQuestion { .. } => seen.push("asks something unreadable".into()),
+                Line::PermissionRequest { .. } => seen.push("asks for a permission".into()),
                 Line::Result(outcome) => seen.push(format!("{:?}", outcome.unwrap().status)),
             }
         }
@@ -183,7 +225,7 @@ mod tests {
                 "call Bash",
                 "result, error true",
                 "call AskUserQuestion",
-                "asks for AskUserQuestion",
+                "asks Farewell",
                 "result, error true",
                 "call StructuredOutput",
                 "result, error false",

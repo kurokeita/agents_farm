@@ -12,13 +12,14 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::broadcast;
 
+use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
 use crate::runs;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting, then db or freed_farmhands.
+// Lock order: polls, planting or asked, then db or freed_farmhands.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -31,12 +32,15 @@ pub struct AppState {
     pub planting: Mutex<BTreeMap<(i64, i64), i64>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
+    /// By agent and request id.
+    pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
     pub poll_interval: Duration,
 }
 
 impl AppState {
     pub fn new(db: Connection, data_dir: PathBuf, poll_interval: Duration) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
+        db.execute_batch(inbox::TABLE).expect("create inbox table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         db.execute_batch(
@@ -64,6 +68,7 @@ impl AppState {
             polls: Mutex::default(),
             planting: Mutex::default(),
             freed_farmhands: Mutex::default(),
+            asked: Mutex::default(),
             poll_interval,
         });
         for project in state.list() {
@@ -121,7 +126,7 @@ impl AppState {
                 "polls": polls,
                 "farmhands": {"limit": FARMHAND_LIMIT, "busy": self.busy_farmhands()},
             },
-            "inbox": [],
+            "inbox": self.inbox(),
         })
         .to_string()
     }

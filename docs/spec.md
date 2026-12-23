@@ -860,8 +860,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 ```
 
 - One request holds 1 to 4 questions, each with 2 to 4 options.
-- The host posts the question to the inbox. See Inbox.
-- The process stays alive, with no timeout, until the answer goes back.
+- The host posts each question of the request to the inbox as a Question of its own. See Inbox.
+- The process stays alive, with no timeout, until the answer goes back. It goes back once the last Question of the request is answered.
+- A result that arrives while a question is open does not end the stage.
 - The host answers with one control response line on stdin that echoes the `request_id`:
 
 ```json
@@ -869,7 +870,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
  "response":{"behavior":"allow","updatedInput":{...}}}}
 ```
 
-- `updatedInput` carries the original `questions` plus `answers`, a map from each question text to the chosen label or the free text.
+- `updatedInput` carries the original `questions` plus `answers`, a map from each question text to the chosen label or the free text. For a multi-select question, the value joins the chosen labels and the free text with a comma and a space.
+- A request whose questions the host cannot read gets a deny that tells the agent to ask again.
 - `AskUserQuestion` is not available in subagents, and a forked skill delivers its messages only after it finishes. This is why each stage is its own process. See Pipeline for how a stage invokes its skill.
 - The host answers a `can_use_tool` request for any tool other than `AskUserQuestion` with a deny and a reason the agent can read. See Commands and consent.
 - An open question is lost if the factory dies, because the factory's death closes the agent's stdin and Claude Code cancels the prompt when its input ends. See Run lifecycle for the recovery.
@@ -1415,6 +1417,8 @@ A Question adds:
 - a multi-select flag
 - free text, which is always allowed
 
+A Question's title is "Question from", the stage and the question's header. Its body is the question text.
+
 A Notice adds:
 
 - a reason
@@ -1485,7 +1489,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 
 ### Tab title
 
-- The browser tab title shows the count of open entries, for example `(3) agents_farm`.
+- The browser tab title shows the count of open entries, for example `(3) agents_farm`. With no open entry it is `agents_farm`.
 
 ### Desktop notifications
 

@@ -61,18 +61,39 @@ export type BusyFarmhand = {
 
 export type Farmhands = { limit: number; busy: BusyFarmhand[] };
 
+export type InboxEntry = {
+	id: number;
+	kind: "question";
+	project: number;
+	workItem: number;
+	run: number;
+	stage: string;
+	agent: number;
+	createdAt: number;
+	title: string;
+	/** Markdown from the agent, so never safe to show unsanitized. */
+	body: string;
+	options: { label: string; description: string }[];
+	multiSelect: boolean;
+};
+
 export type Snapshot = {
 	farm: {
 		projects: Project[];
 		polls: Record<string, Poll>;
 		farmhands: Farmhands;
 	};
-	inbox: unknown[];
+	/** The oldest first. */
+	inbox: InboxEntry[];
 };
+
+export type Draft = { chosen: string[]; text: string };
 
 type FarmState = Snapshot & {
 	live: boolean;
 	path: string;
+	/** Unsent answers by inbox entry, so they outlive the panel or tab they were made in. */
+	drafts: Record<number, Draft>;
 };
 
 export const useFarm = create<FarmState>(() => ({
@@ -80,7 +101,11 @@ export const useFarm = create<FarmState>(() => ({
 	inbox: [],
 	live: false,
 	path: location.pathname,
+	drafts: {},
 }));
+
+export const saveDraft = (entry: number, draft: Draft) =>
+	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
 
 export function navigate(path: string) {
 	history.pushState(null, "", path);
@@ -112,23 +137,25 @@ export function workItemInPane(state: FarmState): number | undefined {
 		: undefined;
 }
 
-/** Sends a command on one work item. The answer is the error to show, if any. */
-export async function postCommand(
-	projectId: number | undefined,
-	number: number,
-	command: "triage" | "refresh",
-): Promise<string | undefined> {
+/** Sends a command. The answer is the error to show, if any. */
+async function post(url: string, body: object): Promise<string | undefined> {
 	try {
-		const res = await fetch(
-			`/api/projects/${projectId}/work-items/${number}/${command}`,
-			{
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: "{}",
-			},
-		);
+		const res = await fetch(url, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
 		return res.ok ? undefined : (await res.json()).error;
 	} catch {
 		return "Could not reach the factory.";
 	}
 }
+
+export const postCommand = (
+	projectId: number | undefined,
+	number: number,
+	command: "triage" | "refresh",
+) => post(`/api/projects/${projectId}/work-items/${number}/${command}`, {});
+
+export const answerQuestion = (entry: number, answers: string[]) =>
+	post(`/api/inbox/${entry}/answer`, { answers });

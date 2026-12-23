@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::agent;
+use crate::inbox::Asker;
 use crate::poll::{self, Tracker};
 use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse};
 use crate::stream::{Event, Outcome, Status};
@@ -94,6 +95,7 @@ impl AppState {
         let mut stmt = db
             .prepare(
                 "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
+                    OR EXISTS (SELECT 1 FROM inbox i WHERE i.agent_id = a.id)
                  FROM agents a JOIN runs r ON r.id = a.run_id
                  WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
             )
@@ -500,9 +502,24 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
                 .set_agent_process(agent, pid, &start_time(pid).await)
                 .map_err(|e| format!("could not store the agent's process: {e}"))?;
         }
-        agent::converse(child, &triage_prompt(run), log, &forward).await
+        let asker = Asker {
+            project: run.project.id,
+            work_item: run.item.number,
+            run: run.id,
+            stage: TRIAGE,
+            agent,
+        };
+        let ask = |asking| {
+            state
+                .ask(&asker, asking)
+                .map_err(|e| format!("could not store the question: {e}"))
+        };
+        agent::converse(child, &triage_prompt(run), log, &forward, ask).await
     }
     .await;
+    if let Err(e) = state.close_questions(agent) {
+        eprintln!("could not close the questions of agent {agent}: {e}");
+    }
     let mut outcome = result.unwrap_or_else(failed);
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));
@@ -528,10 +545,10 @@ fn triage_prompt(run: &Run) -> String {
     format!(
         "/mattpocock-skills:triage Triage issue #{number} of {repo} ({url}), and only that issue.
 
-You are the triage agent of a factory run, and nobody is watching. These rules win over the skill's own text.
+You are the triage agent of a factory run. The dev reads and answers only what you ask with the AskUserQuestion tool. These rules win over the skill's own text.
 
 - The dev who started this run approved its tracker writes: the triage label and your comments on this issue. The run start already approved this run's branch, commits and push.
-- Nobody can answer a question yet. Where the skill waits for the maintainer or grills them, go on with your own recommendation. When only the reporter can supply an answer, the outcome is needs-info.
+- The dev is the maintainer. Where the skill waits for the maintainer or grills them, ask with AskUserQuestion, put your recommendation first, and wait for the answer, which can take hours. Never end your turn to ask. When only the reporter can supply an answer, the outcome is needs-info.
 - Change no file. You are in a throwaway worktree of the default branch, and it is removed when you end.
 - Leave exactly one of these labels on the issue: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. Create the label when the repository lacks it.
 - For wontfix, comment the reason and set the label, but leave the issue open and write no .out-of-scope file.

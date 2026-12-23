@@ -8,6 +8,7 @@ import {
 	nextScene,
 	plotPhases,
 	plotsShown,
+	plotsWaitingOnDev,
 	type Scene,
 } from "./farmhands";
 import { plotAt, restBedAt, shedAt } from "./scene";
@@ -293,7 +294,10 @@ test("a farmhand that waits stands still on its plot until its run goes on", () 
 		expect(spot(waits, 0, now).pose).toBe("waiting");
 		expect(place(waits, 0, now)).toEqual(place(works, 0, 33));
 	}
+	expect([...plotsWaitingOnDev(works)]).toEqual([]);
+	expect([...plotsWaitingOnDev(waits)]).toEqual([0]);
 	const again = nextScene(waits, farm([40], [{}]), 90);
+	expect([...plotsWaitingOnDev(again)]).toEqual([]);
 	expect(place(again, 0, 90)).toEqual(place(works, 0, 33));
 	expect(spot(again, 0, 90).pose).not.toBe("waiting");
 });
