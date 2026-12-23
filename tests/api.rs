@@ -5086,7 +5086,7 @@ async fn a_failed_setup_script_pauses_the_run_and_retry_runs_it_again_in_its_wor
 #[tokio::test]
 async fn a_paused_setup_script_ends_itself_and_is_retried_not_resumed() {
     let script = format!(
-        "{SETUP}; test -f ended && exit; trap 'echo > ended; exit 1' TERM; sleep 60 & wait"
+        "trap 'echo > ended; exit 1' TERM; {SETUP}; test -f ended && exit; sleep 60 & wait"
     );
     let farm = TriageFarm::with_setup("script", &script, json!({})).await;
     assert_eq!(farm.work().await.0, 200);
@@ -5107,7 +5107,8 @@ async fn a_paused_setup_script_ends_itself_and_is_retried_not_resumed() {
 async fn a_setup_script_that_ignores_the_pause_is_killed_with_its_children() {
     for script in [
         "trap '' TERM; sleep 60 & echo \"$$ $!\" > pids; wait",
-        "(trap '' TERM; exec sleep 60) & echo \"$$ $!\" > pids; wait",
+        // The child is born ignoring the pause, so none can come too early for it.
+        "trap '' TERM; sleep 60 & trap - TERM; echo \"$$ $!\" > pids; wait",
     ] {
         let farm = TriageFarm::with_setup("script", script, json!({})).await;
         assert_eq!(farm.work().await.0, 200);
