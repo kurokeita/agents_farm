@@ -405,6 +405,14 @@ export function DetailPane({
 		openTranscript(agent);
 		return () => openTranscript(undefined);
 	}, [agent]);
+	// The dialog gives the focus back to what opened it, but that inbox entry may be gone.
+	useEffect(
+		() => () => {
+			if (document.activeElement === document.body)
+				document.querySelector<HTMLElement>(".pane.pinned")?.focus();
+		},
+		[],
+	);
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>

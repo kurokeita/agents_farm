@@ -321,6 +321,28 @@ test("a pinned inbox stays in reach of a screen reader beside an open work item"
 	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
 });
 
+test("a pinned inbox takes the focus when the entry that opened the work item is gone", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	show([farewell, greeting]);
+	const inbox = screen.getByRole("complementary", { name: "Inbox" });
+	const openFrom = async (name: RegExp, title: string) => {
+		const open = screen.getByRole("button", { name, hidden: true });
+		open.focus();
+		fireEvent.click(open);
+		const pane = await screen.findByRole("dialog", { name: title });
+		await waitFor(() =>
+			expect(pane).toContainElement(document.activeElement as HTMLElement),
+		);
+		return pane;
+	};
+	await openFrom(/^Open #7/, "Add a farewell");
+	const pane = await openFrom(/^Open #9/, "Add a greeting");
+	act(() => useFarm.setState({ inbox: [] }));
+	fireEvent.click(within(pane).getByRole("button", { name: "Close" }));
+	await act(async () => {});
+	expect(inbox).toHaveFocus();
+});
+
 test("a seed bag returns after a pinned inbox closes, but not after Open", async () => {
 	show([greeting]);
 	const seed = item({ number: 8, title: "A seed" });
