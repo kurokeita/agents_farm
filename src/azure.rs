@@ -478,6 +478,10 @@ fn hides(item: &WorkItem) -> bool {
     place.is_some_and(|at| is_hidden(&item.labels, at.category))
 }
 
+fn still_fits(item: &WorkItem, action: Action) -> Option<()> {
+    (!hides(item) && item.target_of(action).is_some()).then_some(())
+}
+
 /// Each write answers `false` when tracker writes are off, so nothing was written.
 impl Board {
     /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
@@ -597,7 +601,7 @@ impl Board {
             Action::ReadyForHuman => self.set_triage_tag(item, action, READY_FOR_HUMAN).await,
             Action::New => {
                 let untag = |item: &WorkItem| {
-                    item.target_of(action)?;
+                    still_fits(item, action)?;
                     Some(vec![without_ready_tags(item)])
                 };
                 self.patch(item.clone(), untag).await
@@ -606,7 +610,7 @@ impl Board {
                 let state = place(item)?.first_proposed.as_ref();
                 let state = first_state(state, item, "Proposed")?;
                 let send_back = |item: &WorkItem| {
-                    item.target_of(action)?;
+                    still_fits(item, action)?;
                     Some(vec![set("System.State", state)])
                 };
                 self.patch(item.clone(), send_back).await
@@ -621,7 +625,7 @@ impl Board {
         tag: &str,
     ) -> Result<bool, String> {
         let retag = |item: &WorkItem| {
-            item.target_of(action)?;
+            still_fits(item, action)?;
             let mut tags = tags_without(item, &item.triage_tags_besides(tag));
             if !item.has_label(tag) {
                 tags.push(tag);

@@ -4732,6 +4732,28 @@ async fn a_move_that_an_edit_at_the_same_moment_overtakes_writes_nothing_more() 
 }
 
 #[tokio::test]
+async fn a_move_leaves_a_work_item_alone_that_was_hidden_at_the_same_moment() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let change = [set_tags("ready-for-agent")];
+    for hidden in [
+        azure_seed("New", "wontfix", ""),
+        azure_seed("Removed", "", ""),
+    ] {
+        let retag = then(az_patch(3, &change, 412, &stale), "hidden.json");
+        let seed = azure_seed("New", "", "");
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &[retag], &json!({}))).await;
+        let hidden = azure_run_scenario(&with_rev(hidden, 4), &[], &json!({}));
+        runs.put("hidden.json", &hidden);
+
+        let (status, body) = runs.move_to("ready-for-agent").await;
+
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(error.contains("at the same moment"), "{status} {body}");
+        assert_eq!(runs.writes().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
     let claude = working(json!({}));
     let seed = azure_seed("New", "ready-for-agent", "");
