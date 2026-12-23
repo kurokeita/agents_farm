@@ -58,8 +58,18 @@ impl PollResult {
         }
     }
 
+    /// With the moves on their way too. The plots leave those out: a move that fails has to find its
+    /// work item in its old place.
     pub fn with_runs(mut self, state: &AppState, id: i64) -> PollResult {
-        self.work_items = self.work_items.map(|items| with_runs(state, id, items));
+        self.work_items = self.work_items.map(|items| {
+            let items = with_runs(state, id, items);
+            let moving = state.moving.lock().unwrap();
+            let shown = |item: WorkItem| match moving.get(&(id, item.number)) {
+                Some(target) => item.moving_to(*target),
+                None => item,
+            };
+            items.into_iter().map(shown).collect()
+        });
         self.runs = state.listed_runs(id);
         self
     }
@@ -108,6 +118,10 @@ pub fn reset(state: &AppState, id: i64, tracker_url: &str) {
     let poll = PollResult::waiting(tracker_url, vec![None]);
     store_plots(state, id, &poll.plots);
     polls.insert(id, poll);
+    poll_now(state, id);
+}
+
+fn poll_now(state: &AppState, id: i64) {
     if let Some(repoll) = state.repoll.lock().unwrap().get(&id) {
         repoll.notify_one();
     }
@@ -198,6 +212,17 @@ pub fn replace(state: &AppState, id: i64, tracker_url: &str, number: i64, item: 
     }
 }
 
+/// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
+pub async fn reread(state: &AppState, id: i64, tracker_url: &str, tracker: &Tracker, number: i64) {
+    match tracker.read_issue(number).await {
+        Ok(item) => replace(state, id, tracker_url, number, item),
+        Err(e) => {
+            eprintln!("could not read #{number} of project {id} again: {e}");
+            poll_now(state, id);
+        }
+    }
+}
+
 /// Refresh in the detail pane: one read of one work item, outside the project's timer.
 pub async fn refresh_one(
     State(state): State<Arc<AppState>>,
@@ -263,20 +288,25 @@ impl Tracker {
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
     }
 
-    /// `false` when tracker writes are off, so nothing was written.
+    /// See `write`.
     pub async fn edit(&self, number: i64, change: &[&str]) -> Result<bool, String> {
-        if !tracker_writes::are_on() {
-            eprintln!("tracker writes are off, skipped on #{number}: {change:?}");
-            return Ok(false);
-        }
         let (number, repo) = (number.to_string(), self.repo());
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
-        let edited = gh(&args).await.map(|_| true);
-        // GitHub asks for at least one second between mutating requests.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        edited
+        write(&args).await
     }
+}
+
+/// `false` when tracker writes are off, so nothing was written.
+pub async fn write(args: &[&str]) -> Result<bool, String> {
+    if !tracker_writes::are_on() {
+        eprintln!("tracker writes are off, skipped: gh {}", args.join(" "));
+        return Ok(false);
+    }
+    let written = gh(args).await.map(|_| true);
+    // GitHub asks for at least one second between mutating requests.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    written
 }
 
 // shortcut: a full read of every issue each poll (1 GraphQL point per 100 issues), no changed-since; fine for one dev's repos.

@@ -811,7 +811,8 @@ fn drafted(assignees: &[&str]) -> Value {
     let logins: Vec<_> = assignees.iter().map(|l| json!({"login": l})).collect();
     json!({
         "assignees": {"nodes": logins},
-        "closedByPullRequestsReferences": {"nodes": [{"isDraft": true, "state": "OPEN"}]},
+        "closedByPullRequestsReferences": {"nodes": [
+            {"isDraft": true, "state": "OPEN", "url": PULL_REQUEST}]},
     })
 }
 
@@ -1849,8 +1850,8 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
         "Bash(git push *--delete*)",
         "Bash(gh api *resolveReviewThread*)",
         "Bash(gh pr ready *)",
-    ] {
         "Bash(gh api *convertPullRequestToDraft*)",
+    ] {
         assert!(args.contains(&denied), "{denied}");
     }
 
@@ -2753,4 +2754,308 @@ async fn project_settings_are_checked_and_survive_a_restart() {
         saved["environmentVariables"],
         json!([{"name": "KEY", "value": " as is "}])
     );
+}
+
+const THIS_REPO: &str = "kurokeita/agents_farm";
+
+/// Work item 41 as `facts` says, with these `gh` calls that succeed. Any other write fails.
+fn move_scenario(facts: Value, allowed: &[&str]) -> Value {
+    let mut scenario = triage_scenario(facts, &[], json!({"until": "/never"}));
+    let gh = scenario["gh"].as_array_mut().unwrap();
+    gh.extend(allowed.iter().map(|call| {
+        let args: Vec<_> = call.split(' ').collect();
+        json!({ "args": args })
+    }));
+    scenario
+}
+
+fn label(name: &str) -> String {
+    format!("api repos/{THIS_REPO}/labels/{name}")
+}
+
+fn edit(change: &str) -> String {
+    format!("issue edit {TRIAGED} --repo {THIS_REPO} {change}")
+}
+
+const IN_ANOTHER_REPO: &str = "https://github.com/acme/widgets/pull/3";
+
+/// Open pull requests, each with whether it is a draft, on a work item of the dev's.
+fn linked(pull_requests: &[(bool, &str)]) -> Value {
+    let nodes: Vec<_> = pull_requests
+        .iter()
+        .map(|(draft, url)| json!({"isDraft": draft, "state": "OPEN", "url": url}))
+        .collect();
+    let mut facts = facts(&[], &["kurokeita"]);
+    facts["closedByPullRequestsReferences"] = json!({ "nodes": nodes });
+    facts
+}
+
+impl TriageFarm {
+    async fn move_to(&self, action: &str) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/move");
+        let body = json!({ "action": action });
+        send(reqwest::Method::POST, &self.host, &path, &body).await
+    }
+
+    /// Every `gh` write in full, the failed ones too.
+    fn gh_writes(&self) -> Vec<String> {
+        let words = |call: &Value| -> Vec<String> { serde_json::from_value(call.clone()).unwrap() };
+        let calls = self.host.calls("gh");
+        calls.iter().map(|c| words(&c["gh"]).join(" ")).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_triage_tag_move_leaves_one_tag_and_starts_no_run() {
+    let create = format!("label create ready-for-agent --repo {THIS_REPO}");
+    let add = |tag: &str| edit(&format!("--add-label {tag}"));
+    let remove = |tags: &str| edit(&format!("--remove-label {tags}"));
+    for (tags, action, labels, writes) in [
+        (
+            vec!["needs-info", "bug", "needs-triage"],
+            "ready-for-agent",
+            vec![label("ready-for-agent")],
+            vec![add("ready-for-agent"), remove("needs-triage,needs-info")],
+        ),
+        (
+            vec![],
+            "ready-for-agent",
+            vec![],
+            vec![create, add("ready-for-agent")],
+        ),
+        (
+            vec!["ready-for-agent"],
+            "ready-for-human",
+            vec![label("ready-for-human")],
+            vec![add("ready-for-human"), remove("ready-for-agent")],
+        ),
+        (
+            vec!["ready-for-human", "ready-for-agent"],
+            "ready-for-agent",
+            vec![],
+            vec![remove("ready-for-human")],
+        ),
+        (
+            vec!["ready-for-human", "needs-info"],
+            "new",
+            vec![],
+            vec![remove("ready-for-human")],
+        ),
+    ] {
+        let allowed: Vec<&str> = labels.iter().chain(&writes).map(|c| c.as_str()).collect();
+        let farm = TriageFarm::start(&move_scenario(facts(&tags, &[]), &allowed)).await;
+
+        let (status, body) = farm.move_to(action).await;
+
+        assert_eq!(status, 200, "{tags:?} to {action}: {body}");
+        assert_eq!(farm.gh_writes(), writes);
+        assert!(farm.host.calls("claude").is_empty());
+        assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    }
+}
+
+#[tokio::test]
+async fn publish_and_unpublish_write_each_pull_request_in_its_own_repository() {
+    let published = "https://github.com/kurokeita/agents_farm/pull/8";
+    for (pull_requests, action, writes) in [
+        (
+            [
+                (true, PULL_REQUEST),
+                (false, published),
+                (true, IN_ANOTHER_REPO),
+            ],
+            "publish",
+            vec![
+                format!("pr ready {PULL_REQUEST}"),
+                format!("pr ready {IN_ANOTHER_REPO}"),
+            ],
+        ),
+        (
+            [
+                (false, PULL_REQUEST),
+                (false, published),
+                (false, IN_ANOTHER_REPO),
+            ],
+            "unpublish",
+            vec![
+                format!("pr ready {PULL_REQUEST} --undo"),
+                format!("pr ready {published} --undo"),
+                format!("pr ready {IN_ANOTHER_REPO} --undo"),
+            ],
+        ),
+    ] {
+        let allowed: Vec<&str> = writes.iter().map(|w| w.as_str()).collect();
+        let farm = TriageFarm::start(&move_scenario(linked(&pull_requests), &allowed)).await;
+
+        let (status, body) = farm.move_to(action).await;
+
+        assert_eq!(status, 200, "{action}: {body}");
+        assert_eq!(farm.gh_writes(), writes);
+    }
+}
+
+#[tokio::test]
+async fn send_back_unassigns_only_the_dev() {
+    let release = edit(RELEASE);
+    let held = move_scenario(facts(&[], &["kurokeita"]), &[&release]);
+    let farm = TriageFarm::start(&held).await;
+    for (sent_back, item) in [
+        (1, facts(&[], &["kurokeita"])),
+        (2, facts(&["needs-info"], &["kurokeita"])),
+        (3, facts(&[], &["kurokeita", "octocat"])),
+    ] {
+        farm.host.script(&move_scenario(item, &[&release]));
+        let (status, body) = farm.move_to("send-back").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(farm.gh_writes(), vec![release.clone(); sent_back]);
+    }
+}
+
+#[tokio::test]
+async fn a_moved_item_is_pending_in_its_target_state_and_then_settles_with_no_poll() {
+    let release = edit(RELEASE);
+    let with_no_polls = |facts| {
+        let mut scenario = move_scenario(facts, &[&release]);
+        scenario["gh"][0]["exit"] = 1.into();
+        scenario
+    };
+    let held = facts(&[], &["kurokeita"]);
+    let farm = TriageFarm::start(&move_scenario(held.clone(), &[])).await;
+    farm.host.script(&with_no_polls(held));
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+
+    let while_it_moves = async {
+        wait_for(|| !farm.gh_writes().is_empty()).await;
+        let pending = poll_until(&farm.host, |_| true).await;
+        let shown = item(&pending, TRIAGED).unwrap();
+        assert_eq!(
+            (&shown["state"], &shown["pending"]),
+            (&"new".into(), &true.into())
+        );
+        assert_eq!(pending["plots"], json!([TRIAGED]), "it may have to return");
+        for (status, body) in [farm.plant().await, farm.move_to("send-back").await] {
+            assert_eq!(status, 409, "{body}");
+            assert!(body["error"].as_str().unwrap().contains("being moved"));
+        }
+        farm.host.script(&with_no_polls(facts(&[], &[])));
+    };
+    let ((status, body), ()) = tokio::join!(farm.move_to("send-back"), while_it_moves);
+
+    assert_eq!(status, 200, "{body}");
+    let poll = farm.until("new", false).await;
+    assert_eq!(poll["plots"], json!([null]));
+    assert_eq!(poll["status"], "failed", "no poll brought it");
+}
+
+#[tokio::test]
+async fn a_failure_after_the_first_pull_request_keeps_what_changed_and_shows_the_error() {
+    let first = format!("pr ready {PULL_REQUEST}");
+    let drafts = linked(&[(true, PULL_REQUEST), (true, IN_ANOTHER_REPO)]);
+    let farm = TriageFarm::start(&move_scenario(drafts, &[&first])).await;
+
+    let (status, body) = farm.move_to("publish").await;
+
+    assert_eq!(status, 502);
+    assert!(body["error"].as_str().unwrap().contains("unscripted call"));
+    let second = format!("pr ready {IN_ANOTHER_REPO}");
+    assert_eq!(farm.gh_writes(), [first, second]);
+    let poll = farm.until("drafted", false).await;
+    assert_eq!(poll["plots"], json!([TRIAGED]));
+}
+
+#[tokio::test]
+async fn a_tag_that_cannot_replace_the_old_one_is_taken_off_again() {
+    let label = label("ready-for-agent");
+    let (add, undo) = (
+        edit("--add-label ready-for-agent"),
+        edit("--remove-label ready-for-agent"),
+    );
+    let seed = facts(&["needs-info"], &[]);
+    let farm = TriageFarm::start(&move_scenario(seed, &[&label, &add, &undo])).await;
+
+    let (status, _) = farm.move_to("ready-for-agent").await;
+
+    assert_eq!(status, 502);
+    let failed = edit("--remove-label needs-info");
+    assert_eq!(farm.gh_writes(), [add, failed, undo]);
+    farm.until("needs-info", false).await;
+}
+
+const MOVES: [&str; 6] = [
+    "ready-for-agent",
+    "ready-for-human",
+    "new",
+    "publish",
+    "unpublish",
+    "send-back",
+];
+
+#[tokio::test]
+async fn the_host_refuses_a_move_that_does_not_apply() {
+    let of_another = |mut facts: Value| {
+        facts["assignees"] = json!({"nodes": [{"login": "octocat"}]});
+        facts
+    };
+    let draft = || linked(&[(true, PULL_REQUEST)]);
+    let published = || linked(&[(false, PULL_REQUEST)]);
+    let scenario = |facts| move_scenario(facts, &[]);
+    let farm = TriageFarm::start(&scenario(facts(&[], &[]))).await;
+    for (item, refused) in [
+        (of_another(facts(&["needs-info"], &[])), &MOVES[..]),
+        (of_another(facts(&["ready-for-agent"], &[])), &MOVES),
+        (of_another(facts(&[], &[])), &MOVES),
+        (of_another(draft()), &MOVES),
+        (of_another(published()), &MOVES),
+        (json!({"state": "CLOSED"}), &MOVES),
+        (facts(&["wontfix"], &["kurokeita"]), &MOVES),
+        (facts(&[], &[]), &MOVES[2..]),
+        (facts(&["needs-info"], &[]), &MOVES[2..]),
+        (facts(&["ready-for-human"], &["kurokeita"]), &MOVES[3..]),
+        (facts(&[], &["kurokeita"]), &MOVES[..5]),
+        (
+            draft(),
+            &["ready-for-agent", "new", "unpublish", "send-back"],
+        ),
+        (published(), &["ready-for-human", "publish", "send-back"]),
+    ] {
+        farm.host.script(&scenario(item.clone()));
+        for action in refused {
+            let (status, body) = farm.move_to(action).await;
+            assert_eq!(status, 409, "{action} of {item}: {body}");
+        }
+    }
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn an_unfinished_run_refuses_every_move() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    assert_eq!(farm.plant().await.0, 200);
+    for state in ["running", "paused"] {
+        farm.until_run_is(state).await;
+        for action in MOVES {
+            let (status, body) = farm.move_to(action).await;
+            assert_eq!(status, 409, "{action} while {state}");
+            assert!(body["error"].as_str().unwrap().contains("unfinished run"));
+        }
+        if state == "running" {
+            wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+            assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+        }
+    }
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn no_move_writes_while_tracker_writes_are_off() {
+    let farm = TriageFarm::start(&move_scenario(facts(&[], &["kurokeita"]), &[])).await;
+    let env_file = farm.host.fakes.path().join(".env");
+    std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    let (status, body) = farm.move_to("send-back").await;
+
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "Tracker writes are off");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+    farm.until("working", false).await;
 }
