@@ -204,30 +204,27 @@ export function InboxPanel({
 			</Button>
 		</>
 	);
+	if (pinned) {
+		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
+		return (
+			<aside className="pane inbox pinned" aria-label="Inbox" tabIndex={-1}>
+				{contents}
+			</aside>
+		);
+	}
 	return (
-		<>
-			{pinned && (
-				// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
-				<aside className="pane inbox pinned" aria-label="Inbox" tabIndex={-1}>
+		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+			<Dialog.Portal container={container}>
+				<Dialog.Backdrop className="pane-backdrop" />
+				<Dialog.Popup
+					className="pane inbox"
+					initialFocus={() =>
+						document.getElementById(openId(focusEntry)) ?? true
+					}
+				>
 					{contents}
-				</aside>
-			)}
-			<Dialog.Root
-				open={open && !pinned}
-				onOpenChange={(next) => !next && onClose()}
-			>
-				<Dialog.Portal container={container}>
-					<Dialog.Backdrop className="pane-backdrop" />
-					<Dialog.Popup
-						className="pane inbox"
-						initialFocus={() =>
-							document.getElementById(openId(focusEntry)) ?? true
-						}
-					>
-						{!pinned && contents}
-					</Dialog.Popup>
-				</Dialog.Portal>
-			</Dialog.Root>
-		</>
+				</Dialog.Popup>
+			</Dialog.Portal>
+		</Dialog.Root>
 	);
 }
