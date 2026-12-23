@@ -174,13 +174,12 @@ pub async fn converse(
         log.flush()
             .await
             .map_err(failed("could not write the stream log"))?;
-        let mut parsed = parse(&line);
-        forward(match &mut parsed {
-            Line::Events(events) => std::mem::take(events),
-            _ => vec![],
-        });
+        let parsed = parse(&line);
+        if !matches!(parsed, Line::Events(_)) {
+            forward(vec![]);
+        }
         match parsed {
-            Line::Events(_) => {}
+            Line::Events(events) => forward(events),
             // No answer can reach the agent after its result closed stdin.
             Line::Asking(_) if stdin.is_none() => {}
             Line::Asking(asking) => {

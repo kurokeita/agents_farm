@@ -9,7 +9,6 @@ use axum::http::StatusCode;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::process::Command;
 
 use crate::agent;
 use crate::inbox::Asker;
@@ -254,7 +253,8 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
 async fn cut_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
     let path = worktree.to_string_lossy();
     if worktree.exists() {
-        std::fs::remove_dir_all(worktree)
+        tokio::fs::remove_dir_all(worktree)
+            .await
             .map_err(|e| format!("could not remove the old worktree: {e}"))?;
     }
     // A ref of its own: any other fetch in this clone rewrites FETCH_HEAD.
@@ -486,13 +486,10 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
 }
 
 async fn start_time(pid: u32) -> String {
-    let out = Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .output()
-        .await;
-    out.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default()
+    let pid = pid.to_string();
+    let ps = ["LC_ALL=C", "ps", "-o", "lstart=", "-p", &pid];
+    let started = run_command("env", &ps).await.unwrap_or_default();
+    started.trim().to_string()
 }
 
 /// The slash command comes first: the CLI expands one only at the start of a prompt.

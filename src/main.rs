@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::State;
 use axum::http::{StatusCode, Uri, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -117,12 +118,10 @@ async fn main() {
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
     let state = AppState::new(db, data_dir, config.poll_interval);
-    let heartbeat = config.heartbeat;
-    let events_state = state.clone();
     let app = Router::new()
         .route(
             "/api/events",
-            get(move || events(events_state.clone(), heartbeat)),
+            get(move |State(state)| events(state, config.heartbeat)),
         )
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
