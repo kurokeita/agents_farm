@@ -442,6 +442,7 @@ async fn folder_listing_shows_sorted_subfolders_and_the_parent() {
         std::fs::create_dir(root.path().join(name)).unwrap();
     }
     std::fs::write(root.path().join("file.txt"), "").unwrap();
+    std::os::unix::fs::symlink(root.path().join("alpha"), root.path().join("linked")).unwrap();
     let host = Host::start(data.path());
     let path = root.path().canonicalize().unwrap();
 
@@ -450,7 +451,7 @@ async fn folder_listing_shows_sorted_subfolders_and_the_parent() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["path"], path.to_str().unwrap());
     assert_eq!(body["parent"], path.parent().unwrap().to_str().unwrap());
-    assert_eq!(body["folders"], json!(["alpha", "beta"]));
+    assert_eq!(body["folders"], json!(["alpha", "beta", "linked"]));
 }
 
 #[tokio::test]

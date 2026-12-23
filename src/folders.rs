@@ -28,7 +28,10 @@ pub async fn list(Query(query): Query<FolderQuery>) -> Result<Json<Value>, Failu
     let mut folders = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_folder = entry.file_type().await.is_ok_and(|t| t.is_dir());
+        // Through the path, so a link to a folder counts as one.
+        let is_folder = tokio::fs::metadata(entry.path())
+            .await
+            .is_ok_and(|m| m.is_dir());
         if is_folder && !name.starts_with('.') {
             folders.push(name);
         }
