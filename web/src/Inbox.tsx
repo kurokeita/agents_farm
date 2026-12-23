@@ -207,7 +207,13 @@ export function InboxPanel({
 	if (pinned) {
 		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
 		return (
-			<aside className="pane inbox pinned" aria-label="Inbox" tabIndex={-1}>
+			<aside
+				className="pane inbox pinned"
+				aria-label="Inbox"
+				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
+				aria-live="off"
+				tabIndex={-1}
+			>
 				{contents}
 			</aside>
 		);

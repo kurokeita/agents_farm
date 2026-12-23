@@ -313,6 +313,14 @@ test("the inbox pins for the visit when the browser blocks site data", () => {
 	expect(screen.queryByRole("complementary")).toBeNull();
 });
 
+test("a pinned inbox stays in reach of a screen reader beside an open work item", async () => {
+	show([farewell]);
+	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+	fireEvent.click(screen.getByRole("button", { name: /^Open #7/ }));
+	await screen.findByRole("dialog", { name: "Add a farewell" });
+	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
+});
+
 test("a seed bag returns after a pinned inbox closes, but not after Open", async () => {
 	show([greeting]);
 	const seed = item({ number: 8, title: "A seed" });
