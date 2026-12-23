@@ -280,7 +280,31 @@ test("a pinned inbox stays beside a farm that still works, also after a reload",
 
 	cleanup();
 	show([farewell]);
-	expect(screen.queryByRole("complementary")).toBeNull();
+	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
+});
+
+test("the toolbar closes and opens a pinned inbox, which stays pinned", () => {
+	localStorage.setItem("inboxPinned", "true");
+	show([farewell]);
+	const toolbar = screen.getByRole("button", { name: "Inbox (1)" });
+	const closed = () => {
+		expect(screen.queryByRole("complementary")).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(toolbar).toHaveAttribute("aria-expanded", "false");
+	};
+	const pinned = () => {
+		expect(screen.getByRole("button", { name: "Unpin" })).toBeVisible();
+		expect(toolbar).toHaveAttribute("aria-expanded", "true");
+	};
+	pinned();
+	fireEvent.click(toolbar);
+	closed();
+	fireEvent.click(toolbar);
+	pinned();
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	closed();
+	fireEvent.click(toolbar);
+	pinned();
 });
 
 test("the keyboard still reaches a pinned inbox after its work item closes", async () => {
@@ -305,6 +329,7 @@ test("a pinned inbox waits for the first snapshot before it says that it is empt
 	useFarm.setState({ live: false });
 	render(<App reconnect={() => {}} />);
 	expect(screen.queryByText("Nothing waits on you.")).toBeNull();
+	expect(screen.getByRole("button", { name: "Inbox (0)" })).toBeDisabled();
 	act(() => useFarm.setState({ live: true }));
 	expect(screen.getByText("Nothing waits on you.")).toBeVisible();
 });
@@ -377,7 +402,7 @@ test("a seed bag returns after a pinned inbox closes, but not after Open", async
 	const bag = await screen.findByRole("dialog", seedBag);
 	fireEvent.click(within(bag).getByRole("button", { name: /^Close/ }));
 
-	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+	fireEvent.click(button("Inbox (1)"));
 	await openSeed();
 	fireEvent.click(button(/^Open #9/));
 	closePane(await screen.findByRole("dialog", { name: "Add a greeting" }));

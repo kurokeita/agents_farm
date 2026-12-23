@@ -50,7 +50,7 @@ impl AgentFiles {
         // A last line with no line feed is still being written. The stream will carry it.
         while log.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
             number += 1;
-            if let Line::Events(parsed) = parse(&line) {
+            if let Line::Events(parsed) | Line::Read { events: parsed, .. } = parse(&line) {
                 for event in parsed {
                     match &event {
                         Event::Text { .. } => {

@@ -1,23 +1,29 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Tabs } from "@base-ui/react/tabs";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
+import { FeedbackBox } from "./FeedbackBox";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { MoveMenu } from "./MoveMenu";
 import { RunActions } from "./RunActions";
+import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	type InboxEntry,
 	type MoveAction,
 	type Poll,
+	type Project,
 	postCommand,
 	type Run,
 	type RunCommand,
+	type RunSettings,
 	type Stage,
+	type StartCommand,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -181,6 +187,12 @@ function EntryRow({
 				/>
 			);
 		case "message":
+			if (entry.role === "dev")
+				return (
+					<p className="dev">
+						<b>You</b> {entry.text}
+					</p>
+				);
 			return entry.role === "assistant" ? (
 				<p>
 					<b>Agent</b> {entry.text}
@@ -219,6 +231,14 @@ function EntryRow({
 	}
 }
 
+// A list that shrinks at its end leaves the end, and then no longer follows it.
+const observeRect: typeof observeElementRect = (list, onRect) =>
+	observeElementRect(list, (rect) => {
+		const shrunkBy = (list.scrollRect?.height ?? 0) - rect.height;
+		onRect(rect);
+		if (shrunkBy > 0 && list.isAtEnd(shrunkBy + 1)) list.scrollToEnd();
+	});
+
 function TranscriptList({ stage }: { stage: string }) {
 	const entries = useTranscript((s) => s.entries);
 	const box = useRef<HTMLDivElement>(null);
@@ -229,6 +249,7 @@ function TranscriptList({ stage }: { stage: string }) {
 		overscan: 6,
 		anchorTo: "end",
 		followOnAppend: true,
+		observeElementRect: observeRect,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
@@ -313,6 +334,7 @@ function PaneTabs({
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
+	const [draft, setDraft] = useState("");
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">
@@ -374,6 +396,9 @@ function PaneTabs({
 							{open && shown && (
 								<StageTranscript stage={shown.stage} agent={shown.agent} />
 							)}
+							{latest && (
+								<FeedbackBox run={run} draft={draft} onDraft={setDraft} />
+							)}
 						</Fragment>
 					);
 				})}
@@ -382,6 +407,46 @@ function PaneTabs({
 				<InboxEntries entries={inbox} />
 			</Tabs.Panel>
 		</Tabs.Root>
+	);
+}
+
+function StartWork({
+	project,
+	number,
+	offered,
+}: {
+	project: Project;
+	number: number;
+	/** While false only the error of the last start shows, since a start takes its own offer away. */
+	offered: boolean;
+}) {
+	const [asking, setAsking] = useState(false);
+	const [error, setError] = useState<string>();
+	async function start(command: StartCommand, settings: RunSettings) {
+		setAsking(false);
+		setError(undefined);
+		setError(await postCommand(project.id, number, command, settings));
+	}
+	return (
+		<>
+			{offered && (
+				<span ref={passFocusOn}>
+					<Button className="pixel-button tiny" onClick={() => setAsking(true)}>
+						Start work
+					</Button>
+				</span>
+			)}
+			<FormError error={error} />
+			{asking && (
+				<RunSettingsDialog
+					number={number}
+					command="work"
+					instructionFiles={project.instructionFiles}
+					onClose={() => setAsking(false)}
+					onStart={start}
+				/>
+			)}
+		</>
 	);
 }
 
@@ -394,7 +459,7 @@ export function DetailPane({
 	onMove,
 	onClose,
 }: {
-	project: { id: number; name: string };
+	project: Project;
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
@@ -449,9 +514,9 @@ export function DetailPane({
 								{item.pending && " · writing to tracker…"}
 							</span>
 						)}
-						<CommandButton
-							label="Start work"
-							send={() => postCommand(project.id, number, "work")}
+						<StartWork
+							project={project}
+							number={number}
 							offered={
 								item?.state === "working" &&
 								!item.agentActive &&

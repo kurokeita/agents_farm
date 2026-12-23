@@ -1,4 +1,6 @@
-import type { Project, WorkItem } from "./store";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { expect } from "vitest";
+import type { Project, RunDefaults, RunSettings, WorkItem } from "./store";
 
 export const widgets: Project = {
 	id: 1,
@@ -10,11 +12,31 @@ export const widgets: Project = {
 	qualityGateCommands: [],
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
+	instructionFiles: [],
 	areaPath: "",
 	iteration: "current",
 	team: "",
 };
 export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
+
+export const runDefaults: RunDefaults = {
+	reviewerCount: 3,
+	browserChecks: false,
+	judging: { model: "opus", effort: null },
+	doing: { model: "sonnet", effort: null },
+};
+export const runSettings: RunSettings = {
+	...runDefaults,
+	instructionFiles: [],
+};
+
+export async function choose(label: string, option: string) {
+	fireEvent.click(screen.getByRole("combobox", { name: label }));
+	const chosen = await screen.findByRole("option", { name: option });
+	fireEvent.pointerDown(chosen);
+	fireEvent.click(chosen);
+	await waitFor(() => expect(screen.queryAllByRole("option")).toEqual([]));
+}
 
 export const jsonPost = {
 	method: "POST",

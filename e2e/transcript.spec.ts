@@ -24,6 +24,12 @@ const issue = {
 	assignees: { nodes: [{ login: "me" }] },
 	closedByPullRequestsReferences: { nodes: [] },
 };
+const working = {
+	...issue,
+	number: 8,
+	title: "Greet twice",
+	labels: { nodes: [] },
+};
 const says = (text: string) => ({
 	type: "assistant",
 	message: { content: [{ type: "text", text }] },
@@ -52,7 +58,7 @@ function scenario(replay: string, until: string) {
 			graphql(
 				"Issues",
 				["--paginate", "--slurp"],
-				[page({ issues: { nodes: [issue] } })],
+				[page({ issues: { nodes: [issue, working] } })],
 			),
 			graphql("OneIssue", ["-F", "number=7"], page({ issue })),
 			{ args: auth.split(" "), stdout: "[]" },
@@ -129,6 +135,28 @@ test.afterEach(async () => {
 const fromEnd = (log: Locator) =>
 	log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
 
+test("the run settings that Start work opens lie above the detail pane", async ({
+	page,
+}) => {
+	await page.goto(`${host.base}/projects/1/work-items/8`);
+	const pane = page.getByRole("dialog", { name: "Greet twice" });
+	await pane.getByRole("button", { name: "Start work" }).click();
+	const settings = page.getByRole("dialog", { name: "Start work on #8" });
+
+	await settings.getByRole("combobox", { name: "Reviewers" }).click();
+	await page.getByRole("option", { name: "5" }).click();
+	await expect(
+		settings.getByRole("combobox", { name: "Reviewers" }),
+	).toHaveText("5");
+	await settings.getByRole("button", { name: "Start run" }).click({
+		trial: true,
+	});
+	await settings.getByRole("button", { name: "Cancel" }).click();
+
+	await expect(settings).toBeHidden();
+	await expect(pane).toBeVisible();
+});
+
 test("the Move to menu and its confirm open above the detail pane", async ({
 	page,
 }) => {
@@ -155,7 +183,15 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await page.goto(host.base);
 	const seeds = page.locator(".toolbar").getByRole("button", { name: /Seed/ });
 	await expect(seeds).toHaveText(/1/);
-	expect(await post("/1/work-items/7/triage", {})).toBe(200);
+	const group = { model: "opus", effort: null };
+	const settings = {
+		reviewerCount: 0,
+		browserChecks: false,
+		judging: group,
+		doing: group,
+		instructionFiles: [],
+	};
+	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
 
 	const plot = page.getByRole("button", { name: /#7 Add a farewell/ });
 	await plot.click({ position: { x: 120, y: 20 } });
@@ -178,6 +214,13 @@ test("the live transcript stays pinned to its end while the last message grows",
 	}
 	expect(heights[11]).toBeGreaterThan(heights[0] + 200);
 	await expect(log).toContainText("growing line 249", { timeout: 15_000 });
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+	const height = () => log.evaluate((e) => e.clientHeight);
+	const full = await height();
+	await pane.getByRole("textbox", { name: "Feedback" }).fill("Be brief.");
+	await page.keyboard.press("Enter");
+	await expect.poll(height).toBeLessThan(full);
 	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
 	await page.reload();

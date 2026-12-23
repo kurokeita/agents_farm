@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::agent::{self, Spawn};
+use crate::agent::{self, Handlers, Spawn};
 use crate::branch;
 use crate::inbox::{self, Asker, RUN_FINISHED};
 use crate::poll::{self, PollResult, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, Settings, refuse, run_command};
+use crate::run_settings::RunSettings;
 use crate::stages::{self, Stage, Subject, Work};
 use crate::stream::{Event, Outcome, Status};
 use crate::tracker_writes;
@@ -36,7 +37,8 @@ pub const TABLES: &str = "
         settings TEXT,
         planted INTEGER,
         clone_path TEXT,
-        repo_url TEXT
+        repo_url TEXT,
+        run_settings TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY,
@@ -73,10 +75,16 @@ pub struct Planting {
     planted: bool,
 }
 
+struct Start {
+    stage: Stage,
+    settings: RunSettings,
+}
+
 /// A run with its latest agent.
 struct Run {
     id: i64,
     stage: Stage,
+    settings: RunSettings,
     /// `None` for a triage run.
     branch: Option<String>,
     /// With the tracker and the settings that the run started with.
@@ -132,6 +140,8 @@ pub struct ListedRun {
     last_event_at: Option<u64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
+    /// What no agent has read yet, the oldest first.
+    feedback: Vec<String>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -261,6 +271,16 @@ impl AppState {
         for (run, stage) in reached {
             stages.entry(run).or_default().push(stage);
         }
+        let unread = self.rows(
+            "SELECT f.run_id, f.text FROM feedback f JOIN runs r ON r.id = f.run_id
+             WHERE r.project_id = ?1 ORDER BY f.id",
+            [project_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
+        );
+        let mut feedback: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        for (run, text) in unread {
+            feedback.entry(run).or_default().push(text);
+        }
         let rows = self.rows(
             &format!(
                 "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL
@@ -279,6 +299,7 @@ impl AppState {
                     interrupted: r.get(5)?,
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
                     stages: stages.remove(&id).unwrap_or_default(),
+                    feedback: feedback.remove(&id).unwrap_or_default(),
                 };
                 Ok((r.get(0)?, run))
             },
@@ -319,7 +340,7 @@ impl AppState {
         &self,
         project: &Project,
         work_item: i64,
-        stage: Stage,
+        Start { stage, settings }: &Start,
         branch: Option<&str>,
         claimed: bool,
         planting: Planting,
@@ -328,8 +349,8 @@ impl AppState {
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url, branch,
-                settings, planted, clone_path, repo_url)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                settings, planted, clone_path, repo_url, run_settings)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 project.id,
                 work_item,
@@ -341,11 +362,12 @@ impl AppState {
                 planting.planted,
                 project.clone_path,
                 project.repo_url,
+                json!(settings).to_string(),
             ],
         )?;
         let run = tx.last_insert_rowid();
-        let session_id = new_session_id(&tx)?;
-        add_agent(&tx, run, stage, &session_id, Some(planting.farmhand))?;
+        let session_id = new_uuid(&tx)?;
+        add_agent(&tx, run, *stage, &session_id, Some(planting.farmhand))?;
         tx.commit()?;
         Ok(run)
     }
@@ -359,7 +381,7 @@ impl AppState {
                 "UPDATE runs SET stage = ?1 WHERE id = ?2",
                 params![stage.name(), run.id],
             )?;
-            let session_id = new_session_id(&tx)?;
+            let session_id = new_uuid(&tx)?;
             add_agent(&tx, run.id, stage, &session_id, run.farmhand)?;
             tx.commit()
         };
@@ -381,20 +403,20 @@ impl AppState {
 
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool, i64, String, Option<i64>);
-        type OfTheRun = (Stage, Option<String>, Option<String>);
+        type OfTheRun = (Stage, Option<String>, Option<String>, Option<String>);
         type Clone = (Option<String>, Option<String>);
         let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
             "SELECT r.project_id, r.tracker_url, r.work_item, r.claimed, a.id, a.session_id,
-                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url
+                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url, r.run_settings
              FROM runs r JOIN agents a ON a.run_id = r.id
              WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
             [id],
             |r| {
-                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?);
+                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?, r.get(12)?);
                 Ok((r.try_into()?, of_the_run, (r.get(10)?, r.get(11)?)))
             },
         );
-        let (row, (stage, branch, settings), (clone_path, repo_url)) = row.ok()?;
+        let (row, (stage, branch, settings, run_settings), (clone_path, repo_url)) = row.ok()?;
         let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
@@ -407,6 +429,7 @@ impl AppState {
         Some(Run {
             id,
             stage,
+            settings: RunSettings::stored(run_settings),
             branch,
             worktree: worktree_of(self, project.id, &tracker, number, stage),
             tracker,
@@ -438,7 +461,7 @@ impl AppState {
         let session_id = if resume {
             run.session_id.clone()
         } else {
-            new_session_id(&tx)?
+            new_uuid(&tx)?
         };
         add_agent(&tx, run.id, run.stage, &session_id, run.farmhand)?;
         inbox::delete_notices_of(&tx, run.id)?;
@@ -518,7 +541,7 @@ fn add_agent(
     Ok(())
 }
 
-fn new_session_id(db: &Connection) -> rusqlite::Result<String> {
+pub fn new_uuid(db: &Connection) -> rusqlite::Result<String> {
     let hex: String = db.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
     Ok(uuid_v4(&hex))
 }
@@ -622,37 +645,38 @@ async fn remove_worktree(clone_path: &str, worktree: &Path) {
 pub async fn triage(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
-    // Unread: only a JSON request makes the browser stop another site from sending it.
-    _: Json<Value>,
+    Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Triage).await
+    let stage = Stage::Triage;
+    start_run(state, project_id, number, Start { stage, settings }).await
 }
 
 pub async fn work(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
-    // Unread: only a JSON request makes the browser stop another site from sending it.
-    _: Json<Value>,
+    Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Verify).await
+    let stage = Stage::Verify;
+    start_run(state, project_id, number, Start { stage, settings }).await
 }
 
 async fn start_run(
     state: Arc<AppState>,
     project_id: i64,
     number: i64,
-    stage: Stage,
+    start: Start,
 ) -> Result<Json<Value>, Failure> {
     let project = state
         .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
     let tracker = Tracker::of(&project)
         .ok_or_else(|| refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable tracker URL"))?;
-    let planting = state.take_farmhand(project_id, number, stage)?;
+    start.settings.check(&project.settings)?;
+    let planting = state.take_farmhand(project_id, number, start.stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
-    let start = tokio::spawn(async move {
+    let starting = tokio::spawn(async move {
         poll::refresh(&state, project_id);
-        let result = prepare_run(&state, project, tracker, number, stage, planting).await;
+        let result = prepare_run(&state, project, tracker, number, start, planting).await;
         state.planting.lock().unwrap().remove(&(project_id, number));
         if result.is_err() {
             let farmhand = planting.farmhand;
@@ -666,7 +690,7 @@ async fn start_run(
             Json(json!({"run": id}))
         })
     });
-    start
+    starting
         .await
         .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
 }
@@ -677,9 +701,10 @@ async fn prepare_run(
     project: Project,
     tracker: Tracker,
     number: i64,
-    stage: Stage,
+    start: Start,
     planting: Planting,
 ) -> Result<Run, Failure> {
+    let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
     let item = tracker
@@ -714,7 +739,7 @@ async fn prepare_run(
             .add_run(
                 &project,
                 number,
-                stage,
+                &start,
                 branch.as_deref(),
                 written.claimed,
                 planting,
@@ -758,10 +783,12 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         tracker: &run.tracker,
         number: run.number,
     };
+    let instructions =
+        stages::instructions(&run.settings.instruction_files, &run.project.clone_path);
     let Some(branch) = &run.branch else {
-        return stages::triage_prompt(&subject);
+        return stages::triage_prompt(&subject) + &instructions;
     };
-    Work {
+    let prompt = Work {
         stage: run.stage,
         subject,
         repo_url: &run.project.repo_url,
@@ -769,7 +796,8 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         gates: &run.project.settings.quality_gate_commands,
         previous: state.previous_outcome(run).as_ref(),
     }
-    .prompt()
+    .prompt();
+    prompt + &instructions
 }
 
 /// Starts the run's latest agent in the background.
@@ -829,7 +857,10 @@ async fn run_stages(
         halts.push(halt);
     }
     let stopped = halts.iter().any(|h| h.stop);
-    let ended_badly = matches!(outcome.status, Status::Failed | Status::Blocked);
+    let ended_badly = matches!(
+        outcome.status,
+        Status::Failed | Status::Blocked | Status::MissingSkill
+    );
     let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
     let result = if stopped {
         stop_run(&state, &run, notice).await
@@ -1046,12 +1077,27 @@ async fn run_agent(
         halt.await;
         halted.store(true, Ordering::Relaxed);
     };
+    let close_questions = |ended: bool| {
+        if let Err(e) = state.close_questions(agent, ended) {
+            eprintln!("could not close the questions of agent {agent}: {e}");
+        }
+    };
+    let drop_read_feedback = || {
+        if let Err(e) = state.drop_read_feedback(run.id) {
+            eprintln!("could not drop the read feedback of run {}: {e}", run.id);
+        }
+    };
+    let begin = || {
+        if !began.swap(true, Ordering::Relaxed) {
+            drop_read_feedback();
+        }
+    };
     // Every event names its line in the stream log. Stage boundaries take the places around it.
     let forward = |mut events: Vec<Event>| {
         let line = line.fetch_add(1, Ordering::Relaxed);
         // What comes after the interrupt can be the CLI's own words.
         if !halted.load(Ordering::Relaxed) && events.iter().any(Event::is_from_the_agent) {
-            began.store(true, Ordering::Relaxed);
+            begin();
         }
         if events.is_empty() {
             events.push(Event::Activity);
@@ -1072,7 +1118,10 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         let writes = tracker_writes::are_on();
-        let mut prompt = prompt.to_string();
+        let (queued, feedback) = state
+            .listen_for_feedback(run.id)
+            .map_err(|e| format!("could not read the stored feedback: {e}"))?;
+        let mut prompt = stages::with_feedback(prompt, &queued);
         if !run.stage.is_read_only() {
             prompt += &stages::outcome_request(run.stage, &files.report);
         }
@@ -1084,6 +1133,7 @@ async fn run_agent(
         }
         let mut child = agent::spawn(&Spawn {
             stage: run.stage,
+            group: run.settings.group_of(run.stage),
             worktree: &run.worktree,
             run_folder: &files.folder,
             session_id: &run.session_id,
@@ -1101,13 +1151,36 @@ async fn run_agent(
         }
         let asker = run.asker();
         let ask = |asking| {
-            began.store(true, Ordering::Relaxed);
+            begin();
             state
                 .ask(&asker, asking)
                 .map_err(|e| format!("could not store the question: {e}"))
         };
-        let result =
-            agent::converse(&mut child, &prompt, log, &forward, ask, halt, state.grace).await;
+        let read = |message: &str| {
+            if let Err(e) = state.feedback_arrived(message) {
+                eprintln!("could not mark feedback of run {} as read: {e}", run.id);
+            }
+            if began.load(Ordering::Relaxed) {
+                drop_read_feedback();
+            }
+        };
+        let handlers = Handlers {
+            forward: &forward,
+            ask: &ask,
+            cancel_questions: &|| close_questions(false),
+            read: &read,
+        };
+        let result = agent::converse(
+            &mut child,
+            &prompt,
+            run.stage.skill(),
+            log,
+            handlers,
+            feedback,
+            halt,
+            state.grace,
+        )
+        .await;
         // An agent that ended by itself has no id any more, so nothing of it is killed.
         if let Some(pid) = child.id() {
             kill_tree(pid, &started).await;
@@ -1123,9 +1196,8 @@ async fn run_agent(
         }
     }
     .await;
-    if let Err(e) = state.close_questions(agent) {
-        eprintln!("could not close the questions of agent {agent}: {e}");
-    }
+    state.listeners.lock().unwrap().remove(&run.id);
+    close_questions(true);
     let mut outcome = result.unwrap_or_else(failed);
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));

@@ -91,7 +91,7 @@ pub const RUN_FINISHED: &str = "run finished";
 /// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
-        "failed" | "blocked" => &["retry", "stop"],
+        "failed" | "blocked" | "missing skill" => &["retry", "stop"],
         RUN_FINISHED => &["dismiss"],
         _ => &[],
     }
@@ -254,9 +254,9 @@ impl AppState {
         Ok(answered)
     }
 
-    /// Nobody waits for these answers any more, since the agent has ended. The agent remembers that
-    /// it was asking, so Retry stage can resume its session.
-    pub fn close_questions(&self, agent: i64) -> rusqlite::Result<()> {
+    /// Nobody waits for these answers any more. An agent that `ended` remembers that it was asking,
+    /// so Retry stage can resume its session.
+    pub fn close_questions(&self, agent: i64, ended: bool) -> rusqlite::Result<()> {
         let mut asked = self.asked.lock().unwrap();
         asked.retain(|(asker, _), _| *asker != agent);
         let mut db = self.db.lock().unwrap();
@@ -266,7 +266,9 @@ impl AppState {
             [agent],
         )?;
         if closed > 0 {
-            tx.execute("UPDATE agents SET asking = 1 WHERE id = ?1", [agent])?;
+            if ended {
+                tx.execute("UPDATE agents SET asking = 1 WHERE id = ?1", [agent])?;
+            }
             tx.commit()?;
             let _ = self.changes.send(());
         }

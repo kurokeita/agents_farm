@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -5,11 +6,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
+use crate::feedback::Message;
 use crate::projects::Variable;
+use crate::run_settings::Group;
 use crate::stages::Stage;
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
@@ -158,6 +161,7 @@ fn outcome_schema() -> String {
 
 pub struct Spawn<'a> {
     pub stage: Stage,
+    pub group: Group,
     pub worktree: &'a Path,
     /// Holds the outcome file, which an agent that may write puts there itself.
     pub run_folder: &'a Path,
@@ -197,7 +201,10 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
             r#"{"outputStyle":"Explanatory","showThinkingSummaries":true}"#,
         ])
         .args(["--permission-mode", "auto"])
-        .args(["--model", of.stage.model()]);
+        .args(["--model", of.group.model.name()]);
+    if let Some(effort) = of.group.effort {
+        command.args(["--effort", effort.name()]);
+    }
     if read_only {
         command.args(["--json-schema", &outcome_schema()]);
     } else {
@@ -238,20 +245,38 @@ async fn respond(
         .map_err(|e| format!("could not answer the agent: {e}"))
 }
 
-/// `forward` gets the events of every line, once per line, since the page counts the lines by it.
-/// `ask` posts the questions of one request. What it returns gets the input with the answers.
+/// What the host does with what an agent prints.
+pub struct Handlers<'a> {
+    /// Gets the events of every line, once per line, since the page counts the lines by it.
+    pub forward: &'a (dyn Fn(Vec<Event>) + Sync),
+    /// Posts the questions of one request. What it returns gets the input with the answers.
+    pub ask: &'a (dyn Fn(Asking) -> Result<oneshot::Receiver<Value>, String> + Sync),
+    /// Closes every question of the agent, since none can be answered any more.
+    pub cancel_questions: &'a (dyn Fn() + Sync),
+    /// Gets the uuid of a feedback message that the agent has now read.
+    pub read: &'a (dyn Fn(&str) + Sync),
+}
+
 /// `halt` resolves when the dev wants the agent to end. An agent that is still alive `grace` later
-/// is left for the caller to kill, as is one that a host error leaves behind.
+/// is left for the caller to kill, as is one that lacks `skill` or that a host error leaves behind.
 /// `None` is a good end without structured output.
+#[expect(clippy::too_many_arguments)]
 pub async fn converse(
     child: &mut Child,
     prompt: &str,
+    mut skill: Option<&str>,
     mut log: tokio::fs::File,
-    mut forward: impl FnMut(Vec<Event>),
-    mut ask: impl FnMut(Asking) -> Result<oneshot::Receiver<Value>, String>,
+    handlers: Handlers<'_>,
+    mut feedback: mpsc::UnboundedReceiver<Message>,
     halt: impl Future<Output = ()>,
     grace: Duration,
 ) -> Result<Option<Outcome>, String> {
+    let Handlers {
+        forward,
+        ask,
+        cancel_questions,
+        read,
+    } = handlers;
     let failed = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut stdin = child.stdin.take();
@@ -263,6 +288,7 @@ pub async fn converse(
             .map_err(failed("could not send the prompt"))?;
     }
     let mut outcome = None;
+    let mut unread = BTreeSet::new();
     let mut open_questions = JoinSet::new();
     let mut line = Vec::new();
     let mut silent = false;
@@ -280,8 +306,11 @@ pub async fn converse(
             () = &mut halt, if deadline.is_none() => {
                 // This cancels an open question too. The agent may be gone, so an error is fine.
                 if let Some(mut stdin) = stdin.take() {
-                    let _ = send(&mut stdin, json!({"type": "control_request",
-                        "request_id": "halt", "request": {"subtype": "interrupt"}})).await;
+                    // The turn it cuts off was for feedback, which can change the outcome so far.
+                    outcome = None;
+                    // Without `cancel_queued` the CLI starts a turn for feedback it has not read.
+                    let _ = send(&mut stdin, json!({"type": "control_request", "request_id": "halt",
+                        "request": {"subtype": "interrupt", "cancel_queued": true}})).await;
                 }
                 open_questions = JoinSet::new();
                 deadline = Some(Instant::now() + grace);
@@ -294,6 +323,13 @@ pub async fn converse(
                 if let Ok(input) = answered {
                     let response = json!({"behavior": "allow", "updatedInput": input});
                     respond(&mut stdin, request_id, response).await?;
+                }
+                continue;
+            }
+            Some(message) = feedback.recv() => {
+                // An error means that the agent is gone. The message stays stored for the next one.
+                if let Some(stdin) = &mut stdin && send(stdin, message.line()).await.is_ok() {
+                    unread.insert(message.uuid);
                 }
                 continue;
             }
@@ -310,11 +346,30 @@ pub async fn converse(
             .await
             .map_err(failed("could not write the stream log"))?;
         let parsed = parse(&line);
-        if !matches!(parsed, Line::Events(_)) {
+        if !matches!(parsed, Line::Events(_) | Line::Read { .. }) {
             forward(vec![]);
         }
         match parsed {
             Line::Events(events) => forward(events),
+            Line::Init { skills } => {
+                // Every turn sends another one. Taken, so only the first is checked. A paused agent
+                // is ending already, and its Resume is checked again.
+                if let Some(skill) = skill.take()
+                    && deadline.is_none()
+                    && !skills.iter().any(|loaded| loaded == skill)
+                {
+                    outcome = Some(Ok(Some(Outcome::missing_skill(skill))));
+                    // Out of `stdin`, so the outcome counts, but open until the caller's kill.
+                    child.stdin = stdin.take();
+                    break "none, since its skill is missing".into();
+                }
+            }
+            Line::Read { uuid, events } => {
+                if unread.remove(&uuid) {
+                    read(&uuid);
+                }
+                forward(events);
+            }
             // No answer can reach the agent after its result closed stdin.
             Line::Asking(_) if stdin.is_none() => {}
             Line::Asking(asking) => {
@@ -322,26 +377,46 @@ pub async fn converse(
                 let answered = ask(asking)?;
                 open_questions.spawn(async move { (request_id, answered.await) });
             }
+            // After Pause or Stop the caller closes them, and stores that the agent was asking.
+            Line::AskingCanceled if deadline.is_some() => {}
+            Line::AskingCanceled => {
+                open_questions = JoinSet::new();
+                cancel_questions();
+            }
             Line::Denied { request_id, reason } => {
                 let response = json!({"behavior": "deny", "message": reason});
                 respond(&mut stdin, request_id, response).await?;
             }
             Line::Result(result) => {
-                // With a question open, the agent goes on after the answer to another result.
-                if open_questions.is_empty() {
-                    // The interrupt itself makes the turn end with an error. One from before it counts.
-                    if deadline.is_none() || result.is_ok() {
-                        outcome.get_or_insert(result);
-                    }
+                // With a question open, the agent goes on after the answer to another result. With
+                // feedback it has not read, it goes on to a turn for that.
+                let last_turn = open_questions.is_empty() && unread.is_empty();
+                // The last result counts: a command that went on in the background still gets its
+                // turn after stdin closed.
+                let counts = match &result {
+                    Ok(Some(_)) => open_questions.is_empty(),
+                    // The turn of a slash command in the feedback has no outcome of its own.
+                    Ok(None) => last_turn && !matches!(outcome, Some(Ok(Some(_)))),
+                    // The interrupt itself makes the turn end with an error, and one after stdin
+                    // closed takes nothing back.
+                    Err(_) => last_turn && deadline.is_none() && stdin.is_some(),
+                };
+                if counts {
+                    outcome = Some(result);
+                }
+                if last_turn {
                     stdin = None;
                 }
             }
         }
         line.clear();
     };
+    // Open until the caller's kill: an agent that dies of a closed pipe leaves its children behind.
+    child.stdout = Some(stdout.into_inner());
     match outcome {
-        Some(outcome) => outcome,
-        None if deadline.is_some() => Ok(Some(Outcome::interrupted())),
-        None => Err(format!("the agent ended with no result: {exit}")),
+        // An agent that ended with stdin still open did not get to the end of its last turn.
+        Some(outcome) if stdin.is_none() => outcome,
+        _ if deadline.is_some() => Ok(Some(Outcome::interrupted())),
+        _ => Err(format!("the agent ended with no result: {exit}")),
     }
 }

@@ -176,9 +176,69 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
             },
             "inbox": [],
             "trackerWrites": true,
+            "runDefaults": starting_defaults(),
         })
     );
     assert_eq!(events[1].0, "heartbeat");
+}
+
+fn starting_defaults() -> Value {
+    json!({
+        "reviewerCount": 3,
+        "browserChecks": false,
+        "judging": {"model": "opus", "effort": null},
+        "doing": {"model": "sonnet", "effort": null},
+    })
+}
+
+fn run_settings() -> Value {
+    let mut settings = starting_defaults();
+    settings["instructionFiles"] = json!([]);
+    settings
+}
+
+#[tokio::test]
+async fn the_run_defaults_are_one_set_for_the_factory_and_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let save = async |body: &Value| {
+        let sent = reqwest::Client::new()
+            .put(format!("{}/api/run-defaults", host.base))
+            .json(body);
+        sent.send().await.unwrap().status().as_u16()
+    };
+    let stored = async |host: &Host| snapshot_until(host, |_| true).await["runDefaults"].clone();
+    assert_eq!(stored(&host).await, starting_defaults());
+
+    for (field, refused) in [
+        ("reviewerCount", json!(6)),
+        ("reviewerCount", json!(-1)),
+        ("judging", json!({"model": "gpt", "effort": null})),
+        ("doing", json!({"model": "opus", "effort": "extreme"})),
+    ] {
+        let mut body = starting_defaults();
+        body[field] = refused;
+        let status = save(&body).await;
+        assert!((400..500).contains(&status), "{status} for {body}");
+    }
+    assert_eq!(stored(&host).await, starting_defaults());
+
+    let mut stream = EventStream::open(&host).await;
+    let changed = json!({
+        "reviewerCount": 0,
+        "browserChecks": true,
+        "judging": {"model": "fable", "effort": "max"},
+        "doing": {"model": "haiku", "effort": null},
+    });
+    assert_eq!(save(&changed).await, 200);
+    stream
+        .find(|name, data| {
+            let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
+            (snapshot.unwrap()["runDefaults"] == changed).then_some(())
+        })
+        .await;
+    drop(host);
+    assert_eq!(stored(&Host::start(dir.path())).await, changed);
 }
 
 #[tokio::test]
@@ -1070,8 +1130,12 @@ impl TriageFarm {
     }
 
     async fn plant(&self) -> (u16, Value) {
-        let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
-        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+        self.start_run("triage", &run_settings()).await
+    }
+
+    async fn start_run(&self, command: &str, settings: &Value) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/{command}");
+        send(reqwest::Method::POST, &self.host, &path, settings).await
     }
 
     /// Pause, Stop or Retry stage of the first run.
@@ -1130,6 +1194,16 @@ impl TriageFarm {
         self.data.path().join("runs/1").join(name)
     }
 
+    fn recording_with_skills(&self, skills: &[&str]) -> std::path::PathBuf {
+        let recorded = std::fs::read_to_string(CLAUDE_RECORDING).unwrap();
+        let (init, rest) = recorded.split_once('\n').unwrap();
+        let mut init: Value = serde_json::from_str(init).unwrap();
+        init["skills"] = json!(skills);
+        let file = self.host.fakes.path().join(format!("with {skills:?}"));
+        std::fs::write(&file, format!("{init}\n{rest}")).unwrap();
+        file
+    }
+
     /// A farm whose planted agent writes `lines` and then ends done.
     async fn asked(lines: &[Value]) -> TriageFarm {
         let scenario =
@@ -1163,6 +1237,29 @@ impl TriageFarm {
     fn control_responses(&self) -> Vec<Value> {
         let stdin = self.host.calls("stdin");
         stdin[1..].iter().map(|c| c["stdin"].clone()).collect()
+    }
+
+    async fn feedback(&self, text: &str, now: bool) -> (u16, Value) {
+        let body = json!({"text": text, "now": now});
+        self.command("feedback", &body).await
+    }
+
+    /// Until the pane shows exactly this feedback as not read yet.
+    async fn until_unread(&self, texts: &[&str]) {
+        poll_until(&self.host, |poll| {
+            poll["runs"][TRIAGED.to_string()][0]["feedback"] == json!(texts)
+        })
+        .await;
+    }
+
+    async fn dev_messages(&self) -> Vec<Value> {
+        let loaded = transcript(&self.host).await.1;
+        let events = loaded["events"].as_array().unwrap().iter();
+        events
+            .map(|e| &e["event"])
+            .filter(|e| e["role"] == "dev")
+            .map(|e| e["text"].clone())
+            .collect()
     }
 }
 
@@ -1350,7 +1447,10 @@ async fn a_run_paused_with_a_question_open_resumes_that_agent_s_session() {
     let interrupts = farm.host.calls("interrupt");
     let request = &interrupts[0]["interrupt"];
     assert_eq!(request["type"], "control_request");
-    assert_eq!(request["request"], json!({"subtype": "interrupt"}));
+    assert_eq!(
+        request["request"],
+        json!({"subtype": "interrupt", "cancel_queued": true})
+    );
     assert_eq!(farm.command("pause", &json!({})).await.0, 409);
 
     let note = json!({"note": "Prefer One."});
@@ -1993,6 +2093,76 @@ async fn a_failed_or_blocked_stage_raises_a_notice_and_retry_stage_starts_a_fres
 }
 
 #[tokio::test]
+async fn a_triage_without_its_skill_is_killed_at_once_and_retry_stage_checks_again() {
+    let skill = "mattpocock-skills:triage";
+    let farm = TriageFarm::claimed(json!({})).await;
+    let seed = || facts(&["needs-info"], &["kurokeita"]);
+    let claude = json!({"replay": farm.recording_with_skills(&["simplify"]), "stuck": true, "children": true});
+    farm.host.script(&triage_scenario(seed(), &[], claude));
+    assert_eq!(farm.plant().await.0, 200, "nothing is checked up front");
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(entry["reason"], "missing skill");
+    assert_eq!(entry["title"], "Run paused: triage missing skill");
+    assert_eq!(entry["actions"], json!(["retry", "stop"]));
+    let body = entry["body"].as_str().unwrap();
+    assert!(body.contains(skill), "{body}");
+    farm.until_paused().await;
+    let children = farm.host.calls("child");
+    assert_eq!(children.len(), 2);
+    let mut pids: Vec<_> = children.iter().map(|c| c["child"].clone()).collect();
+    pids.push(farm.host.calls("claude")[0]["pid"].clone());
+    wait_for(|| !pids.iter().any(is_alive)).await;
+    assert_eq!(farm.host.calls("interrupt").len(), 0);
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1, "the init event was its last");
+    let outcome = std::fs::read(farm.run_file("agent-1.outcome.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&outcome).unwrap(),
+        json!({"status": "failed", "summary": body})
+    );
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    let again = farm.inbox_of(1).await.remove(0);
+    assert_eq!(
+        (&again["reason"], &again["agent"]),
+        (&"missing skill".into(), &2.into())
+    );
+
+    let claude = json!({"replay": farm.recording_with_skills(&[skill]), "result": done()});
+    farm.host.script(&triage_scenario(seed(), &[], claude));
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.inbox_of(0).await;
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    assert_eq!(calls.len(), 3);
+    assert_eq!(option_value(&calls[2], "--resume"), None);
+}
+
+#[tokio::test]
+async fn a_pause_before_the_skills_are_known_raises_no_notice() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let replay = farm.recording_with_skills(&[]);
+    let recorded = std::fs::read_to_string(&replay).unwrap();
+    let starting = json!({"type": "system", "subtype": "hook_started"});
+    std::fs::write(&replay, format!("{starting}\n{recorded}")).unwrap();
+    let claude = json!({"replay": replay, "delay": 500, "stuck": true});
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    farm.host.script(&triage_scenario(seed, &[], claude));
+    farm.plant().await;
+    wait_for(|| farm.host.calls("stdin").len() == 1).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    farm.until_run_is("paused").await;
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert!(log.contains(r#""subtype":"init""#), "it came in the end");
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
 async fn agent_events_reach_the_event_stream() {
     let claude = json!({"result": done()});
     let farm = TriageFarm::claimed(claude).await;
@@ -2134,7 +2304,7 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     let second: Value = second.await.unwrap().json().await.unwrap();
     let run = |id: i64, last_event_at: &Value| {
         json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
-            "interrupted": false, "lastEventAt": last_event_at,
+            "interrupted": false, "lastEventAt": last_event_at, "feedback": [],
             "stages": [{"stage": "triage", "agent": id}]})
     };
     let runs = json!({TRIAGED.to_string():
@@ -2280,8 +2450,7 @@ impl TriageFarm {
     }
 
     async fn work(&self) -> (u16, Value) {
-        let path = format!("/api/projects/1/work-items/{TRIAGED}/work");
-        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+        self.start_run("work", &run_settings()).await
     }
 
     /// Saving a project needs its github.com origin back for a moment.
@@ -2444,6 +2613,95 @@ async fn a_planted_work_item_goes_through_every_stage_to_a_draft_pull_request() 
 }
 
 #[tokio::test]
+async fn every_stage_gets_the_settings_that_the_run_started_with() {
+    let farm = TriageFarm::held(json!({})).await;
+    let begin = farm.fake_file("begin");
+    let claude = json!({"verify": {"until": begin}});
+    farm.host.script(&TriageFarm::held_scenario(claude));
+    let offered = json!({"instructionFiles": ["AGENTS.md", "docs/style.md", "docs/api.md"]});
+    assert_eq!(farm.save_settings(offered).await.0, 200);
+    let settings = json!({
+        "reviewerCount": 5,
+        "browserChecks": false,
+        "judging": {"model": "fable", "effort": "xhigh"},
+        "doing": {"model": "haiku", "effort": null},
+        "instructionFiles": ["AGENTS.md", "docs/api.md"],
+    });
+
+    let (status, body) = farm.start_run("work", &settings).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(farm.save_settings(json!({})).await.0, 200);
+    let mut defaults = starting_defaults();
+    defaults["judging"] = json!({"model": "sonnet", "effort": "low"});
+    defaults["doing"] = json!({"model": "opus", "effort": "max"});
+    let path = "/api/run-defaults";
+    let (status, body) = send(reqwest::Method::PUT, &farm.host, path, &defaults).await;
+    assert_eq!(status, 200, "{body}");
+    std::fs::write(&begin, "").unwrap();
+    farm.until_run_is("finished").await;
+    let agents = farm.host.calls("claude");
+    let options: Vec<_> = agents
+        .iter()
+        .map(|a| (option_value(a, "--model"), option_value(a, "--effort")))
+        .collect();
+    let (judging, doing) = ((Some("fable"), Some("xhigh")), (Some("haiku"), None));
+    assert_eq!(options, [judging, doing, doing, doing, doing]);
+    for prompt in farm.prompts() {
+        assert!(
+            prompt.contains("\n- AGENTS.md\n- docs/api.md\n"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("docs/style.md"), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_after_a_restart_still_has_the_settings_of_its_run() {
+    let failed = json!({"structured_output": {"status": "failed", "summary": "No luck."}});
+    let mut farm = TriageFarm::claimed(json!({"result": failed})).await;
+    let offered = json!({"instructionFiles": ["AGENTS.md"]});
+    assert_eq!(farm.save_settings(offered).await.0, 200);
+    let mut settings = run_settings();
+    settings["judging"] = json!({"model": "haiku", "effort": "low"});
+    settings["instructionFiles"] = json!(["AGENTS.md"]);
+    assert_eq!(farm.start_run("triage", &settings).await.0, 200);
+    farm.until_paused().await;
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = triage_scenario(seed, &[], json!({"result": done()}));
+
+    farm.host = Host::start_with(farm.data.path(), scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let agent = &farm.host.calls("claude")[0];
+    assert_eq!(option_value(agent, "--model"), Some("haiku"));
+    assert_eq!(option_value(agent, "--effort"), Some("low"));
+    let prompt = &farm.prompts()[0];
+    assert!(prompt.starts_with("/mattpocock-skills:triage "), "{prompt}");
+    assert!(prompt.contains("\n- AGENTS.md\n"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_run_start_refuses_settings_that_cannot_be_and_writes_nothing() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let farm = TriageFarm::start(&triage_scenario(seed, &[CLAIM, UNREADY], json!({}))).await;
+    for (field, refused) in [
+        ("reviewerCount", json!(6)),
+        ("browserChecks", json!(true)),
+        ("instructionFiles", json!(["AGENTS.md"])),
+    ] {
+        let mut settings = run_settings();
+        settings[field] = refused;
+        let (status, body) = farm.start_run("work", &settings).await;
+        assert_eq!(status, 400, "{field}: {body}");
+    }
+    assert!(farm.host.tracker_writes().is_empty());
+    assert_eq!(farm.worktrees(), 0);
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
 async fn a_failed_write_at_a_working_run_s_start_leaves_nothing_behind() {
     for (writes, attempted) in [
         (vec![], vec![CLAIM]),
@@ -2587,6 +2845,60 @@ async fn a_working_stage_that_did_not_get_done_pauses_and_only_it_is_retried() {
 }
 
 #[tokio::test]
+async fn a_working_stage_without_its_skill_pauses_and_a_stage_with_no_skill_is_not_checked() {
+    for (place, skill) in [(1, "mattpocock-skills:implement"), (2, "simplify")] {
+        let stage = STAGES[place];
+        let farm = TriageFarm::held(json!({})).await;
+        let bare = json!({"replay": farm.recording_with_skills(&[])});
+        let stages = json!({"verify": bare, "draft-pr": bare, "summary": bare});
+        let mut lacking = stages.clone();
+        let others = ["mattpocock-skills:triage", "mattpocock-skills:other"];
+        lacking[stage] = json!({"replay": farm.recording_with_skills(&others)});
+        farm.host.script(&TriageFarm::held_scenario(lacking));
+        assert_eq!(farm.work().await.0, 200);
+
+        let entry = farm.inbox_of(1).await.remove(0);
+
+        assert_eq!(entry["reason"], "missing skill");
+        assert_eq!(entry["stage"], stage);
+        assert!(entry["body"].as_str().unwrap().contains(skill), "{entry}");
+        farm.until_run_is("paused").await;
+        assert_eq!(farm.host.calls("claude").len(), place + 1);
+
+        farm.host.script(&TriageFarm::held_scenario(stages));
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+        farm.until_run_is("finished").await;
+        assert_eq!(farm.host.calls("claude").len(), STAGES.len() + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_agent_without_its_skill_pauses_and_retry_stage_starts_a_fresh_one() {
+    let farm = TriageFarm::held(json!({"implement": {"until": "/never"}})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(2).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    scenario["claude"]["replay"] = json!(farm.recording_with_skills(&[]));
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(
+        (&entry["reason"], &entry["agent"]),
+        (&"missing skill".into(), &3.into())
+    );
+    farm.until_run_is("paused").await;
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let agents = farm.host.calls("claude");
+    assert!(option_value(&agents[2], "--resume").is_some());
+    assert_eq!(option_value(&agents[3], "--resume"), None);
+}
+
+#[tokio::test]
 async fn a_stopped_working_run_keeps_its_work_and_the_next_plant_says_so() {
     let farm = TriageFarm::start(&triage_scenario(
         facts(&["ready-for-agent"], &[]),
@@ -2686,6 +2998,203 @@ async fn a_pause_as_the_turn_ends_without_a_report_keeps_the_session() {
     assert_eq!(option_value(&agents[2], "--resume"), session);
 }
 
+/// A planted triage agent that holds its turn open until the returned file exists.
+async fn holding(claude: Value) -> (TriageFarm, String) {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let go_on = farm.fake_file("go-on");
+    let mut scenario = json!({"until": go_on, "result": done()});
+    let fields = scenario.as_object_mut().unwrap();
+    fields.extend(claude.as_object().unwrap().clone());
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    farm.host.script(&triage_scenario(seed, &[], scenario));
+    assert_eq!(farm.plant().await.0, 200);
+    farm.until_agent_spoke(1).await;
+    (farm, go_on)
+}
+
+#[tokio::test]
+async fn feedback_during_a_turn_reaches_the_agent_and_the_one_result_ends_the_stage() {
+    let (farm, go_on) = holding(json!({})).await;
+
+    assert_eq!(farm.feedback(" ", false).await.0, 400);
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+
+    farm.until_unread(&["Use S3."]).await;
+    wait_for(|| farm.host.calls("feedback").len() == 1).await;
+    let sent = &farm.host.calls("feedback")[0]["feedback"];
+    assert_eq!(
+        sent["message"],
+        json!({"role": "user", "content": "Use S3."})
+    );
+    assert_eq!(sent["parent_tool_use_id"], Value::Null);
+    assert_eq!(sent.get("priority"), None);
+    std::fs::write(go_on, "").unwrap();
+    farm.until_run_is("finished").await;
+    farm.until_unread(&[]).await;
+    assert_eq!(farm.dev_messages().await, ["Use S3."]);
+}
+
+#[tokio::test]
+async fn feedback_after_the_last_tool_call_gets_a_turn_before_the_stage_ends() {
+    let blocked = json!({"structured_output": {"status": "blocked", "summary": "No access."}});
+    let nothing = json!({"structured_output": null});
+    for (first, second) in [(blocked, done()), (done(), nothing)] {
+        let (farm, go_on) = holding(json!({"result": first, "late": second})).await;
+        assert_eq!(farm.feedback("You have access.", false).await.0, 200);
+        wait_for(|| farm.host.calls("feedback").len() == 1).await;
+
+        std::fs::write(go_on, "").unwrap();
+
+        farm.until_run_is("finished").await;
+        farm.until_unread(&[]).await;
+        assert_eq!(farm.dev_messages().await, ["You have access."]);
+    }
+}
+
+#[tokio::test]
+async fn interrupt_now_is_read_at_once_and_the_work_it_put_aside_still_counts() {
+    let early = json!({"structured_output": {"status": "blocked", "summary": "Still running."}});
+    let (farm, go_on) = holding(json!({"result": early, "background": done()})).await;
+
+    assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+
+    farm.until_unread(&[]).await;
+    farm.until_run_is("running").await;
+    let sent = &farm.host.calls("feedback")[0]["feedback"];
+    assert_eq!(sent["priority"], "now");
+    assert_eq!(sent["origin"], json!({"kind": "human"}));
+    assert_eq!(sent["uuid"].as_str().unwrap().len(), 36);
+    assert_eq!(farm.dev_messages().await, ["Skip the docs."]);
+    std::fs::write(go_on, "").unwrap();
+    farm.until_run_is("finished").await;
+}
+
+#[tokio::test]
+async fn feedback_waits_for_the_answer_to_an_open_question_and_interrupt_now_closes_it() {
+    let input = json!({"questions": [question("Which?", false)]});
+    let ask = request("ask", "AskUserQuestion", &input);
+    let farm = TriageFarm::asked(std::slice::from_ref(&ask)).await;
+    let entries = farm.inbox_of(1).await;
+    assert_eq!(farm.feedback("Be brief.", false).await.0, 200);
+    farm.until_unread(&["Be brief."]).await;
+    assert_eq!(farm.answer(&entries[0], &["One"]).await, 200);
+    farm.until_run_is("finished").await;
+    farm.until_unread(&[]).await;
+
+    let farm = TriageFarm::asked(&[ask]).await;
+    let entries = farm.inbox_of(1).await;
+    assert_eq!(farm.feedback("Skip it.", true).await.0, 200);
+    farm.inbox_of(0).await;
+    assert_eq!(farm.answer(&entries[0], &["One"]).await, 404);
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.dev_messages().await, ["Skip it."]);
+}
+
+#[tokio::test]
+async fn feedback_that_no_agent_read_goes_into_the_next_prompt_once() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let scenario = |claude| triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    farm.host.script(&scenario(silent(&farm)));
+    farm.plant().await;
+    wait_for(|| farm.host.calls("stdin").len() == 1).await;
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+    farm.until_unread(&["Use S3."]).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    assert_eq!(farm.feedback("Be brief.", true).await.0, 200);
+    farm.until_unread(&["Use S3.", "Be brief."]).await;
+
+    farm.host.script(&scenario(json!({"until": "/never"})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_agent_spoke(2).await;
+    farm.until_unread(&[]).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    assert_eq!(farm.feedback("Go on.", false).await.0, 200);
+    farm.host.script(&scenario(json!({"result": done()})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+
+    let prompts = farm.prompts();
+    let (command, rest) = prompts[1].split_once("\n\n").unwrap();
+    assert!(command.starts_with("/mattpocock-skills:triage "));
+    let queued =
+        "The dev's feedback, sent before you began:\n\nUse S3.\n\nBe brief.\n\nYou are the triage";
+    assert!(rest.starts_with(queued), "{rest}");
+    let queued = "The dev's feedback, sent before you began:\n\nGo on.\n\nContinue.";
+    assert!(prompts[2].starts_with(queued), "{}", prompts[2]);
+    assert!(farm.host.calls("feedback").len() <= 1, "none went twice");
+}
+
+#[tokio::test]
+async fn an_outcome_from_before_the_feedback_does_not_end_the_run_when_its_turn_is_cut_off() {
+    for crash in [false, true] {
+        let (farm, go_on) = holding(json!({"late": null})).await;
+        assert_eq!(farm.feedback("Use the other tag.", false).await.0, 200);
+        wait_for(|| farm.host.calls("feedback").len() == 1).await;
+        std::fs::write(go_on, "").unwrap();
+        farm.until_unread(&[]).await;
+
+        if crash {
+            let pid = farm.host.calls("claude")[0]["pid"].to_string();
+            let kill = Command::new("kill").args(["-9", &pid]).status();
+            assert!(kill.unwrap().success());
+        } else {
+            assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+        }
+
+        farm.until_run_is("paused").await;
+    }
+}
+
+#[tokio::test]
+async fn a_pause_leaves_feedback_the_agent_has_not_read_for_the_next_prompt() {
+    let (farm, _) = holding(json!({})).await;
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+    wait_for(|| farm.host.calls("feedback").len() == 1).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    farm.until_run_is("paused").await;
+    farm.until_unread(&["Use S3."]).await;
+}
+
+#[tokio::test]
+async fn an_error_of_the_cli_itself_does_not_use_up_queued_feedback() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let scenario = |claude| triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
+    farm.host.script(&scenario(silent(&farm)));
+    farm.plant().await;
+    wait_for(|| farm.host.calls("stdin").len() == 1).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+
+    let error = json!({"type": "assistant", "message": {"model": "<synthetic>",
+        "role": "assistant", "content": [{"type": "text", "text": "API Error: 529"}]}});
+    let replay = farm.fake_file("api-error");
+    std::fs::write(&replay, format!("{error}\n{{\"type\":\"result\"}}")).unwrap();
+    let failed = json!({"subtype": "success", "is_error": true, "result": "API Error: 529"});
+    farm.host
+        .script(&scenario(json!({"replay": replay, "result": failed})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "failed");
+    farm.until_unread(&["Use S3."]).await;
+}
+
+#[tokio::test]
+async fn an_ended_run_refuses_feedback() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    farm.plant().await;
+    farm.until_agent_spoke(1).await;
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    let (status, body) = farm.feedback("Too late.", false).await;
+    assert_eq!(status, 409);
+    let error = "This run has ended, so no agent will read the feedback";
+    assert_eq!(body["error"], error);
+    farm.until_unread(&[]).await;
+}
+
 #[tokio::test]
 async fn a_working_run_with_tracker_writes_off_gets_done_without_a_pull_request() {
     let decided = json!({"status": "done", "summary": "Would open it."});
@@ -2710,12 +3219,15 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     assert_eq!(saved["qualityGateCommands"], json!([]));
     assert_eq!(saved["branchNameTemplate"], "{kind}/{id}-{slug}");
     assert_eq!(saved["environmentVariables"], json!([]));
+    assert_eq!(saved["instructionFiles"], json!([]));
 
     for refused in [
         json!({"branchNameTemplate": "{kind}/{number}"}),
         json!({"branchNameTemplate": "{kind}..{id}"}),
         json!({"environmentVariables": [{"name": " ", "value": "x"}]}),
         json!({"environmentVariables": [{"name": "A=B", "value": "x"}]}),
+        json!({"instructionFiles": ["/etc/hosts"]}),
+        json!({"instructionFiles": ["docs/../../secrets.md"]}),
     ] {
         let (status, body) = farm.save_settings(refused.clone()).await;
         assert_eq!(status, 400, "{refused}: {body}");
@@ -2726,6 +3238,7 @@ async fn project_settings_are_checked_and_survive_a_restart() {
         "qualityGateCommands": [" pnpm lint ", "", "cargo test"],
         "branchNameTemplate": " {user}/{id} ",
         "environmentVariables": [{"name": " KEY ", "value": " as is "}],
+        "instructionFiles": [" docs/style.md ", "", "AGENTS.md", "docs/style.md"],
     });
     assert_eq!(farm.save_settings(settings).await.0, 200);
     drop(farm.host);
@@ -2739,6 +3252,10 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     assert_eq!(
         saved["environmentVariables"],
         json!([{"name": "KEY", "value": " as is "}])
+    );
+    assert_eq!(
+        saved["instructionFiles"],
+        json!(["docs/style.md", "AGENTS.md"])
     );
 }
 
@@ -3736,7 +4253,7 @@ async fn an_azure_devops_run_start_claims_moves_and_untags_in_two_updates() {
         let claude = json!({"until": "/never"});
         let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &claude)).await;
 
-        let (status, body) = runs.command(command, &json!({})).await;
+        let (status, body) = runs.command(command, &run_settings()).await;
 
         assert_eq!(status, 200, "{command} of {state}: {body}");
         let mut expected = vec![];
@@ -3836,7 +4353,7 @@ async fn a_planted_azure_devops_work_item_goes_through_every_stage_to_a_draft_pu
         azure_run_scenario(&seed, &writes, &claude)
     });
 
-    let (status, body) = runs.command("work", &json!({})).await;
+    let (status, body) = runs.command("work", &run_settings()).await;
 
     assert_eq!(status, 200, "{body}");
     runs.until_run_is("finished").await;
@@ -3882,7 +4399,7 @@ async fn no_azure_devops_agent_may_do_what_the_factory_never_does() {
     let scenario = azure_run_scenario(&azure_seed("New", "", ""), &writes, &claude);
     let runs = AzureRuns::start(scenario).await;
 
-    assert_eq!(runs.command("triage", &json!({})).await.0, 200);
+    assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
 
     wait_for(|| !runs.farm.host.calls("stdin").is_empty()).await;
     let agent = &runs.farm.host.calls("claude")[0];
@@ -3935,7 +4452,7 @@ async fn a_blocked_azure_devops_transition_starts_no_run_and_leaves_nothing_writ
     let seed = azure_seed("New", "ready-for-agent", "");
     let runs = AzureRuns::start(azure_run_scenario(&seed, &[blocked], &json!({}))).await;
 
-    let error = runs.error_of("work", &json!({})).await;
+    let error = runs.error_of("work", &run_settings()).await;
 
     assert!(error.contains("not in the list of supported"), "{error}");
     let update = [&["--id", "1"], &CLAIM_AND_COMMIT[..]].concat();
@@ -3966,7 +4483,7 @@ async fn a_failed_tag_removal_takes_the_claim_and_the_state_back() {
         let after: Vec<Value> = after.into_iter().collect();
         runs.put("claimed.json", &azure_run_scenario(now, &after, &json!({})));
 
-        let error = runs.error_of("work", &json!({})).await;
+        let error = runs.error_of("work", &run_settings()).await;
 
         assert_eq!(error, "TF401320: Rule Error for field Tags.");
         let mut expected = vec![
@@ -4010,7 +4527,7 @@ async fn a_run_start_that_fails_after_its_write_went_through_takes_the_write_bac
             &azure_run_scenario(now, &taken_back, &json!({})),
         );
 
-        let error = runs.error_of("work", &json!({})).await;
+        let error = runs.error_of("work", &run_settings()).await;
 
         assert!(error.contains("Connection aborted"), "{error}");
         assert_eq!(runs.writes().last(), Some(&json!(undo)));
@@ -4042,7 +4559,7 @@ async fn a_tag_that_someone_adds_at_the_same_moment_survives_the_run_start() {
     let retry = [az_patch(5, &[set_tags("frost")], 200, &json!({}))];
     runs.put("tagged.json", &azure_run_scenario(&tagged, &retry, &claude));
 
-    let (status, body) = runs.command("work", &json!({})).await;
+    let (status, body) = runs.command("work", &run_settings()).await;
 
     assert_eq!(status, 200, "{body}");
     assert_eq!(runs.writes()[2], json!([set_tags("frost")]));
@@ -4076,7 +4593,7 @@ async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
         let start = azure_run_scenario(&seed, &[claim], &json!({"run": end, "result": done()}));
         runs.put("scenario.json", &start);
 
-        assert_eq!(runs.command("triage", &json!({})).await.0, 200);
+        assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
 
         runs.until_run_is("finished").await;
         let releases = runs
@@ -4189,7 +4706,7 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
 
     let (status, body) = runs.move_to("ready-for-human").await;
     assert_eq!(status, 409, "{body}");
-    let (status, body) = runs.command("work", &json!({})).await;
+    let (status, body) = runs.command("work", &run_settings()).await;
     assert_eq!(status, 200, "{body}");
 
     runs.until_run_is("finished").await;

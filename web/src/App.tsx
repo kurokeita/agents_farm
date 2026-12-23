@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { useEffect, useRef, useState } from "react";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
+import { FarmhandsPane } from "./FarmhandsPane";
 import { InboxPanel } from "./Inbox";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
@@ -15,7 +16,7 @@ import {
 	workItemInPane,
 } from "./store";
 
-type Panel = "seeds" | "warehouse" | "inbox";
+type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
 
 const INBOX_PINNED = "inboxPinned";
 
@@ -68,6 +69,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			// The browser blocks site data, so the pin lasts until a reload.
 		}
 	};
+	const [pinnedClosed, setPinnedClosed] = useState(false);
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
 	useEffect(() => {
@@ -79,6 +81,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);
 	if (live && !wasLive) setWasLive(true);
+	const pinnedInboxOpen = inboxPinned && wasLive && !pinnedClosed;
 	const open = dialog !== null || (wasLive && projects.length === 0);
 	const mode = dialog ?? "add";
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
@@ -135,7 +138,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<main ref={main} className="farm">
 				<InboxPanel
 					open={shownPanel === "inbox"}
-					pinned={inboxPinned && wasLive}
+					pinned={pinnedInboxOpen}
 					onPin={(pinned) => {
 						pinInbox(pinned);
 						// Unpinned, it stays open over the farm.
@@ -145,9 +148,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					container={main}
 					focusEntry={lastOpened}
 					onClose={() => {
-						pinInbox(false);
-						// Another panel may wait behind the detail pane.
-						setPanel((panel) => (panel === "inbox" ? null : panel));
+						// Pinned, it leaves `panel` alone: another one may wait behind the detail pane.
+						if (inboxPinned) setPinnedClosed(true);
+						else setPanel(null);
 					}}
 					onOpen={(id, project, workItem) => {
 						setPanel(inboxPinned ? null : "inbox");
@@ -197,7 +200,15 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</div>
 				)}
 				<footer className="toolbar">
-					<Button className="pixel-button" onClick={() => openPanel("inbox")}>
+					<Button
+						className="pixel-button"
+						// A pinned inbox shows from the first snapshot on.
+						disabled={inboxPinned && !wasLive}
+						aria-expanded={pinnedInboxOpen}
+						onClick={() =>
+							inboxPinned ? setPinnedClosed(!pinnedClosed) : openPanel("inbox")
+						}
+					>
 						<span aria-hidden="true">✉ </span>
 						{`Inbox (${inbox.length})`}
 					</Button>
@@ -215,6 +226,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						<span aria-hidden="true">🏚 </span>
 						{warehouseLabel}
 					</Button>
+					<Button
+						className="pixel-button"
+						disabled={!wasLive}
+						onClick={() => openPanel("farmhands")}
+					>
+						<span aria-hidden="true">🧑‍🌾 </span>
+						Farmhands
+					</Button>
 					<a
 						className="source"
 						href="https://github.com/kurokeita/agents_farm"
@@ -227,7 +246,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			</main>
 			<SeedBag
 				key={active?.id}
-				projectId={active?.id}
+				project={active}
 				error={commandError}
 				onError={setCommandError}
 				onMove={move}
@@ -244,6 +263,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				items={items}
 				onOpenItem={openItem}
 			/>
+			{shownPanel === "farmhands" && (
+				<FarmhandsPane onClose={() => setPanel(null)} />
+			)}
 			{active && inPane !== undefined && (
 				<DetailPane
 					key={`${active.id}/${inPane}`}

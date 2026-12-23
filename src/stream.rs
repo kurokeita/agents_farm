@@ -9,6 +9,9 @@ pub enum Status {
     Failed,
     /// By the dev's Pause or Stop. An agent never reports it.
     Interrupted,
+    /// An agent never reports it. Only the Notice tells it from a failure.
+    #[serde(rename(serialize = "failed"), skip_deserializing)]
+    MissingSkill,
 }
 
 impl Status {
@@ -18,6 +21,7 @@ impl Status {
             Status::Blocked => "blocked",
             Status::Failed => "failed",
             Status::Interrupted => "interrupted",
+            Status::MissingSkill => "missing skill",
         }
     }
 }
@@ -38,6 +42,15 @@ impl Outcome {
             summary: summary.into(),
             pull_request: None,
         }
+    }
+
+    pub fn missing_skill(skill: &str) -> Outcome {
+        let summary = format!(
+            "The agent did not load the skill `{skill}`, which this stage needs, so the factory \
+             ended it before it began. Make sure that Claude Code loads the skill in the run's own \
+             worktree, then retry the stage."
+        );
+        Outcome::new(Status::MissingSkill, summary)
     }
 
     pub fn interrupted() -> Outcome {
@@ -79,12 +92,13 @@ pub enum Event {
 }
 
 impl Event {
+    /// Not a message: the CLI reports an API or login error as one of the assistant. What the agent
+    /// itself says is streamed first.
     pub fn is_from_the_agent(&self) -> bool {
-        match self {
-            Event::Message { role, .. } => role == "assistant",
-            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. } => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. }
+        )
     }
 }
 
@@ -119,11 +133,21 @@ pub struct Asking {
 pub enum Line {
     /// Empty for every line the host has no use for, unknown types included.
     Events(Vec<Event>),
+    Init {
+        skills: Vec<String>,
+    },
     Asking(Asking),
     /// A request that never reaches the dev. The agent reads the reason.
     Denied {
         request_id: String,
         reason: &'static str,
+    },
+    /// An interrupt ended the turn that was asking, so no answer can reach it any more.
+    AskingCanceled,
+    /// The echo of a line of the host's, which comes when the agent reads that line.
+    Read {
+        uuid: String,
+        events: Vec<Event>,
     },
     /// `None` when the turn ended well and carried no outcome.
     Result(Result<Option<Outcome>, String>),
@@ -187,6 +211,18 @@ fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
 pub fn parse(line: &[u8]) -> Line {
     let message: Value = serde_json::from_slice(line).unwrap_or_default();
     match message["type"].as_str() {
+        Some("system") if message["subtype"] == "init" => Line::Init {
+            skills: serde_json::from_value(message["skills"].clone()).unwrap_or_default(),
+        },
+        Some("user") if message["isReplay"] == true => {
+            // Only the dev's feedback has an origin. The prompt goes out without one.
+            let from_dev = message["origin"]["kind"] == "human";
+            let role = if from_dev { "dev" } else { "user" };
+            Line::Read {
+                uuid: text(&message["uuid"]),
+                events: message_events(role, &message["message"]["content"]),
+            }
+        }
         Some(role @ ("assistant" | "user")) => {
             Line::Events(message_events(role, &message["message"]["content"]))
         }
@@ -218,6 +254,7 @@ pub fn parse(line: &[u8]) -> Line {
                 },
             }
         }
+        Some("control_cancel_request") => Line::AskingCanceled,
         Some("result") => Line::Result(outcome(&message)),
         _ => Line::Events(vec![]),
     }
@@ -251,14 +288,18 @@ mod tests {
         let mut seen = Vec::new();
         for line in RECORDED.lines() {
             match parse(line.as_bytes()) {
-                Line::Events(events) => seen.extend(events.into_iter().filter_map(|e| match e {
-                    Event::Message { role, .. } => Some(format!("{role} message")),
-                    Event::ToolCall { name, .. } => Some(format!("call {name}")),
-                    Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
-                    _ => None,
-                })),
+                Line::Init { skills } => seen.push(format!("loaded {}", skills.join(", "))),
+                Line::Events(events) | Line::Read { events, .. } => {
+                    seen.extend(events.into_iter().filter_map(|e| match e {
+                        Event::Message { role, .. } => Some(format!("{role} message")),
+                        Event::ToolCall { name, .. } => Some(format!("call {name}")),
+                        Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
+                        _ => None,
+                    }))
+                }
                 Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
                 Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
+                Line::AskingCanceled => seen.push("canceled".into()),
                 Line::Result(outcome) => {
                     seen.push(format!("{:?}", outcome.unwrap().unwrap().status));
                 }
@@ -267,6 +308,7 @@ mod tests {
         assert_eq!(
             seen,
             [
+                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify",
                 "user message",
                 "call Read",
                 "result, error false",

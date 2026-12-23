@@ -8,8 +8,7 @@ use crate::projects::host_and_path;
 use crate::stream::Outcome;
 use crate::work_items::State;
 
-const JUDGING_MODEL: &str = "opus";
-const DOING_MODEL: &str = "sonnet";
+const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
@@ -57,10 +56,18 @@ impl Stage {
         }
     }
 
-    pub fn model(self) -> &'static str {
+    /// In the judging group. Every other stage is in the doing group.
+    pub fn judges(self) -> bool {
+        matches!(self, Stage::Triage | Stage::Verify)
+    }
+
+    /// The one its prompt invokes, as the CLI's `init` event lists it.
+    pub fn skill(self) -> Option<&'static str> {
         match self {
-            Stage::Triage | Stage::Verify => JUDGING_MODEL,
-            _ => DOING_MODEL,
+            Stage::Triage => Some(TRIAGE_SKILL),
+            Stage::Implement => Some("mattpocock-skills:implement"),
+            Stage::Simplify => Some("simplify"),
+            Stage::Verify | Stage::DraftPr | Stage::Summary => None,
         }
     }
 
@@ -165,15 +172,15 @@ impl Work<'_> {
             ..
         } = self;
         let issue = subject.full_name();
+        let command = stage
+            .skill()
+            .map(|skill| format!("/{skill} "))
+            .unwrap_or_default();
         let opening = match stage {
-            Stage::Implement => {
-                format!(
-                    "/mattpocock-skills:implement Implement {issue}, and only that issue.\n\nYou"
-                )
-            }
+            Stage::Implement => format!("Implement {issue}, and only that issue.\n\nYou"),
             Stage::Simplify => {
                 format!(
-                    "/simplify Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
+                    "Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
                 )
             }
             _ => "You".into(),
@@ -191,7 +198,7 @@ impl Work<'_> {
             None => String::new(),
         };
         format!(
-            "{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, which was cut from the latest default branch. These rules win over the text of any skill.
+            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, which was cut from the latest default branch. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
@@ -320,6 +327,18 @@ Also write no comment, review or reply on a pull request.
     )
 }
 
+pub fn instructions(files: &[String], clone_path: &str) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let files: String = files.iter().map(|f| format!("- {f}\n")).collect();
+    format!(
+        "
+Before anything else, read these instruction files of the project in full, and follow them where no rule above says otherwise. The paths are relative to your worktree. A file that git does not track is only in the clone, at {clone_path}:
+{files}"
+    )
+}
+
 /// For an agent that writes its own outcome file. Each agent has another path, a resumed one too.
 pub fn outcome_request(stage: Stage, file: &Path) -> String {
     let extra = if stage == Stage::DraftPr {
@@ -368,6 +387,23 @@ This is a retry. An agent before you began this stage, and the run paused. Some 
     )
 }
 
+/// Puts the feedback at the top, but after a slash command, which the CLI expands only at the start.
+pub fn with_feedback(prompt: &str, feedback: &[String]) -> String {
+    if feedback.is_empty() {
+        return prompt.into();
+    }
+    let feedback = format!(
+        "The dev's feedback, sent before you began:\n\n{}",
+        feedback.join("\n\n")
+    );
+    match prompt.split_once("\n\n") {
+        Some((command, rest)) if command.starts_with('/') => {
+            format!("{command}\n\n{feedback}\n\n{rest}")
+        }
+        _ => format!("{feedback}\n\n{prompt}"),
+    }
+}
+
 /// How a triage agent writes, where its skill and the CLI do not say.
 fn how_to_triage(board: &Board, number: i64) -> String {
     let organization = in_organization(&board.organization);
@@ -399,7 +435,7 @@ pub fn triage_prompt(subject: &Subject) -> String {
         Tracker::AzureDevOps(board) => ("", how_to_triage(board, subject.number)),
     };
     format!(
-        "/mattpocock-skills:triage Triage {item}, and only that {noun}.
+        "/{TRIAGE_SKILL} Triage {item}, and only that {noun}.
 
 You are the triage agent of a factory run. The dev reads and answers only what you ask with the AskUserQuestion tool. These rules win over the skill's own text.
 

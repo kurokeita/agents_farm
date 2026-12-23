@@ -18,6 +18,7 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 mod agent;
 mod azure;
 mod branch;
+mod feedback;
 mod folders;
 mod inbox;
 mod moves;
@@ -25,6 +26,7 @@ mod plots;
 mod poll;
 mod processes;
 mod projects;
+mod run_settings;
 mod runs;
 mod stages;
 mod stream;
@@ -150,6 +152,7 @@ async fn main() {
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
+        .route("/api/run-defaults", put(run_settings::save_defaults))
         .route(
             "/api/projects/{id}/work-items/{number}/triage",
             post(runs::triage),
@@ -169,6 +172,7 @@ async fn main() {
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))
         .route("/api/runs/{id}/retry", post(runs::retry))
+        .route("/api/runs/{id}/feedback", post(feedback::send))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))
