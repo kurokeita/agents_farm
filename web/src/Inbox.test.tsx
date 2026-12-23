@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { gadgets, item, widgets } from "./fixtures";
+import { gadgets, item, jsonPost, widgets } from "./fixtures";
 import { type InboxEntry, useFarm } from "./store";
 
 const triaging = (number: number, title: string) =>
@@ -319,11 +319,7 @@ test("a finished run's Notice has only Dismiss, which shows why it was refused",
 	expect(await entry.findByRole("alert")).toHaveTextContent(
 		"The entry is closed",
 	);
-	expect(fetchMock).toHaveBeenCalledWith("/api/inbox/5/dismiss", {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: "{}",
-	});
+	expect(fetchMock).toHaveBeenCalledWith("/api/inbox/5/dismiss", jsonPost);
 });
 
 test("a project-level Notice marks its project's tab and has no button and no Open link", () => {

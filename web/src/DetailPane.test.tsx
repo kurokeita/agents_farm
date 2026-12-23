@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { item, widgets } from "./fixtures";
+import { item, jsonPost, widgets } from "./fixtures";
 import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
@@ -561,11 +561,10 @@ test("a Working item with no agent offers Start work, and a failed start shows w
 	const start = () => screen.queryByRole("button", { name: "Start work" });
 	act(() => start()?.focus());
 	fireEvent.click(start() as HTMLElement);
-	expect(fetchMock).toHaveBeenCalledWith("/api/projects/1/work-items/7/work", {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: "{}",
-	});
+	expect(fetchMock).toHaveBeenCalledWith(
+		"/api/projects/1/work-items/7/work",
+		jsonPost,
+	);
 	pollBrings({ workItems: [{ ...idle, pending: true }] });
 	expect(start()).toBeNull();
 	expect(pane()).toHaveFocus();

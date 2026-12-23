@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { gadgets, item, widgets } from "./fixtures";
+import { gadgets, item, jsonPost, widgets } from "./fixtures";
 import {
 	type Farmhands,
 	type Poll,
@@ -457,12 +457,6 @@ function openSeedBag(...items: WorkItem[]) {
 	fireEvent.click(toolbarButton(`Seed bag · ${items.length}`));
 	return within(screen.getByRole("dialog", { name: /^Seed bag/ }));
 }
-
-const jsonPost = {
-	method: "POST",
-	headers: { "content-type": "application/json" },
-	body: "{}",
-};
 
 test("Plant on a Needs-info seed starts a triage run with no question", async () => {
 	const fetchMock = stubFetch(200, { run: 1 });

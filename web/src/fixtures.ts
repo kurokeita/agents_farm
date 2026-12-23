@@ -13,6 +13,12 @@ export const widgets: Project = {
 };
 export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 
+export const jsonPost = {
+	method: "POST",
+	headers: { "content-type": "application/json" },
+	body: "{}",
+};
+
 export function item({
 	number = 7,
 	...changes
