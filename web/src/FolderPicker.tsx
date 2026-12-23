@@ -60,14 +60,20 @@ function FolderList(props: {
 		request<Listing>(`/api/folders?path=${encodeURIComponent(path)}`).then(
 			({ body, error }) => {
 				if (!current) return;
-				setError(error);
-				if (body) setListing(body);
+				if (body) {
+					setListing(body);
+					// The home folder is listed after a saved folder that is gone, and that error stays.
+					if (path !== "") setError(undefined);
+				} else {
+					setError(error);
+					if (path === props.start) setPath("");
+				}
 			},
 		);
 		return () => {
 			current = false;
 		};
-	}, [path]);
+	}, [path, props.start]);
 
 	return (
 		<div className="folder-list">

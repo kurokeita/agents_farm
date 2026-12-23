@@ -38,7 +38,9 @@ function stubFetch(status: number, body: unknown) {
 	const fetchMock = vi.fn(async (url: string) => {
 		if (url.startsWith("/api/folders")) {
 			const path = new URL(url, "http://x").searchParams.get("path") ?? "";
-			return Response.json(listings[path]);
+			return path in listings
+				? Response.json(listings[path])
+				: Response.json({ error: `${path} is not a folder` }, { status: 400 });
 		}
 		return Response.json(body, { status });
 	});
@@ -182,6 +184,19 @@ test("the clone path is chosen in a folder browser, never typed", async () => {
 	fireEvent.click(await screen.findByRole("button", { name: "Up one folder" }));
 	await screen.findByRole("button", { name: "work" });
 	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+});
+
+test("a clone folder that is gone opens the folder browser at the home folder", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", { ...widgets, clonePath: "/gone" });
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+
+	expect(await screen.findByRole("button", { name: "widgets" })).toBeVisible();
+	expect(screen.getByRole("alert")).toHaveTextContent("/gone is not a folder");
+	fireEvent.click(screen.getByRole("button", { name: "widgets" }));
+	await screen.findByText("/work/widgets");
+	expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("closing the folder browser keeps the earlier clone path", async () => {
