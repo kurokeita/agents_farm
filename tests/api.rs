@@ -1441,8 +1441,8 @@ async fn an_agent_that_ignores_the_stop_sequence_is_killed_with_its_children() {
     let farm = TriageFarm::claimed(json!({"stuck": true, "children": true})).await;
     farm.plant().await;
     wait_for(|| farm.host.calls("child").len() == 2).await;
-    let mut pids: Vec<_> = farm.host.calls("child");
-    pids = pids.iter().map(|c| c["child"].clone()).collect();
+    let children = farm.host.calls("child");
+    let mut pids: Vec<_> = children.iter().map(|c| c["child"].clone()).collect();
     pids.push(farm.host.calls("claude")[0]["pid"].clone());
     assert!(pids.iter().all(is_alive));
 
