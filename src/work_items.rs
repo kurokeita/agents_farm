@@ -91,7 +91,7 @@ pub enum State {
     Done,
 }
 
-pub const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
+const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -119,8 +119,9 @@ pub struct WorkItem {
 }
 
 impl WorkItem {
-    pub fn has_tag(&self, tag: &str) -> bool {
-        self.labels.iter().any(|l| l == tag)
+    pub fn ready_tags(&self) -> Vec<&str> {
+        let is_set = |tag: &&str| self.labels.iter().any(|l| l == tag);
+        READY_TAGS.into_iter().filter(is_set).collect()
     }
 
     pub fn can_be_triaged(&self) -> bool {

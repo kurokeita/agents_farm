@@ -17,7 +17,7 @@ use crate::poll::{self, Tracker};
 use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse, run_command};
 use crate::stream::{Event, Outcome, Status};
 use crate::transcript::AgentFiles;
-use crate::work_items::{Owner, READY_TAGS, WorkItem};
+use crate::work_items::{Owner, WorkItem};
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
@@ -269,41 +269,10 @@ async fn cut_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
     added
 }
 
-async fn remove_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
+async fn remove_worktree(clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    git(clone_path, &["worktree", "remove", "--force", &path]).await
-}
-
-/// The run-start writes. A failure leaves the tracker as it was, a claim made here included.
-async fn write_run_start(tracker: &Tracker, item: &WorkItem) -> Result<bool, String> {
-    let claimed = item.owner == Owner::Unassigned;
-    if claimed {
-        tracker
-            .edit(item.number, &["--add-assignee", "@me"])
-            .await?;
-    }
-    let ready_tags = READY_TAGS.map(|tag| item.has_tag(tag).then_some(tag));
-    let ready_tags = ready_tags
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(",");
-    if !ready_tags.is_empty()
-        && let Err(e) = tracker
-            .edit(item.number, &["--remove-label", &ready_tags])
-            .await
-    {
-        if claimed {
-            release_claim(tracker, item.number).await;
-        }
-        return Err(e);
-    }
-    Ok(claimed)
-}
-
-async fn release_claim(tracker: &Tracker, number: i64) {
-    if let Err(e) = tracker.edit(number, RELEASE).await {
-        eprintln!("could not release the claim on #{number}: {e}");
+    if let Err(e) = git(clone_path, &["worktree", "remove", "--force", &path]).await {
+        eprintln!("could not remove {path}: {e}");
     }
 }
 
@@ -363,20 +332,25 @@ async fn start_triage(
     cut_worktree(&project.clone_path, &worktree)
         .await
         .map_err(failed)?;
+    let mut claimed = false;
     let started = async {
-        let claimed = write_run_start(&tracker, &item).await?;
-        match state.add_run(project.id, number, claimed, farmhand) {
-            Ok(added) => Ok::<_, String>((added, claimed)),
-            Err(e) => {
-                if claimed {
-                    release_claim(&tracker, number).await;
-                }
-                Err(format!("could not store the run: {e}"))
-            }
+        if item.owner == Owner::Unassigned {
+            tracker.edit(number, &["--add-assignee", "@me"]).await?;
+            claimed = true;
         }
-    };
-    match started.await {
-        Ok(((id, agent, session_id), claimed)) => Ok(Run {
+        let ready_tags = item.ready_tags().join(",");
+        if !ready_tags.is_empty() {
+            tracker
+                .edit(number, &["--remove-label", &ready_tags])
+                .await?;
+        }
+        state
+            .add_run(project.id, number, claimed, farmhand)
+            .map_err(|e| format!("could not store the run: {e}"))
+    }
+    .await;
+    match started {
+        Ok((id, agent, session_id)) => Ok(Run {
             id,
             project,
             tracker,
@@ -388,9 +362,10 @@ async fn start_triage(
             farmhand,
         }),
         Err(e) => {
-            if let Err(e) = remove_worktree(&project.clone_path, &worktree).await {
-                eprintln!("could not remove {}: {e}", worktree.display());
+            if claimed && let Err(e) = tracker.edit(number, RELEASE).await {
+                eprintln!("could not release the claim on #{number}: {e}");
             }
+            remove_worktree(&project.clone_path, &worktree).await;
             Err(failed(e))
         }
     }
@@ -403,7 +378,7 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
     } else {
         Err(outcome.summary)
     };
-    let next = match ended {
+    let next = match &ended {
         Ok(()) => "finished",
         Err(reason) => {
             eprintln!("run {} paused: {reason}", run.id);
@@ -413,7 +388,7 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
     if let Err(e) = state.set_run_state(run.id, next) {
         eprintln!("could not store run {} as {next}: {e}", run.id);
     }
-    if next == "finished" {
+    if ended.is_ok() {
         state.freed_farmhands.lock().unwrap().push(run.farmhand);
     }
     poll::refresh(&state, run.project.id);
@@ -422,15 +397,15 @@ async fn run_triage(state: Arc<AppState>, run: Run) {
 /// An error leaves the run paused, so it still remembers a claim that was not released.
 async fn finish(state: &AppState, run: &Run) -> Result<(), String> {
     let number = run.item.number;
-    let mut read = Ok(run.tracker.read_issue(number).await?);
-    let ready = |item: &WorkItem| READY_TAGS.iter().any(|tag| item.has_tag(tag));
-    if run.claimed && matches!(&read, Ok(item) if !item.as_ref().is_some_and(ready)) {
+    let item = run.tracker.read_issue(number).await?;
+    let is_ready = item.as_ref().is_some_and(|i| !i.ready_tags().is_empty());
+    let read = if run.claimed && !is_ready {
         run.tracker.edit(number, RELEASE).await?;
-        read = run.tracker.read_issue(number).await;
-    }
-    if let Err(e) = remove_worktree(&run.project.clone_path, &run.worktree).await {
-        eprintln!("could not remove {}: {e}", run.worktree.display());
-    }
+        run.tracker.read_issue(number).await
+    } else {
+        Ok(item)
+    };
+    remove_worktree(&run.project.clone_path, &run.worktree).await;
     match read {
         Ok(item) => poll::replace(
             state,
