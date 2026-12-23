@@ -1143,6 +1143,16 @@ impl TriageFarm {
         self.data.path().join("runs/1").join(name)
     }
 
+    fn recording_with_skills(&self, skills: &[&str]) -> std::path::PathBuf {
+        let recorded = std::fs::read_to_string(CLAUDE_RECORDING).unwrap();
+        let (init, rest) = recorded.split_once('\n').unwrap();
+        let mut init: Value = serde_json::from_str(init).unwrap();
+        init["skills"] = json!(skills);
+        let file = self.host.fakes.path().join(format!("with {skills:?}"));
+        std::fs::write(&file, format!("{init}\n{rest}")).unwrap();
+        file
+    }
+
     /// A farm whose planted agent writes `lines` and then ends done.
     async fn asked(lines: &[Value]) -> TriageFarm {
         let scenario =
@@ -2005,6 +2015,76 @@ async fn a_failed_or_blocked_stage_raises_a_notice_and_retry_stage_starts_a_fres
 }
 
 #[tokio::test]
+async fn a_triage_without_its_skill_is_killed_at_once_and_retry_stage_checks_again() {
+    let skill = "mattpocock-skills:triage";
+    let farm = TriageFarm::claimed(json!({})).await;
+    let seed = || facts(&["needs-info"], &["kurokeita"]);
+    let claude = json!({"replay": farm.recording_with_skills(&["simplify"]), "stuck": true, "children": true});
+    farm.host.script(&triage_scenario(seed(), &[], claude));
+    assert_eq!(farm.plant().await.0, 200, "nothing is checked up front");
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(entry["reason"], "missing skill");
+    assert_eq!(entry["title"], "Run paused: triage missing skill");
+    assert_eq!(entry["actions"], json!(["retry", "stop"]));
+    let body = entry["body"].as_str().unwrap();
+    assert!(body.contains(skill), "{body}");
+    farm.until_paused().await;
+    let children = farm.host.calls("child");
+    assert_eq!(children.len(), 2);
+    let mut pids: Vec<_> = children.iter().map(|c| c["child"].clone()).collect();
+    pids.push(farm.host.calls("claude")[0]["pid"].clone());
+    wait_for(|| !pids.iter().any(is_alive)).await;
+    assert_eq!(farm.host.calls("interrupt").len(), 0);
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1, "the init event was its last");
+    let outcome = std::fs::read(farm.run_file("agent-1.outcome.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&outcome).unwrap(),
+        json!({"status": "failed", "summary": body})
+    );
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    let again = farm.inbox_of(1).await.remove(0);
+    assert_eq!(
+        (&again["reason"], &again["agent"]),
+        (&"missing skill".into(), &2.into())
+    );
+
+    let claude = json!({"replay": farm.recording_with_skills(&[skill]), "result": done()});
+    farm.host.script(&triage_scenario(seed(), &[], claude));
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.inbox_of(0).await;
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    assert_eq!(calls.len(), 3);
+    assert_eq!(option_value(&calls[2], "--resume"), None);
+}
+
+#[tokio::test]
+async fn a_pause_before_the_skills_are_known_raises_no_notice() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let replay = farm.recording_with_skills(&[]);
+    let recorded = std::fs::read_to_string(&replay).unwrap();
+    let starting = json!({"type": "system", "subtype": "hook_started"});
+    std::fs::write(&replay, format!("{starting}\n{recorded}")).unwrap();
+    let claude = json!({"replay": replay, "delay": 500, "stuck": true});
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    farm.host.script(&triage_scenario(seed, &[], claude));
+    farm.plant().await;
+    wait_for(|| farm.host.calls("stdin").len() == 1).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    farm.until_run_is("paused").await;
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert!(log.contains(r#""subtype":"init""#), "it came in the end");
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
 async fn agent_events_reach_the_event_stream() {
     let claude = json!({"result": done()});
     let farm = TriageFarm::claimed(claude).await;
@@ -2596,6 +2676,62 @@ async fn a_working_stage_that_did_not_get_done_pauses_and_only_it_is_retried() {
         assert!(retried.contains(reason), "{retried}");
         assert!(retried.contains(&format!("agent-{}.report.json", place + 2)));
     }
+}
+
+#[tokio::test]
+async fn a_working_stage_without_its_skill_pauses_and_a_stage_with_no_skill_is_not_checked() {
+    for (place, skill) in [(1, "mattpocock-skills:implement"), (2, "simplify")] {
+        let stage = STAGES[place];
+        let farm = TriageFarm::held(json!({})).await;
+        let mut stages = json!({});
+        for no_skill in ["verify", "draft-pr", "summary"] {
+            stages[no_skill] = json!({"replay": farm.recording_with_skills(&[])});
+        }
+        let mut lacking = stages.clone();
+        let others = ["mattpocock-skills:triage", "mattpocock-skills:other"];
+        lacking[stage] = json!({"replay": farm.recording_with_skills(&others)});
+        farm.host.script(&TriageFarm::held_scenario(lacking));
+        assert_eq!(farm.work().await.0, 200);
+
+        let entry = farm.inbox_of(1).await.remove(0);
+
+        assert_eq!(entry["reason"], "missing skill");
+        assert_eq!(entry["stage"], stage);
+        assert!(entry["body"].as_str().unwrap().contains(skill), "{entry}");
+        farm.until_run_is("paused").await;
+        assert_eq!(farm.host.calls("claude").len(), place + 1);
+
+        farm.host.script(&TriageFarm::held_scenario(stages));
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+        farm.until_run_is("finished").await;
+        assert_eq!(farm.host.calls("claude").len(), STAGES.len() + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_agent_without_its_skill_pauses_and_retry_stage_starts_a_fresh_one() {
+    let farm = TriageFarm::held(json!({"implement": {"until": "/never"}})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(2).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    scenario["claude"]["replay"] = json!(farm.recording_with_skills(&[]));
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(
+        (&entry["reason"], &entry["agent"]),
+        (&"missing skill".into(), &3.into())
+    );
+    farm.until_run_is("paused").await;
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let agents = farm.host.calls("claude");
+    assert!(option_value(&agents[2], "--resume").is_some());
+    assert_eq!(option_value(&agents[3], "--resume"), None);
 }
 
 #[tokio::test]

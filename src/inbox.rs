@@ -82,11 +82,12 @@ enum KindFields {
 }
 
 pub const RUN_FINISHED: &str = "run finished";
+pub const MISSING_SKILL: &str = "missing skill";
 
 /// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
-        "failed" | "blocked" => &["retry", "stop"],
+        "failed" | "blocked" | MISSING_SKILL => &["retry", "stop"],
         RUN_FINISHED => &["dismiss"],
         _ => &[],
     }

@@ -29,6 +29,8 @@ pub struct Outcome {
     /// Of the Draft PR stage.
     #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
+    #[serde(skip)]
+    pub skill_is_missing: bool,
 }
 
 impl Outcome {
@@ -37,6 +39,19 @@ impl Outcome {
             status,
             summary: summary.into(),
             pull_request: None,
+            skill_is_missing: false,
+        }
+    }
+
+    pub fn missing_skill(skill: &str) -> Outcome {
+        let summary = format!(
+            "The agent did not load the skill `{skill}`, which this stage needs, so the factory \
+             ended it before it began. Install or enable the skill for this project, then retry \
+             the stage."
+        );
+        Outcome {
+            skill_is_missing: true,
+            ..Outcome::new(Status::Failed, summary)
         }
     }
 
@@ -119,6 +134,9 @@ pub struct Asking {
 pub enum Line {
     /// Empty for every line the host has no use for, unknown types included.
     Events(Vec<Event>),
+    Init {
+        skills: Vec<String>,
+    },
     Asking(Asking),
     /// A request that never reaches the dev. The agent reads the reason.
     Denied {
@@ -187,6 +205,9 @@ fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
 pub fn parse(line: &[u8]) -> Line {
     let message: Value = serde_json::from_slice(line).unwrap_or_default();
     match message["type"].as_str() {
+        Some("system") if message["subtype"] == "init" => Line::Init {
+            skills: serde_json::from_value(message["skills"].clone()).unwrap_or_default(),
+        },
         Some(role @ ("assistant" | "user")) => {
             Line::Events(message_events(role, &message["message"]["content"]))
         }
@@ -257,6 +278,7 @@ mod tests {
                     Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
                     _ => None,
                 })),
+                Line::Init { skills } => seen.push(format!("loaded {}", skills.join(", "))),
                 Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
                 Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
                 Line::Result(outcome) => {
@@ -267,6 +289,7 @@ mod tests {
         assert_eq!(
             seen,
             [
+                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify",
                 "user message",
                 "call Read",
                 "result, error false",

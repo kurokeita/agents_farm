@@ -212,11 +212,13 @@ async fn respond(
 /// `forward` gets the events of every line, once per line, since the page counts the lines by it.
 /// `ask` posts the questions of one request. What it returns gets the input with the answers.
 /// `halt` resolves when the dev wants the agent to end. An agent that is still alive `grace` later
-/// is left for the caller to kill, as is one that a host error leaves behind.
+/// is left for the caller to kill, as is one that lacks `skill` or that a host error leaves behind.
 /// `None` is a good end without structured output.
+#[expect(clippy::too_many_arguments)]
 pub async fn converse(
     child: &mut Child,
     prompt: &str,
+    mut skill: Option<&str>,
     mut log: tokio::fs::File,
     mut forward: impl FnMut(Vec<Event>),
     mut ask: impl FnMut(Asking) -> Result<oneshot::Receiver<Value>, String>,
@@ -286,6 +288,17 @@ pub async fn converse(
         }
         match parsed {
             Line::Events(events) => forward(events),
+            Line::Init { skills } => {
+                // Every turn sends another one. Taken, so only the first is checked. A paused agent
+                // is ending already, and its Resume is checked again.
+                if let Some(skill) = skill.take()
+                    && deadline.is_none()
+                    && !skills.iter().any(|loaded| loaded == skill)
+                {
+                    outcome = Some(Ok(Some(Outcome::missing_skill(skill))));
+                    break "none, since its skill is missing".into();
+                }
+            }
             // No answer can reach the agent after its result closed stdin.
             Line::Asking(_) if stdin.is_none() => {}
             Line::Asking(asking) => {
@@ -310,6 +323,8 @@ pub async fn converse(
         }
         line.clear();
     };
+    // Open until the caller's kill: an agent that dies of a closed pipe leaves its children behind.
+    child.stdout = Some(stdout.into_inner());
     match outcome {
         Some(outcome) => outcome,
         None if deadline.is_some() => Ok(Some(Outcome::interrupted())),

@@ -8,6 +8,10 @@ use crate::work_items::State;
 const JUDGING_MODEL: &str = "opus";
 const DOING_MODEL: &str = "sonnet";
 
+const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
+const IMPLEMENT_SKILL: &str = "mattpocock-skills:implement";
+const SIMPLIFY_SKILL: &str = "simplify";
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
     Triage,
@@ -61,6 +65,16 @@ impl Stage {
         }
     }
 
+    /// The one its prompt invokes, as the CLI's `init` event lists it.
+    pub fn skill(self) -> Option<&'static str> {
+        match self {
+            Stage::Triage => Some(TRIAGE_SKILL),
+            Stage::Implement => Some(IMPLEMENT_SKILL),
+            Stage::Simplify => Some(SIMPLIFY_SKILL),
+            Stage::Verify | Stage::DraftPr | Stage::Summary => None,
+        }
+    }
+
     /// A read-only agent cannot write its outcome file, so it reports in its last message.
     pub fn is_read_only(self) -> bool {
         self == Stage::Triage
@@ -104,13 +118,11 @@ impl Work<'_> {
         let issue = format!("issue #{number} of {tracker} ({issue_url})");
         let opening = match stage {
             Stage::Implement => {
-                format!(
-                    "/mattpocock-skills:implement Implement {issue}, and only that issue.\n\nYou"
-                )
+                format!("/{IMPLEMENT_SKILL} Implement {issue}, and only that issue.\n\nYou")
             }
             Stage::Simplify => {
                 format!(
-                    "/simplify Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
+                    "/{SIMPLIFY_SKILL} Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
                 )
             }
             _ => "You".into(),
@@ -264,7 +276,7 @@ This is a retry. An agent before you began this stage, and the run paused. Some 
 
 pub fn triage_prompt(number: i64, tracker: &str, issue_url: &str) -> String {
     format!(
-        "/mattpocock-skills:triage Triage issue #{number} of {tracker} ({issue_url}), and only that issue.
+        "/{TRIAGE_SKILL} Triage issue #{number} of {tracker} ({issue_url}), and only that issue.
 
 You are the triage agent of a factory run. The dev reads and answers only what you ask with the AskUserQuestion tool. These rules win over the skill's own text.
 
