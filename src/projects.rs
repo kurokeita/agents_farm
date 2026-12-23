@@ -59,6 +59,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN tracker_url TEXT", []);
         // And for one from before Notices and Retry stage.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN asking INTEGER", []);
+        let _ = db.execute("ALTER TABLE agents ADD COLUMN interrupted INTEGER", []);
+        let _ = db.execute("ALTER TABLE agents ADD COLUMN unread_prompt TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reason TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (

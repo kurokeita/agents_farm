@@ -61,6 +61,16 @@ pub enum Event {
     Activity,
 }
 
+impl Event {
+    pub fn is_from_the_agent(&self) -> bool {
+        match self {
+            Event::Message { role, .. } => role == "assistant",
+            Event::Text { .. } | Event::Thinking { .. } | Event::ToolCall { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {

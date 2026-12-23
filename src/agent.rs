@@ -260,7 +260,10 @@ pub async fn converse(
             Line::Result(result) => {
                 // With a question open, the agent goes on after the answer to another result.
                 if open_questions.is_empty() {
-                    outcome.get_or_insert(result);
+                    // The interrupt itself makes the turn end with an error. One from before it counts.
+                    if deadline.is_none() || result.is_ok() {
+                        outcome.get_or_insert(result);
+                    }
                     stdin = None;
                 }
             }
@@ -268,13 +271,11 @@ pub async fn converse(
         line.clear();
     };
     match outcome {
-        Some(Ok(outcome)) => Ok(outcome),
-        // The interrupt itself makes the turn end with an error.
-        _ if deadline.is_some() => Ok(Outcome {
+        Some(outcome) => outcome,
+        None if deadline.is_some() => Ok(Outcome {
             status: Status::Interrupted,
             summary: "The dev interrupted the agent.".into(),
         }),
-        Some(Err(e)) => Err(e),
         None => Err(format!("the agent ended with no result: {exit}")),
     }
 }

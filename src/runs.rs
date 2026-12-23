@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -39,7 +39,9 @@ pub const TABLES: &str = "
         pid INTEGER,
         pid_started TEXT,
         farmhand INTEGER,
-        asking INTEGER
+        asking INTEGER,
+        interrupted INTEGER,
+        unread_prompt TEXT
     );";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the
@@ -108,6 +110,8 @@ pub struct ListedRun {
     stage: String,
     state: String,
     agent: i64,
+    /// By the dev's Pause or Stop, so a paused run goes on with Resume, not with Retry stage.
+    interrupted: bool,
     last_event_at: Option<u64>,
 }
 
@@ -192,7 +196,7 @@ impl AppState {
     pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
         let rows = self.rows(
             &format!(
-                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
+                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL
                  FROM runs r JOIN agents a ON a.run_id = r.id
                  WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
                  GROUP BY r.id ORDER BY r.id DESC"
@@ -205,6 +209,7 @@ impl AppState {
                     stage: r.get(2)?,
                     state: r.get(3)?,
                     agent,
+                    interrupted: r.get(5)?,
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
                 };
                 Ok((r.get(0)?, run))
@@ -292,19 +297,21 @@ impl AppState {
     }
 
     /// Gives a paused run its next agent. Returns whether that agent resumes the session of the
-    /// one before, or `None` when the run is not paused.
-    fn start_retry(&self, run: &Run) -> rusqlite::Result<Option<bool>> {
+    /// one before and the prompt that one never got to, or `None` when the run is not paused.
+    fn start_retry(&self, run: &Run) -> rusqlite::Result<Option<(bool, Option<String>)>> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         if !take_paused(&tx, run.id)? {
             return Ok(None);
         }
-        // Only the dev's own Pause leaves no Notice. That agent had not failed, and neither had one
-        // that was asking.
-        let sql = "SELECT asking IS NOT NULL OR NOT EXISTS
-                (SELECT 1 FROM inbox WHERE kind = 'notice' AND run_id = agents.run_id)
-             FROM agents WHERE id = ?1";
-        let resume: bool = tx.query_row(sql, [run.agent], |r| r.get(0))?;
+        // An agent that was interrupted or asking had not failed. A session holds something once one
+        // of its agents began, and an agent shares it only with those it resumed.
+        let sql = "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
+                OR EXISTS (SELECT 1 FROM agents e
+                    WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+             FROM agents a WHERE id = ?1";
+        let (resume, unread): (bool, Option<String>) =
+            tx.query_row(sql, [run.agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let session_id = if resume {
             run.session_id.clone()
         } else {
@@ -313,7 +320,16 @@ impl AppState {
         add_agent(&tx, run.id, &session_id, run.farmhand)?;
         inbox::delete_notices_of(&tx, run.id)?;
         tx.commit()?;
-        Ok(Some(resume))
+        Ok(Some((resume, unread)))
+    }
+
+    fn set_interrupted(&self, agent: i64, unread_prompt: Option<&str>) -> rusqlite::Result<()> {
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "UPDATE agents SET interrupted = 1, unread_prompt = ?1 WHERE id = ?2",
+            params![unread_prompt, agent],
+        )?;
+        Ok(())
     }
 
     /// `notice` is its reason and body.
@@ -538,15 +554,17 @@ async fn run_triage(
         halts.push(halt);
     }
     let stopped = halts.iter().any(|h| h.stop);
+    let ended_badly = matches!(outcome.status, Status::Failed | Status::Blocked);
+    let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
     let result = if stopped {
-        stop_run(&state, &run).await
+        stop_run(&state, &run, notice).await
     } else {
         // A stage that got done before the dev's Pause reached it goes on.
         let stored = if outcome.status == Status::Done {
             match wind_up(&state, &run, false).await {
                 Ok(()) => state.end_run(&run, "finished"),
                 Err(e) => {
-                    let summary = outcome.summary;
+                    let summary = &outcome.summary;
                     let e = format!(
                         "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
                     );
@@ -559,8 +577,7 @@ async fn run_triage(
                 }
             }
         } else {
-            let notice = (outcome.status, outcome.summary.as_str());
-            state.pause_run(&run, halts.is_empty().then_some(notice))
+            state.pause_run(&run, notice)
         };
         stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
     };
@@ -573,12 +590,17 @@ async fn run_triage(
     }
 }
 
-/// An error leaves the run paused, so it still remembers a claim that was not released.
-async fn stop_run(state: &AppState, run: &Run) -> Result<(), String> {
+/// An error leaves the run paused, so it still remembers a claim that was not released. `notice` is
+/// for that case.
+async fn stop_run(
+    state: &AppState,
+    run: &Run,
+    notice: Option<(Status, &str)>,
+) -> Result<(), String> {
     let ended = wind_up(state, run, true).await;
     let stored = match &ended {
         Ok(()) => state.end_run(run, "stopped"),
-        Err(_) => state.pause_run(run, None),
+        Err(_) => state.pause_run(run, notice),
     };
     stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))?;
     ended
@@ -669,7 +691,8 @@ pub async fn stop(
     }
     // A task of its own: a closed browser tab must not cut the claim release in half.
     let stopping = tokio::spawn(async move {
-        let result = stop_run(&state, &run).await;
+        // A run that ended badly has its Notice already.
+        let result = stop_run(&state, &run, None).await;
         poll::refresh(&state, run.project.id);
         result
     });
@@ -688,12 +711,14 @@ pub async fn retry(
     Json(Retry { note }): Json<Retry>,
 ) -> Result<Json<Value>, Failure> {
     let before = run_or_404(&state, id)?;
-    let resume = state
+    let (resume, unread) = state
         .start_retry(&before)
         .map_err(not_stored)?
         .ok_or_else(not_now)?;
     let run = run_or_404(&state, id)?;
-    let mut prompt = if resume {
+    let mut prompt = if let Some(unread) = unread {
+        unread
+    } else if resume {
         "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
     } else {
         let files = AgentFiles::of(&state, id, before.agent);
@@ -741,9 +766,18 @@ async fn run_agent(
 ) -> Outcome {
     let agent = run.agent;
     let line = AtomicU64::new(0);
+    let (began, halted) = (AtomicBool::new(false), AtomicBool::new(false));
+    let halt = async {
+        halt.await;
+        halted.store(true, Ordering::Relaxed);
+    };
     // Every event names its line in the stream log. Stage boundaries take the places around it.
     let forward = |mut events: Vec<Event>| {
         let line = line.fetch_add(1, Ordering::Relaxed);
+        // What comes after the interrupt can be the CLI's own words.
+        if !halted.load(Ordering::Relaxed) && events.iter().any(Event::is_from_the_agent) {
+            began.store(true, Ordering::Relaxed);
+        }
         if events.is_empty() {
             events.push(Event::Activity);
         }
@@ -786,6 +820,7 @@ async fn run_agent(
         }
         let asker = run.asker();
         let ask = |asking| {
+            began.store(true, Ordering::Relaxed);
             state
                 .ask(&asker, asking)
                 .map_err(|e| format!("could not store the question: {e}"))
@@ -806,6 +841,13 @@ async fn run_agent(
     let mut outcome = result.unwrap_or_else(failed);
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));
+    }
+    if outcome.status == Status::Interrupted {
+        // The CLI may not have read the prompt yet. Sending it twice does no harm: nothing was done.
+        let unread = (!began.load(Ordering::Relaxed)).then_some(prompt);
+        if let Err(e) = state.set_interrupted(agent, unread) {
+            eprintln!("could not store the interrupt of agent {agent}: {e}");
+        }
     }
     forward(vec![Event::StageEnd {
         outcome: outcome.clone(),

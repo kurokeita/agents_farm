@@ -81,7 +81,7 @@ fn read_all(earlier: &[AgentFiles], files: Option<AgentFiles>) -> std::io::Resul
         match files.read() {
             Ok((events, _)) => before.extend(events),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            Err(e) => eprintln!("left {} out of a transcript: {e}", files.log.display()),
         }
     }
     let (events, last_event_at) = files.map(|f| f.read()).transpose()?.unzip();

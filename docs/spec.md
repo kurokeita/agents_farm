@@ -913,7 +913,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - To resume an agent's session, the host starts `claude -p` with `--resume <session id>` in place of `--session-id`, and sends a short "continue" message.
 - Resume by session id works headless and keeps the earlier conversation. The agent sees a cut-off tool call as "outcome unknown".
-- This holds after an interrupt too: with CLI 2.1.357 the agent kept its context when it was interrupted during a tool call or before its first one. An interrupt in the first moment, before the CLI has read the prompt, leaves a session without it.
+- This holds after an interrupt too: with CLI 2.1.357 the agent kept its context when it was interrupted during a tool call or before its first one. An interrupt in the first moment, before the CLI has read the prompt, leaves a session without it. See Pause and Stop for what Resume does then.
 - A question that was pending when the session ended comes back as a new request with a new id, and its wording may differ.
 
 **Unverified:** that a resumed agent reliably asks a typed question again. It did in one run on a small model with CLI 2.1.357.
@@ -1308,6 +1308,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Pause and Stop are separate actions.
 - **Pause** interrupts the agent and leaves the run paused. The dev continues it with **Resume**.
 - Resume continues the paused agent's session with a short "continue" message and the dev's optional note, since that agent had not failed. A fresh agent after a Pause takes a Stop and a new Plant.
+- An agent that was paused before it showed anything may not have read its prompt. Resume then sends that whole prompt again, with the note added. It goes to a new session, unless the paused agent was itself a resumed one.
+- A stage that ended failed or blocked before the Pause or Stop reached it keeps its outcome, and a run left paused by it gets its Notice and Retry stage.
 - The dev's own Pause raises no Notice. The plot shows the run as paused, and the detail pane offers Resume in place of Retry stage.
 - Pause with a Question open cancels the Question, as Stop does. The resumed agent asks it again.
 - **Stop** is final. The run ends, and a claim the run made is released.
@@ -1571,7 +1573,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
-- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked on the same stage of the run before this one, the oldest first. A deleted log of an earlier agent is left out. An unknown agent answers 404.
+- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked on the same stage of the run before this one, the oldest first. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading.
 - An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent`, `stage` and `line`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `thinking`, `tool-call`, `tool-result`, `activity` or `stage-end`, which carries the outcome.
 - `line` is the event's line in the stream log: 0 for `stage-start`, one past the last line for `stage-end`. The page uses it to drop events that the load already returned.
@@ -1583,7 +1585,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. It returns once the run-start writes are through and the run is stored.
-- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: the host resumes the session when the run has no Notice. It takes an optional `note`. A run in the wrong state for the action answers 409.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.

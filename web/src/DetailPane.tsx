@@ -336,6 +336,7 @@ function PaneTabs({
 								<RunActions
 									run={run.id}
 									actions={RUN_ACTIONS[run.state]}
+									interrupted={run.interrupted}
 									note={latest ? note : undefined}
 									onNote={latest ? setNote : undefined}
 								/>

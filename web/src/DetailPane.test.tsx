@@ -10,13 +10,7 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { item, widgets } from "./fixtures";
-import {
-	type NoticeEntry,
-	type Poll,
-	type Run,
-	useFarm,
-	type WorkItem,
-} from "./store";
+import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
 const url = "https://github.com/acme/widgets/issues/7";
@@ -25,8 +19,10 @@ const running: Run = {
 	stage: "triage",
 	state: "running",
 	agent: 5,
+	interrupted: false,
 	lastEventAt: null,
 };
+const pausedByDev: Run = { ...running, state: "paused", interrupted: true };
 
 /** With no work item, the tracker has not answered since the factory started. */
 function show(
@@ -219,6 +215,7 @@ test("every run has a header, and only the latest is open until another is click
 		stage: "implement",
 		state: "stopped",
 		agent: 4,
+		interrupted: false,
 		lastEventAt: Date.now() - 3_600_000,
 	};
 	show(item(), { run: running, older: [old] });
@@ -475,33 +472,18 @@ test("a running run offers Pause and Stop", async () => {
 	]);
 });
 
-const failedNotice = (run: number): NoticeEntry => ({
-	kind: "notice",
-	id: 1,
-	project: 1,
-	workItem: 7,
-	run,
-	stage: "triage",
-	agent: 1,
-	createdAt: 0,
-	title: "Run paused: triage failed",
-	body: "It broke.",
-	reason: "failed",
-	actions: ["retry", "stop"],
-});
-
 test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {
-	show(item(), { run: { ...running, state: "paused" } });
+	show(item(), { run: pausedByDev });
 	openTranscriptTab();
 	const bar = within(screen.getByRole("group", { name: "Run" }));
 	expect(bar.getByRole("button", { name: "Resume" })).toBeVisible();
-	act(() => useFarm.setState({ inbox: [failedNotice(running.id)] }));
+	becomes("paused");
 	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
 	expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
 });
 
 test("a paused run takes a note that outlives a look at another tab", async () => {
-	show(item(), { run: { ...running, state: "paused" } });
+	show(item(), { run: pausedByDev });
 	openTranscriptTab();
 	const bar = () => within(screen.getByRole("group", { name: "Run" }));
 	expect(bar().queryByRole("button", { name: "Pause" })).toBeNull();
@@ -518,13 +500,10 @@ test("a paused run takes a note that outlives a look at another tab", async () =
 });
 
 test("the transcript tab has each run's own actions, and a note for the latest only", async () => {
-	const old: Run = { ...running, id: 2, agent: 4 };
+	const old: Run = { ...pausedByDev, id: 2, agent: 4 };
 	show(item(), {
-		run: { ...running, state: "paused" },
-		older: [
-			{ ...old, state: "paused" },
-			{ ...old, id: 1, state: "stopped" },
-		],
+		run: pausedByDev,
+		older: [old, { ...old, id: 1, state: "stopped" }],
 	});
 	openTranscriptTab();
 	const [latest, older, ended] = screen
@@ -576,6 +555,6 @@ test("a failed Stop shows its error although the run is paused by then", async (
 	await act(async () =>
 		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
 	);
-	expect(screen.getByRole("button", { name: "Resume" })).toBeVisible();
+	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
 	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
 });

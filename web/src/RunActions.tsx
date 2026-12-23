@@ -3,7 +3,7 @@ import { Field } from "@base-ui/react/field";
 import { useState } from "react";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
-import { commandRun, type RunCommand, useFarm } from "./store";
+import { commandRun, type RunCommand } from "./store";
 
 const LABELS: Record<RunCommand, string> = {
 	pause: "Pause",
@@ -14,22 +14,20 @@ const LABELS: Record<RunCommand, string> = {
 export function RunActions({
 	run,
 	actions,
+	interrupted,
 	note,
 	onNote,
 }: {
 	run: number;
 	actions: RunCommand[];
+	interrupted?: boolean;
 	note?: string;
 	/** With this, Resume and Retry stage take a note. */
 	onNote?: (note: string) => void;
 }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	// Only the dev's own Pause leaves no Notice, and the host then resumes the session.
-	const failed = useFarm((s) =>
-		s.inbox.some((e) => e.kind === "notice" && e.run === run),
-	);
-	const labels = failed ? LABELS : { ...LABELS, retry: "Resume" };
+	const labels = interrupted ? { ...LABELS, retry: "Resume" } : LABELS;
 
 	async function send(command: RunCommand) {
 		setBusy(true);

@@ -14,6 +14,8 @@ export type Run = {
 	stage: string;
 	state: "running" | "paused" | "stopped" | "finished";
 	agent: number;
+	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
+	interrupted: boolean;
 	lastEventAt: number | null;
 };
 
