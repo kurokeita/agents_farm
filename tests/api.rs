@@ -3486,6 +3486,32 @@ async fn a_worktree_deleted_by_hand_is_cut_again_on_the_branch_that_is_left() {
 }
 
 #[tokio::test]
+async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alone() {
+    let farm = TriageFarm::stopped().await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    std::fs::create_dir(farm.worktree()).unwrap();
+    std::fs::write(farm.worktree().join("app.log"), "still here").unwrap();
+    let unknown = TriageFarm::held(json!({})).await;
+    let add = ["worktree", "add", "-q", "-b", "other"];
+    let path = unknown.worktree();
+    git(
+        unknown.clone.path(),
+        &[&add[..], &[path.to_str().unwrap()]].concat(),
+    );
+
+    for farm in [&farm, &unknown] {
+        let (status, body) = farm.work().await;
+
+        assert_eq!(status, 409, "{body}");
+        let folder = farm.worktree();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(folder.to_str().unwrap()), "{error}");
+        assert!(folder.exists());
+    }
+    assert!(farm.worktree().join("app.log").exists());
+}
+
+#[tokio::test]
 async fn git_refuses_a_branch_that_another_worktree_has_checked_out() {
     let farm = TriageFarm::stopped().await;
     std::fs::remove_dir_all(farm.worktree()).unwrap();

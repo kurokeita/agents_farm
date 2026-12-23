@@ -270,10 +270,6 @@ impl AppState {
         if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
             return Err(refused("The worktree of this run has no setup"));
         }
-        if !run.worktree.exists() {
-            let message = "The worktree is gone. The next run of the work item cuts it again";
-            return Err(refused(message));
-        }
         let of = (run.project.id, run.number);
         let planting = self.planting.lock().unwrap();
         let mut setups = self.setups.lock().unwrap();
@@ -698,6 +694,13 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
     run_command("git", &args).await.map(drop)
 }
 
+/// A plain folder is none, also inside another repository: there the prefix is not empty.
+async fn is_worktree(folder: &Path) -> bool {
+    let folder = folder.to_string_lossy();
+    let prefix = run_command("git", &["-C", &folder, "rev-parse", "--show-prefix"]).await;
+    prefix.is_ok_and(|prefix| prefix.trim().is_empty())
+}
+
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
 /// Returns whether the branch is new in the clone.
@@ -871,6 +874,13 @@ async fn prepare_run(
         state.last_working_run(project.id, number)
     };
     let kept = !triages && worktree.exists();
+    if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
+        let path = worktree.display();
+        let message = format!(
+            "{path} is not a git worktree of an earlier run, and it may hold work. Move or remove it before you start a run"
+        );
+        return Err(refuse(StatusCode::CONFLICT, message));
+    }
     let in_kept = earlier.as_ref().filter(|_| kept);
     // One whose setup never got done is set up as the project has it now: the old way may be broken.
     let set_up = in_kept.is_some_and(|run| run.stage != Stage::Setup);
@@ -1255,7 +1265,12 @@ pub async fn set_up_again(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let (setup, commands, paused) = state.start_setup(run_or_404(&state, id)?)?;
+    let run = run_or_404(&state, id)?;
+    if !is_worktree(&run.worktree).await {
+        let message = "The worktree is gone. The next run of the work item cuts it again";
+        return Err(refuse(StatusCode::CONFLICT, message));
+    }
+    let (setup, commands, paused) = state.start_setup(run)?;
     poll::refresh(&state, setup.project.id);
     tokio::spawn(run_setup_again(state, setup, commands, paused));
     Ok(Json(json!({})))
