@@ -560,7 +560,7 @@ async fn save(
             input.scope.area_path = old.scope.area_path.clone();
         }
     }
-    let tracker = Tracker::at(&input.tracker, &input.tracker_url, &input.scope)
+    let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
     // Two projects on one tracker could each run an agent on the same work item.
     let reads_it = |p: &Project| {

@@ -11,6 +11,15 @@ pub fn are_on() -> bool {
     is_on(file.ok(), std::env::var(NAME).ok())
 }
 
+/// Whether the host may run `command`. Logs one that it may not.
+pub fn allow(command: &str) -> bool {
+    let on = are_on();
+    if !on {
+        eprintln!("tracker writes are off, skipped: {command}");
+    }
+    on
+}
+
 /// Tells the dev about each switch, in the log and on every open page.
 pub async fn watch(changes: broadcast::Sender<()>) {
     let mut on = are_on();

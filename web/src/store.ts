@@ -71,6 +71,8 @@ export type WorkItem = {
 	bodyFormat: "markdown" | "html";
 	labels: string[];
 	assignees: string[];
+	/** On the tracker, whatever its state here is. */
+	inProgress: boolean;
 	state:
 		| "new"
 		| "needs-info"
