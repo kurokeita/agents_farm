@@ -631,8 +631,6 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 
 **Unverified:** that a published GitHub pull request goes back to a draft with `gh pr ready --undo`, which is known from help text only. The Azure DevOps command was run on the scratch project.
 
-**Unverified:** that Azure DevOps lets a work item return to a Proposed category state.
-
 ### Setting a triage tag
 
 - The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags. None of the three asks for a confirm.
