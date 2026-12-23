@@ -187,38 +187,47 @@ export function InboxPanel({
 	onClose: () => void;
 	onOpen: OpenItem;
 }) {
-	return (
-		<Dialog.Root
-			open={open}
-			modal={!pinned}
-			disablePointerDismissal={pinned}
-			// Escape in another pane must not close a pinned inbox.
-			onOpenChange={(next) => !next && !pinned && onClose()}
-		>
-			<Dialog.Portal container={container}>
-				{!pinned && <Dialog.Backdrop className="pane-backdrop" />}
-				<Dialog.Popup
-					className={pinned ? "pane inbox pinned" : "pane inbox"}
-					// Only a page load opens it pinned, and that must not take the focus.
-					initialFocus={() =>
-						!pinned && (document.getElementById(openId(focusEntry)) ?? true)
-					}
+	const contents = (
+		<>
+			<div className="pane-actions">
+				{pinned ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
+				<Button
+					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
+					onClick={() => onPin(!pinned)}
 				>
-					<div className="pane-actions">
-						<Dialog.Title>Inbox</Dialog.Title>
-						<Button
-							className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
-							onClick={() => onPin(!pinned)}
-						>
-							{pinned ? "Unpin" : "Pin"}
-						</Button>
-					</div>
-					<InboxEntries entries={entries} onOpen={onOpen} />
-					<Button className="pixel-button" onClick={onClose}>
-						Close the inbox
-					</Button>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+					{pinned ? "Unpin" : "Pin"}
+				</Button>
+			</div>
+			<InboxEntries entries={entries} onOpen={onOpen} />
+			<Button className="pixel-button" onClick={onClose}>
+				Close the inbox
+			</Button>
+		</>
+	);
+	return (
+		<>
+			{pinned && (
+				// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
+				<aside className="pane inbox pinned" aria-label="Inbox" tabIndex={-1}>
+					{contents}
+				</aside>
+			)}
+			<Dialog.Root
+				open={open && !pinned}
+				onOpenChange={(next) => !next && onClose()}
+			>
+				<Dialog.Portal container={container}>
+					<Dialog.Backdrop className="pane-backdrop" />
+					<Dialog.Popup
+						className="pane inbox"
+						initialFocus={() =>
+							document.getElementById(openId(focusEntry)) ?? true
+						}
+					>
+						{!pinned && contents}
+					</Dialog.Popup>
+				</Dialog.Portal>
+			</Dialog.Root>
+		</>
 	);
 }

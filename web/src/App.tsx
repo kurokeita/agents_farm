@@ -114,6 +114,26 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				)}
 			</header>
 			<main ref={main} className="farm">
+				<InboxPanel
+					open={shownPanel === "inbox"}
+					pinned={inboxPinned}
+					onPin={(pinned) => {
+						pinInbox(pinned);
+						// Unpinned, it stays open over the farm.
+						setPanel(pinned ? null : "inbox");
+					}}
+					entries={inbox}
+					container={main}
+					focusEntry={lastOpened}
+					onClose={() => {
+						pinInbox(false);
+						setPanel(null);
+					}}
+					onOpen={(id, project, workItem) => {
+						setLastOpened(id);
+						navigate(`/projects/${project}/work-items/${workItem}`);
+					}}
+				/>
 				{!live && (
 					<div className="banner" role="status">
 						Reconnecting to the factory…
@@ -184,26 +204,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</a>
 				</footer>
 			</main>
-			<InboxPanel
-				open={inboxPinned || shownPanel === "inbox"}
-				pinned={inboxPinned}
-				onPin={(pinned) => {
-					pinInbox(pinned);
-					// Unpinned, it stays open over the farm.
-					setPanel(pinned ? null : "inbox");
-				}}
-				entries={inbox}
-				container={main}
-				focusEntry={lastOpened}
-				onClose={() => {
-					pinInbox(false);
-					setPanel(null);
-				}}
-				onOpen={(id, project, workItem) => {
-					setLastOpened(id);
-					navigate(`/projects/${project}/work-items/${workItem}`);
-				}}
-			/>
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}

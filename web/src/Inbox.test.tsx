@@ -248,8 +248,9 @@ test("a pinned inbox stays beside a farm that still works, also after a reload",
 	const seedBag = { name: /^Seed bag/ };
 	fireEvent.click(within(openInbox(1)).getByRole("button", pin));
 
-	const pinned = screen.getByRole("dialog", { name: "Inbox" });
+	const pinned = screen.getByRole("complementary", { name: "Inbox" });
 	expect(within(pinned).queryByRole("button", pin)).toBeNull();
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	fireEvent.keyDown(pinned, { key: "Escape" });
 	fireEvent.click(screen.getAllByRole("button", seedBag)[0]);
 	expect(await screen.findByRole("dialog", seedBag)).toBeVisible();
@@ -262,17 +263,33 @@ test("a pinned inbox stays beside a farm that still works, also after a reload",
 		expect(pane.getByRole("link", { name: "#7" })).toHaveFocus(),
 	);
 	fireEvent.click(pane.getByRole("button", { name: "Close" }));
-	const panel = within(await screen.findByRole("dialog", { name: "Inbox" }));
 
-	fireEvent.click(panel.getByRole("button", { name: "Unpin" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Unpin" }));
+	const panel = within(await screen.findByRole("dialog", { name: "Inbox" }));
 	expect(screen.queryByRole("button", seedBag)).toBeNull();
 	fireEvent.click(panel.getByRole("button", pin));
-	fireEvent.click(panel.getByRole("button", { name: "Close the inbox" }));
-	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	const close = { name: "Close the inbox" };
+	fireEvent.click(await screen.findByRole("button", close));
+	expect(screen.queryByRole("complementary")).toBeNull();
 
 	cleanup();
 	show([farewell]);
-	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(screen.queryByRole("complementary")).toBeNull();
+});
+
+test("the keyboard still reaches a pinned inbox after its work item closes", async () => {
+	show([farewell]);
+	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+	const open = await screen.findByRole("button", { name: /^Open #7/ });
+	open.focus();
+	fireEvent.click(open);
+	const pane = await screen.findByRole("dialog", { name: "Add a farewell" });
+	await waitFor(() =>
+		expect(pane).toContainElement(document.activeElement as HTMLElement),
+	);
+	fireEvent.click(within(pane).getByRole("button", { name: "Close" }));
+	await waitFor(() => expect(open).toHaveFocus());
+	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
 });
 
 test("the Inbox tab shows only its own work item's entries, with the same controls", async () => {
