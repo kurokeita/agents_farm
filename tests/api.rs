@@ -4277,6 +4277,17 @@ fn with_rev(mut recorded: Value, rev: i64) -> Value {
     recorded
 }
 
+fn with_pull_request(mut recorded: Value, number: i64) -> Value {
+    let url = format!(
+        "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f\
+         00000000-0000-0000-0000-000000000002%2f{number}"
+    );
+    recorded["items"]["value"][0]["relations"] = json!([
+        {"rel": "ArtifactLink", "url": url, "attributes": {"name": "Pull Request"}}
+    ]);
+    recorded
+}
+
 const CLAIM_AND_COMMIT: [&str; 4] = ["--assigned-to", "me", "--state", "Committed"];
 
 impl AzureRuns {
@@ -4329,12 +4340,7 @@ fn commands_in(prompt: &str) -> Vec<&str> {
 async fn a_planted_azure_devops_work_item_goes_through_every_stage_to_a_draft_pull_request() {
     let seed = azure_seed("New", "ready-for-agent", "");
     let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
-    let mut drafted = with_rev(azure_seed("Committed", "", "me"), 6);
-    let pull_request = "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f\
-        00000000-0000-0000-0000-000000000002%2f1";
-    drafted["items"]["value"][0]["relations"] = json!([
-        {"rel": "ArtifactLink", "url": pull_request, "attributes": {"name": "Pull Request"}}
-    ]);
+    let drafted = with_pull_request(with_rev(azure_seed("Committed", "", "me"), 6), 1);
     let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
     let link = format!("{AZURE_URL}/_git/agents-farm/pullrequest/1");
     let open = format!(
@@ -4345,7 +4351,7 @@ async fn a_planted_azure_devops_work_item_goes_through_every_stage_to_a_draft_pu
     let done = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
     let claude = working(json!({"draft-pr": {"run": open, "outcome": done}}));
     runs.put("drafted.json", &azure_run_scenario(&drafted, &[], &claude));
-    runs.put("scenario.json", &{
+    runs.farm.host.script(&{
         let writes = [
             az_update(&CLAIM_AND_COMMIT, &claimed),
             az_patch(4, &[set_tags("")], 200, &json!({})),
@@ -4591,7 +4597,7 @@ async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
             &azure_run_scenario(&after, &[patch], &json!({})),
         );
         let start = azure_run_scenario(&seed, &[claim], &json!({"run": end, "result": done()}));
-        runs.put("scenario.json", &start);
+        runs.farm.host.script(&start);
 
         assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
 
@@ -4607,17 +4613,6 @@ async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
 
 #[tokio::test]
 async fn each_move_writes_to_azure_devops_once() {
-    let pull_request = |recorded: Value, number: i64| {
-        let mut recorded = recorded;
-        let url = format!(
-            "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f\
-             00000000-0000-0000-0000-000000000002%2f{number}"
-        );
-        recorded["items"]["value"][0]["relations"] = json!([
-            {"rel": "ArtifactLink", "url": url, "attributes": {"name": "Pull Request"}}
-        ]);
-        recorded
-    };
     let publish = |id: &str, draft: &str| {
         let args = ["repos", "pr", "update", "--id", id, "--draft", draft];
         let written = json!(["--id", id, "--draft", draft]);
@@ -4649,12 +4644,12 @@ async fn each_move_writes_to_azure_devops_once() {
         ),
         (
             "publish",
-            pull_request(committed(), 1),
+            with_pull_request(committed(), 1),
             publish("1", "false"),
         ),
         (
             "unpublish",
-            pull_request(committed(), 2),
+            with_pull_request(committed(), 2),
             publish("2", "true"),
         ),
         ("send-back", committed(), patch(set_field("State", "New"))),
