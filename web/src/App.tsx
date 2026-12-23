@@ -42,13 +42,21 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
-	const [inboxPinned, setInboxPinned] = useState(
-		() => localStorage.getItem(INBOX_PINNED) !== null,
-	);
+	const [inboxPinned, setInboxPinned] = useState(() => {
+		try {
+			return localStorage.getItem(INBOX_PINNED) !== null;
+		} catch {
+			return false; // The browser blocks site data.
+		}
+	});
 	const pinInbox = (pinned: boolean) => {
-		if (pinned) localStorage.setItem(INBOX_PINNED, "true");
-		else localStorage.removeItem(INBOX_PINNED);
 		setInboxPinned(pinned);
+		try {
+			if (pinned) localStorage.setItem(INBOX_PINNED, "true");
+			else localStorage.removeItem(INBOX_PINNED);
+		} catch {
+			// The browser blocks site data, so the pin lasts until a reload.
+		}
 	};
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);

@@ -303,6 +303,16 @@ test("a pinned inbox waits for the first snapshot before it says that it is empt
 	expect(screen.getByText("Nothing waits on you.")).toBeVisible();
 });
 
+test("the inbox pins for the visit when the browser blocks site data", () => {
+	vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+		throw new DOMException("denied", "SecurityError");
+	});
+	show([farewell]);
+	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
+	fireEvent.click(screen.getByRole("button", { name: "Unpin" }));
+	expect(screen.queryByRole("complementary")).toBeNull();
+});
+
 test("a seed bag returns after a pinned inbox closes, but not after Open", async () => {
 	show([greeting]);
 	const seed = item({ number: 8, title: "A seed" });
