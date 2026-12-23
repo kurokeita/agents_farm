@@ -1277,7 +1277,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The factory has one waiting line for all farms.
 - When a farmhand frees up, the oldest request starts first, across every farm.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
-- Every agent takes a farmhand: the stage agents of triage, working and rework runs, a Retry stage agent, which reuses the farmhand its paused run holds, and the agent of a setup or teardown skill.
+- Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
@@ -1285,8 +1285,10 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A rework run or a teardown skill's agent started at the limit waits in the same line. The line serves the oldest request first, whatever its kind.
 - Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant. A Waiting run has no Pause.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
-- A paused run and a run with an open Question keep their farmhand and count against the farmhand limit.
-- Retry stage reuses the farmhand its paused run holds. It never waits in the line.
+- A run that pauses, for whatever reason, gives its farmhand back at once. It holds none and does not count against the farmhand limit.
+- A run with an open Question keeps its farmhand and counts against the limit, because its agent is still alive.
+- Resume and Retry stage take a free farmhand, which can be another one than before. When none is free they wait in the line, ahead of every waiting Plant.
+- Until the waiting line is built, Resume and Retry stage are refused when no farmhand is free. The run stays paused, with its Notice, its queued feedback and its session, so the dev can try again.
 - See Backend for how the line is stored.
 
 ### A stage that ends failed or blocked
@@ -1376,7 +1378,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **Run setup again** is an action in the detail pane. It reruns the setup entry that the worktree started with, which restarts the app. The dev then uses Retry stage.
 - It is offered on the newest working run whose worktree has a setup entry, when the work item has no live agent: the run is paused, stopped or finished. A run that is paused at its setup has Retry stage for it.
 - The run keeps its state and its stage. While the setup runs, the run shows as running at `setup`, and Plant, Start work and Retry stage of the work item are refused.
-- A setup skill's agent uses the farmhand that a paused run holds. For a run that is over it takes a free one, and it is refused when none is free.
+- A setup skill's agent takes a free farmhand, on a paused run and on a run that is over, and gives it back when the setup ends. It is refused when none is free.
 - A setup that fails here raises its own Notice and changes nothing else. See Inbox.
 - Pause ends the setup. Stop ends it too, and also ends a paused run.
 - A factory restart in the middle of it leaves the run as it was.
@@ -1566,7 +1568,7 @@ The SQLite file holds:
 - The instruction files ticked when the run started.
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
-- Each agent's session id and farmhand number.
+- Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
@@ -1621,7 +1623,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
-- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409, and so does `/retry` when no farmhand is free.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
@@ -1882,7 +1884,8 @@ The farm is the v1 view of a project.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
-- A bubble with a `!` above a plot means the run waits on the dev.
+- A bubble with a `!` above a plot means the run waits on the dev: it is paused, or its agent has an open Question.
+- The sign of a paused run says "paused" after the local state, as in "Triaging · paused", since no farmhand stands on its plot to show it.
 - A rework run that waits for a farmhand shows as waiting on its plot.
 - Clicking a plot's soil or its sign opens the detail pane for that work item.
 
@@ -1907,9 +1910,9 @@ The farm is the v1 view of a project.
 - A farmhand is an agent as the farm shows it. One farmhand per running agent works around and inside its plot.
 - The farmhand limit is one number for the whole factory, not one per farm.
 - See Run lifecycle for which agents take a farmhand, what counts against the limit and the waiting line.
-- A farmhand whose run is paused or waits on the dev stays on its plot and stands still.
+- A farmhand whose agent has an open Question stays on its plot and stands still.
 - A farmhand stays on its plot through a stage change, when the run hands straight on to the next stage's agent. There is no walk at every stage.
-- A farmhand leaves its plot when its agent ends with no next agent to take its place: the run finishes or is stopped, or a parallel group such as the reviewers ends and fewer agents follow it.
+- A farmhand leaves its plot when its agent ends with no next agent to take its place: the run pauses, finishes or is stopped, or a parallel group such as the reviewers ends and fewer agents follow it.
 - When a stage needs more agents than the stage before it, the extra farmhands walk in from the rest bed.
 - The scene never shows more farmhands than the limit.
 
@@ -1941,7 +1944,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The seed value is the farmhand's number, from 0 up to the limit. The look and its colors follow from that number alone, so no look is stored.
 - The factory gives each agent a free number when it starts, and stores the number with the agent. The agents of a run hand their number on through a stage change.
 - The factory gives out the number that got free last, so a farmhand still walking back is used first.
-- The snapshot carries the limit and one entry per busy farmhand: its number, project, work item, whether its run is paused or waits on the dev, and whether a Plant started it.
+- The snapshot carries the limit and one entry per busy farmhand: its number, project, work item, whether its agent waits on the dev, and whether it fetches the seed of a Plant. A paused run has no entry.
 
 - A hat alone must tell two farmhands apart. Every hat reads as distinct from every other hat at scene size.
 - The lists below are final. The dev settled them on a sheet that draws every hat and extra at scene size.
@@ -1965,13 +1968,13 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - A lane is a gap between plots in the four-per-row grid. Farmhands walk only in the lanes and never cross a plot.
 - A walk to a plot goes along a row lane, then a column lane, to the edge of the plot. The way back is the same route reversed.
-- When a run starts, a farmhand walks from the rest bed to the plot.
+- When a run starts, a farmhand walks from the rest bed to the plot. On a Resume or a Retry stage one does the same, without a stop at the seed bag.
 - A Plant walk has two legs: from the rest bed to the seed bag, where the farmhand takes the seed, then by the lanes to the plot. The farmhand plants the seed there, and creates the new plot first when the farm has no empty one.
 - The farmhand stops for 0.7 seconds at the seed bag, takes 1 second to build a new plot, top to bottom, and 0.8 seconds to plant. It holds the seed on the way to the plot and while it plants.
 - Until the seed is planted, its plot shows bare soil without a sign, and a new plot does not show before the farmhand starts to build it.
 - The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
 - A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
-- A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. The farmhand of a paused run, or of a run with an open Question, is the exception. See Run lifecycle.
+- A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. That includes a run that pauses. The farmhand of a run with an open Question is not free, because its agent has not ended. See Run lifecycle.
 - Farmhands may overlap each other in a lane.
 - A walking farmhand is drawn in front of the plot signs, since it is nearer to the viewer.
 - Every farmhand walks at the same speed, but no walk leg lasts longer than three seconds. On a longer leg the farmhand speeds up.

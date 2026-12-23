@@ -113,6 +113,8 @@ impl AppState {
         .expect("create tables");
         db.execute_batch(runs::RUNS_BY_TRACKER)
             .expect("tie runs to their tracker");
+        db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
+            .expect("free the farmhands of paused runs");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,

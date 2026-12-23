@@ -134,7 +134,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	);
 	expect(views).toMatchObject([
 		{ step: "summary", state: "Drafted" },
-		{ step: "simplify", state: "Working · no agent" },
+		{ step: "simplify", state: "Working · paused", waitingOnDev: true },
 		{ step: "verify", state: "Working · no agent" },
 		{ step: "verify", state: "Working · no agent" },
 		{ step: "drafted", state: "Drafted" },

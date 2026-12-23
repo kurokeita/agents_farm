@@ -67,6 +67,10 @@ pub const RUNS_BY_TRACKER: &str = "
     CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_run_per_tracker
         ON runs (project_id, tracker_url, work_item) WHERE state NOT IN ('stopped', 'finished');";
 
+/// Runs at each pause, and at the start for a file in which paused runs still have theirs.
+pub const PAUSED_HOLD_NO_FARMHAND: &str = "UPDATE agents SET farmhand = NULL
+    WHERE run_id IN (SELECT id FROM runs WHERE state = 'paused')";
+
 /// Narrows the runs of project `?1` to those of the Tracker URL it has now.
 const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
@@ -207,8 +211,8 @@ impl AppState {
         setups: &BTreeMap<(i64, i64), SetupAgain>,
     ) -> Vec<BusyFarmhand> {
         let mut busy = self.rows(
-            "SELECT DISTINCT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
-                OR EXISTS (SELECT 1 FROM inbox i WHERE i.run_id = r.id),
+            "SELECT DISTINCT a.farmhand, r.project_id, r.work_item,
+                EXISTS (SELECT 1 FROM inbox i WHERE i.run_id = r.id),
                 COALESCE(r.planted, 1)
              FROM agents a JOIN runs r ON r.id = a.run_id
              WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
@@ -223,17 +227,21 @@ impl AppState {
                 })
             },
         );
-        let planting = planting.iter().map(|(of, p)| (of, p.farmhand, p.planted));
-        let setups = setups
+        let asking = "SELECT agent_id FROM inbox WHERE kind = 'question'";
+        let asking: Vec<i64> = self.rows(asking, [], |r| r.get(0));
+        let planting = planting
             .iter()
-            .filter_map(|(of, setup)| Some((of, setup.farmhand?, false)));
-        for (&(project, work_item), farmhand, planted) in planting.chain(setups) {
+            .map(|(of, p)| (of, p.farmhand, false, p.planted));
+        let setups = setups.iter().filter_map(|(of, setup)| {
+            Some((of, setup.farmhand?, asking.contains(&setup.agent), false))
+        });
+        for (&(project, work_item), farmhand, waiting_on_dev, planted) in planting.chain(setups) {
             if busy.iter().all(|b| b.farmhand != farmhand) {
                 busy.push(BusyFarmhand {
                     farmhand,
                     project,
                     work_item,
-                    waiting_on_dev: false,
+                    waiting_on_dev,
                     planted,
                 });
             }
@@ -291,8 +299,8 @@ impl AppState {
         Ok(farmhand)
     }
 
-    /// Turns `run` into its new setup, with what ends that one early and whether the run is paused.
-    fn start_setup(&self, run: Run) -> Result<(Run, mpsc::UnboundedReceiver<Halt>, bool), Failure> {
+    /// Turns `run` into its new setup, with what ends that one early.
+    fn start_setup(&self, run: Run) -> Result<(Run, mpsc::UnboundedReceiver<Halt>), Failure> {
         let refused = |message: &str| refuse(StatusCode::CONFLICT, message);
         if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
             return Err(refused("The worktree of this run has no setup"));
@@ -326,15 +334,14 @@ impl AppState {
         }
         let farmhand = if run.setup(SetupKind::Skill).is_none() {
             None
-        } else if paused {
-            run.farmhand
         } else {
             Some(self.free_farmhand(&self.busy_with(&planting, &setups))?)
         };
         let stored = || {
             let db = self.db.lock().unwrap();
             let session_id = new_uuid(&db)?;
-            add_agent(&db, run.id, Stage::Setup, &session_id, farmhand)?;
+            // Without the farmhand: `setups` holds it, and a run that is retried must not count it.
+            add_agent(&db, run.id, Stage::Setup, &session_id, None)?;
             Ok((session_id, db.last_insert_rowid()))
         };
         let (session_id, agent) = stored().map_err(not_stored)?;
@@ -353,7 +360,7 @@ impl AppState {
             farmhand,
             ..run
         };
-        Ok((setup, commands, paused))
+        Ok((setup, commands))
     }
 
     /// By work item number, each with the local state it gives.
@@ -615,32 +622,44 @@ impl AppState {
         self.run(*last.first()?)
     }
 
-    /// Gives a paused run its next agent. Returns whether that agent resumes the session of the
-    /// one before and the prompt that one never got to, or `None` when the run is not paused.
-    fn start_retry(&self, run: &Run) -> rusqlite::Result<Option<(bool, Option<String>)>> {
+    /// Gives a paused run its next agent, on a farmhand that is not among the `busy` ones. Returns
+    /// whether that agent resumes the session of the one before and the prompt that one never got to.
+    fn start_retry(
+        &self,
+        run: &Run,
+        busy: &[BusyFarmhand],
+    ) -> Result<(bool, Option<String>), Failure> {
         let mut db = self.db.lock().unwrap();
-        let tx = db.transaction()?;
-        if !take_paused(&tx, run.id)? {
-            return Ok(None);
+        let tx = db.transaction().map_err(not_stored)?;
+        if !take_paused(&tx, run.id).map_err(not_stored)? {
+            return Err(not_now());
         }
-        // An agent that was interrupted or asking had not failed. A session holds something once one
-        // of its agents began, and an agent shares it only with those it resumed.
-        let sql = "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
-                OR EXISTS (SELECT 1 FROM agents e
-                    WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
-             FROM agents a WHERE id = ?1";
-        let (resume, unread): (bool, Option<String>) =
-            tx.query_row(sql, [run.agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let resume = resume && run.stage != Stage::Setup;
-        let session_id = if resume {
-            run.session_id.clone()
-        } else {
-            new_uuid(&tx)?
+        // A refusal rolls back, so the run stays paused.
+        let farmhand = self.free_farmhand(busy)?;
+        let stored = || {
+            // An agent that was interrupted or asking had not failed. A session holds something once
+            // one of its agents began, and an agent shares it only with those it resumed.
+            let sql =
+                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
+                    OR EXISTS (SELECT 1 FROM agents e
+                        WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+                 FROM agents a WHERE id = ?1";
+            let (resume, unread): (bool, Option<String>) =
+                tx.query_row(sql, [run.agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let resume = resume && run.stage != Stage::Setup;
+            let session_id = if resume {
+                run.session_id.clone()
+            } else {
+                new_uuid(&tx)?
+            };
+            add_agent(&tx, run.id, run.stage, &session_id, Some(farmhand))?;
+            // This farmhand fetches no seed.
+            tx.execute("UPDATE runs SET planted = 0 WHERE id = ?1", [run.id])?;
+            inbox::delete_notices_of(&tx, run.id)?;
+            tx.commit()?;
+            Ok((resume, unread))
         };
-        add_agent(&tx, run.id, run.stage, &session_id, run.farmhand)?;
-        inbox::delete_notices_of(&tx, run.id)?;
-        tx.commit()?;
-        Ok(Some((resume, unread)))
+        stored().map_err(not_stored)
     }
 
     fn set_interrupted(&self, agent: i64, unread_prompt: Option<&str>) -> rusqlite::Result<()> {
@@ -657,10 +676,13 @@ impl AppState {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute("UPDATE runs SET state = 'paused' WHERE id = ?1", [run.id])?;
+        tx.execute(PAUSED_HOLD_NO_FARMHAND, [])?;
         if let Some((reason, body)) = notice {
             inbox::insert_notice(&tx, &run.asker(), reason.name(), body)?;
         }
-        tx.commit()
+        tx.commit()?;
+        self.freed_farmhands.lock().unwrap().extend(run.farmhand);
+        Ok(())
     }
 
     /// `state` is stopped or finished. `summary` goes to the dev as a Notice.
@@ -1292,12 +1314,12 @@ pub async fn retry(
 ) -> Result<Json<Value>, Failure> {
     let before = run_or_404(&state, id)?;
     let (resume, unread) = {
+        let planting = state.planting.lock().unwrap();
         let setups = state.setups.lock().unwrap();
         if setups.contains_key(&(before.project.id, before.number)) {
             return Err(being_set_up());
         }
-        let retried = state.start_retry(&before).map_err(not_stored)?;
-        retried.ok_or_else(not_now)?
+        state.start_retry(&before, &state.busy_with(&planting, &setups))?
     };
     let run = run_or_404(&state, id)?;
     let mut prompt = if let Some(unread) = unread {
@@ -1329,9 +1351,9 @@ pub async fn set_up_again(
         let message = "The worktree is gone. The next run of the work item cuts it again";
         return Err(refuse(StatusCode::CONFLICT, message));
     }
-    let (setup, commands, paused) = state.start_setup(run)?;
+    let (setup, commands) = state.start_setup(run)?;
     poll::refresh(&state, setup.project.id);
-    tokio::spawn(run_setup_again(state, setup, commands, paused));
+    tokio::spawn(run_setup_again(state, setup, commands));
     Ok(Json(json!({})))
 }
 
@@ -1339,7 +1361,6 @@ async fn run_setup_again(
     state: Arc<AppState>,
     setup: Run,
     mut commands: mpsc::UnboundedReceiver<Halt>,
-    paused: bool,
 ) {
     let mut halts = vec![];
     let prompt = stage_prompt(&state, &setup);
@@ -1366,10 +1387,7 @@ async fn run_setup_again(
     };
     let of = (setup.project.id, setup.number);
     state.setups.lock().unwrap().remove(&of);
-    if !paused {
-        let mut freed = state.freed_farmhands.lock().unwrap();
-        freed.extend(setup.farmhand);
-    }
+    state.freed_farmhands.lock().unwrap().extend(setup.farmhand);
     poll::refresh(&state, setup.project.id);
     for halt in halts {
         let _ = halt.done.send(result.clone());
