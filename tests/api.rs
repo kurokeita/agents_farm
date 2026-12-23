@@ -4851,6 +4851,27 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
 }
 
 #[tokio::test]
+async fn a_run_start_writes_nothing_on_a_work_item_that_was_taken_while_the_worktree_was_cut() {
+    let mut seen = azure_run_scenario(&azure_seed("New", "", ""), &[], &json!({}));
+    let whose = format!("({IN_SPRINT}) AND [System.Id] = {SEED} AND [System.AssignedTo] = @Me");
+    for call in seen["az"].as_array_mut().unwrap() {
+        let query = call["stdin"]["query"].as_str().unwrap_or_default();
+        if query.contains(&whose) {
+            *call = then(call.clone(), "taken.json");
+        }
+    }
+    let runs = AzureRuns::start(seen).await;
+    let taken = with_rev(azure_seed("New", "", "Someone Else"), 4);
+    runs.put("taken.json", &azure_run_scenario(&taken, &[], &json!({})));
+
+    let (status, body) = runs.command("work", &run_settings()).await;
+
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(runs.writes(), [json!(null); 0]);
+    assert_eq!((runs.worktrees(), runs.branches()), (0, String::new()));
+}
+
+#[tokio::test]
 async fn a_work_item_that_left_the_scope_gets_no_run_and_no_move() {
     let mut scenario = azure_run_scenario(&azure_seed("New", "", ""), &[], &json!({}));
     let calls = scenario["az"].as_array_mut().unwrap();

@@ -902,16 +902,15 @@ async fn prepare_run(
     let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
-    let item = tracker
-        .read_one(number, on_board)
-        .await
-        .map_err(failed)?
-        .filter(|item| item.can_start(triages))
-        .ok_or_else(|| {
+    let read_startable = async || {
+        let item = tracker.read_one(number, on_board).await.map_err(failed)?;
+        item.filter(|item| item.can_start(triages)).ok_or_else(|| {
             let done = if triages { "triaged" } else { "worked on" };
             let message = format!("#{number} cannot be {done} in its present state");
             refuse(StatusCode::CONFLICT, message)
-        })?;
+        })
+    };
+    let mut item = read_startable().await?;
     let worktree = worktree_of(state, project.id, &tracker, number, stage);
     let earlier = if triages {
         None
@@ -964,7 +963,10 @@ async fn prepare_run(
     };
     let mut written = StartWrites::default();
     let started = async {
-        tracker.start_writes(&item, triages, &mut written).await?;
+        // Again, since the fetch before the cut can take long enough for someone to take the item.
+        item = read_startable().await?;
+        let writes = tracker.start_writes(&item, triages, &mut written);
+        writes.await.map_err(failed)?;
         let id = state
             .add_run(
                 &project,
@@ -974,8 +976,9 @@ async fn prepare_run(
                 written.claimed,
                 planting,
             )
-            .map_err(|e| format!("could not store the run: {e}"))?;
-        state.run(id).ok_or("could not read the stored run".into())
+            .map_err(|e| failed(format!("could not store the run: {e}")))?;
+        let unreadable = || failed("could not read the stored run".into());
+        state.run(id).ok_or_else(unreadable)
     }
     .await;
     match started {
@@ -986,7 +989,7 @@ async fn prepare_run(
                 let branch = branch.filter(|_| new_branch);
                 undo_cut(&project.clone_path, &worktree, branch).await;
             }
-            Err(failed(e))
+            Err(e)
         }
     }
 }
