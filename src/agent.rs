@@ -309,10 +309,7 @@ pub async fn converse(
     };
     match outcome {
         Some(outcome) => outcome,
-        None if deadline.is_some() => Ok(Some(Outcome::new(
-            Status::Interrupted,
-            "The dev interrupted the agent.",
-        ))),
+        None if deadline.is_some() => Ok(Some(Outcome::interrupted())),
         None => Err(format!("the agent ended with no result: {exit}")),
     }
 }

@@ -2672,6 +2672,30 @@ async fn a_pause_that_comes_as_a_stage_gets_done_holds_the_next_one_back() {
 }
 
 #[tokio::test]
+async fn a_pause_as_the_turn_ends_without_a_report_keeps_the_session() {
+    let farm = TriageFarm::held(json!({})).await;
+    let pause = format!(
+        "curl -s -m 0.4 -X POST -H 'content-type: application/json' -d '{{}}' {}/api/runs/1/pause || true",
+        farm.host.base
+    );
+    farm.host.script(&TriageFarm::held_scenario(
+        json!({"implement": {"run": pause, "outcome": null}}),
+    ));
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("paused").await;
+
+    let poll = farm.until("working", true).await;
+    assert_eq!(poll["runs"][TRIAGED.to_string()][0]["interrupted"], true);
+    farm.inbox_of(0).await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    wait_for(|| farm.host.calls("claude").len() == 3).await;
+    let agents = farm.host.calls("claude");
+    let session = option_value(&agents[1], "--session-id");
+    assert_eq!(option_value(&agents[2], "--resume"), session);
+}
+
+#[tokio::test]
 async fn a_working_run_with_tracker_writes_off_gets_done_without_a_pull_request() {
     let decided = json!({"status": "done", "summary": "Would open it."});
     let farm = TriageFarm::held(json!({"draft-pr": {"outcome": decided}})).await;

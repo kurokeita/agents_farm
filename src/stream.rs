@@ -39,6 +39,10 @@ impl Outcome {
             pull_request: None,
         }
     }
+
+    pub fn interrupted() -> Outcome {
+        Outcome::new(Status::Interrupted, "The dev interrupted the agent.")
+    }
 }
 
 #[derive(Serialize, PartialEq, Debug)]

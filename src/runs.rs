@@ -1137,6 +1137,9 @@ async fn run_agent(
         }
         match result? {
             Some(outcome) => Ok(outcome),
+            None if halted.load(Ordering::Relaxed) && !files.report.exists() => {
+                Ok(Outcome::interrupted())
+            }
             None if run.stage.is_read_only() => Err("the agent ended with no outcome".into()),
             None => reported(run.stage, &files.report, writes),
         }
