@@ -47,8 +47,8 @@ impl Outcome {
     pub fn missing_skill(skill: &str) -> Outcome {
         let summary = format!(
             "The agent did not load the skill `{skill}`, which this stage needs, so the factory \
-             ended it before it began. Install or enable the skill for this project, then retry \
-             the stage."
+             ended it before it began. Make sure that Claude Code loads the skill in the run's own \
+             worktree, then retry the stage."
         );
         Outcome::new(Status::MissingSkill, summary)
     }
