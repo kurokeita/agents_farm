@@ -294,10 +294,12 @@ impl AppState {
         if at_work || planting.contains_key(&of) {
             return Err(refused("A run of this work item is at work"));
         }
-        let farmhand = match run.farmhand.filter(|_| paused) {
-            _ if run.setup(SetupKind::Skill).is_none() => None,
-            Some(held) => Some(held),
-            None => Some(self.free_farmhand(&self.busy_with(&planting, &setups))?),
+        let farmhand = if run.setup(SetupKind::Skill).is_none() {
+            None
+        } else if paused {
+            run.farmhand
+        } else {
+            Some(self.free_farmhand(&self.busy_with(&planting, &setups))?)
         };
         let stored = || {
             let db = self.db.lock().unwrap();
