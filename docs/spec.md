@@ -708,7 +708,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 4 | Push to a branch other than the run's own |
 | 5 | Delete a remote branch |
 | 6 | Resolve a review thread |
-| 7 | Publish a pull request |
+| 7 | Publish a pull request, or turn a published one back into a draft |
 
 - While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. See Backend.
 - Every stage prompt states the same rules.

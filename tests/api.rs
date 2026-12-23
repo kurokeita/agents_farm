@@ -1850,6 +1850,7 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
         "Bash(gh api *resolveReviewThread*)",
         "Bash(gh pr ready *)",
     ] {
+        "Bash(gh api *convertPullRequestToDraft*)",
         assert!(args.contains(&denied), "{denied}");
     }
 
