@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::moves::Action;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Issue {
@@ -95,6 +93,17 @@ pub enum State {
     Done,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    ReadyForAgent,
+    ReadyForHuman,
+    New,
+    Publish,
+    Unpublish,
+    SendBack,
+}
+
 pub const READY_FOR_AGENT: &str = "ready-for-agent";
 pub const READY_FOR_HUMAN: &str = "ready-for-human";
 const READY_TAGS: [&str; 2] = [READY_FOR_AGENT, READY_FOR_HUMAN];
@@ -158,22 +167,26 @@ impl WorkItem {
 
     /// Where a move takes the work item, from tracker facts alone. `None` when it does not apply.
     pub fn target_of(&self, action: Action) -> Option<State> {
-        let ready = matches!(self.state, State::ReadyForAgent | State::ReadyForHuman);
-        let seed = ready || matches!(self.state, State::New | State::NeedsInfo);
-        let in_progress = matches!(self.state, State::Working | State::NeedsInfo);
-        let (applies, target) = match action {
-            Action::ReadyForAgent => (seed, State::ReadyForAgent),
-            Action::ReadyForHuman => (seed, State::ReadyForHuman),
-            Action::New => (ready, self.with_no_ready_tag(self.assignees.len())),
-            Action::Publish => (self.state == State::Drafted, State::ReadyForMerge),
-            Action::Unpublish => (self.state == State::ReadyForMerge, State::Drafted),
-            Action::SendBack => (
-                in_progress && self.owner == Owner::Mine,
-                self.with_no_ready_tag(self.assignees.len().saturating_sub(1)),
-            ),
-        };
-        let stays = self.state == target && action != Action::SendBack;
-        (applies && !stays && self.owner != Owner::Other).then_some(target)
+        if self.owner == Owner::Other {
+            return None;
+        }
+        Some(match (action, self.state) {
+            (Action::ReadyForAgent, State::New | State::NeedsInfo | State::ReadyForHuman) => {
+                State::ReadyForAgent
+            }
+            (Action::ReadyForHuman, State::New | State::NeedsInfo | State::ReadyForAgent) => {
+                State::ReadyForHuman
+            }
+            (Action::New, State::ReadyForAgent | State::ReadyForHuman) => {
+                self.with_no_ready_tag(self.assignees.len())
+            }
+            (Action::Publish, State::Drafted) => State::ReadyForMerge,
+            (Action::Unpublish, State::ReadyForMerge) => State::Drafted,
+            (Action::SendBack, State::Working | State::NeedsInfo) if self.owner == Owner::Mine => {
+                self.with_no_ready_tag(self.assignees.len() - 1)
+            }
+            _ => return None,
+        })
     }
 
     fn with_no_ready_tag(&self, assignees: usize) -> State {

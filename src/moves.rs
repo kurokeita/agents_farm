@@ -12,18 +12,7 @@ use crate::poll::{self, Tracker};
 use crate::projects::{AppState, Failure, gh, refuse};
 use crate::runs::RELEASE;
 use crate::tracker_writes;
-use crate::work_items::{READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem};
-
-#[derive(Deserialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Action {
-    ReadyForAgent,
-    ReadyForHuman,
-    New,
-    Publish,
-    Unpublish,
-    SendBack,
-}
+use crate::work_items::{Action, READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem};
 
 #[derive(Deserialize)]
 pub struct Move {
