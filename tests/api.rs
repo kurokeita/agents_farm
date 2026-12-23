@@ -288,6 +288,21 @@ async fn nothing_is_written_into_the_clone() {
 }
 
 #[tokio::test]
+async fn an_origin_on_the_ssh_port_of_github_is_on_github() {
+    let origin = "ssh://git@ssh.github.com:443/acme/widgets.git";
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some(origin)),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+
+    let (status, body) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["warning"], Value::Null);
+}
+
+#[tokio::test]
 async fn a_token_in_the_origin_remote_is_not_stored() {
     let origin = "https://x-access-token:s3cret@github.com/acme/widgets.git";
     let (data, clone) = (

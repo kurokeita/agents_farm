@@ -228,12 +228,19 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
         None => url.split_once('@')?.1.split_once(':')?,
     };
     let host = host.rsplit('@').next()?.to_lowercase();
+    let host = host.split(':').next()?;
+    // GitHub's SSH over the HTTPS port.
+    let host = if host == "ssh.github.com" {
+        "github.com"
+    } else {
+        host
+    };
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.split('/');
     let (owner, repo) = (parts.next()?, parts.next()?);
     (!host.is_empty() && !owner.is_empty() && !repo.is_empty() && parts.next().is_none())
-        .then(|| (host, format!("{owner}/{repo}")))
+        .then(|| (host.into(), format!("{owner}/{repo}")))
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
