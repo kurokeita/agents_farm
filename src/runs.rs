@@ -265,10 +265,11 @@ impl AppState {
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
         project.tracker_url = tracker_url;
+        let tracker = Tracker::of(&project.tracker_url).ok()?;
         Some(Run {
             id,
-            tracker: Tracker::of(&project.tracker_url).ok()?,
-            worktree: triage_worktree(self, project.id, number),
+            worktree: triage_worktree(self, project.id, &tracker, number),
+            tracker,
             project,
             number,
             claimed,
@@ -358,8 +359,10 @@ fn new_session_id(db: &Connection) -> rusqlite::Result<String> {
     Ok(uuid_v4(&hex))
 }
 
-fn triage_worktree(state: &AppState, project: i64, number: i64) -> PathBuf {
-    let name = format!("triage-{project}-{number}");
+/// Names the repo too: a run outlives a change of its project's Tracker URL.
+fn triage_worktree(state: &AppState, project: i64, tracker: &Tracker, number: i64) -> PathBuf {
+    let repo = tracker.repo().replace('/', "_");
+    let name = format!("triage-{project}-{repo}-{number}");
     state.data_dir.join("worktrees").join(name)
 }
 
@@ -455,7 +458,7 @@ async fn start_triage(
             let message = format!("#{number} is not a seed that can be triaged");
             refuse(StatusCode::CONFLICT, message)
         })?;
-    let worktree = triage_worktree(state, project.id, number);
+    let worktree = triage_worktree(state, project.id, &tracker, number);
     cut_worktree(&project.clone_path, &worktree)
         .await
         .map_err(failed)?;

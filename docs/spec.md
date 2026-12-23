@@ -1555,7 +1555,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Run files are plain files in the data folder.
 - Each run has one folder: `runs/<run id>`.
 - Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`.
-- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<work item number>`, a detached checkout of the remote's default branch.
+- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch.
 - See Agent runner for what the host writes to the stream log.
 - The outcome file path that the host gives an agent points into the run's folder, outside the worktree.
 - The clip of a run is kept as a run file. The detail pane plays it from there.

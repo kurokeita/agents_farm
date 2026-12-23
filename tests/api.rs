@@ -885,6 +885,38 @@ async fn a_new_tracker_url_leaves_the_runs_of_the_old_one_behind() {
     assert_eq!(busy_farmhands(&farm.host).await, TriageFarm::farmhand(true));
 }
 
+#[tokio::test]
+async fn runs_of_two_trackers_on_the_same_number_keep_their_own_worktrees() {
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let mut scenario = triage_scenario(seed, &[], json!({"until": "/never"}));
+    let ours = scenario["gh"].to_string();
+    let theirs = ours
+        .replace("owner=kurokeita", "owner=acme")
+        .replace("name=agents_farm", "name=widgets")
+        .replace("kurokeita/agents_farm", "acme/widgets");
+    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
+    scenario["gh"].as_array_mut().unwrap().extend(theirs);
+    let farm = TriageFarm::start(&scenario).await;
+    assert_eq!(farm.plant().await.0, 200);
+    wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    let clone = farm.clone.path();
+    let local = farm.remote.path().to_str().unwrap();
+    let url = "https://github.com/acme/widgets";
+    git(clone, &["remote", "set-url", "origin", url]);
+    let (status, body) = edit_project(&farm.host, 1, clone, url).await;
+    assert_eq!(status, 200, "{body}");
+    git(clone, &["remote", "set-url", "origin", local]);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let (status, body) = farm.plant().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(farm.worktrees(), 2);
+
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    assert_eq!(farm.worktrees(), 1, "the live run keeps its own");
+}
+
 const TRIAGED: u64 = 41;
 const CLAIM: &str = "--add-assignee @me";
 const RELEASE: &str = "--remove-assignee @me";
@@ -1914,10 +1946,9 @@ async fn plant_replaces_a_leftover_worktree() {
     for registered in [true, false] {
         let claude = json!({"result": done()});
         let farm = TriageFarm::claimed(claude).await;
-        let left = farm
-            .data
-            .path()
-            .join(format!("worktrees/triage-1-{TRIAGED}"));
+        let left = farm.data.path().join(format!(
+            "worktrees/triage-1-kurokeita_agents_farm-{TRIAGED}"
+        ));
         if registered {
             let path = left.to_str().unwrap();
             git(farm.clone.path(), &["worktree", "add", "--detach", path]);
