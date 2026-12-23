@@ -25,6 +25,7 @@ mod poll;
 mod processes;
 mod projects;
 mod runs;
+mod setup;
 mod stages;
 mod stream;
 mod tracker_writes;
@@ -164,6 +165,7 @@ async fn main() {
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))
         .route("/api/runs/{id}/retry", post(runs::retry))
+        .route("/api/runs/{id}/setup", post(runs::set_up_again))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))

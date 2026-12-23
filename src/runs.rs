@@ -13,12 +13,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{self, Spawn};
 use crate::branch;
-use crate::inbox::{self, Asker, RUN_FINISHED};
+use crate::inbox::{self, Asker, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, PollResult, Repo, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, FARMHAND_LIMIT, Failure, Project, Settings, host_and_path, refuse, run_command,
+    AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, host_and_path, refuse,
+    run_command,
 };
+use crate::setup;
 use crate::stages::{self, Stage, Work};
 use crate::stream::{Event, Outcome, Status};
 use crate::tracker_writes;
@@ -38,7 +40,8 @@ pub const TABLES: &str = "
         settings TEXT,
         planted INTEGER,
         clone_path TEXT,
-        repo_url TEXT
+        repo_url TEXT,
+        port INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY,
@@ -77,12 +80,23 @@ pub struct Planting {
     planted: bool,
 }
 
-/// A run with its latest agent.
+/// A setup beside a run that is paused or over. The stored run keeps its state, so a restart in
+/// the middle finds it as it was.
+#[derive(Clone, Copy)]
+pub struct SetupAgain {
+    run: i64,
+    agent: i64,
+    /// `None` for a script.
+    farmhand: Option<i64>,
+}
+
+/// A run with the latest agent of its stage.
 struct Run {
     id: i64,
     stage: Stage,
     /// `None` for a triage run.
     branch: Option<String>,
+    port: Option<i64>,
     /// With the tracker and the settings that the run started with.
     project: Project,
     tracker: Repo,
@@ -107,6 +121,11 @@ impl Run {
 
     fn issue_url(&self) -> String {
         format!("{}/issues/{}", self.project.tracker_url, self.number)
+    }
+
+    fn setup(&self, kind: SetupKind) -> Option<&str> {
+        let setup = self.project.settings.worktree_setup.as_ref();
+        setup.filter(|s| s.kind == kind).map(|s| s.name.as_str())
     }
 }
 
@@ -138,6 +157,8 @@ pub struct ListedRun {
     /// By the dev's Pause or Stop, so a paused run goes on with Resume, not with Retry stage.
     interrupted: bool,
     last_event_at: Option<u64>,
+    /// Where the app of its worktree runs. `None` without a worktree setup, which starts the app.
+    port: Option<i64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
 }
@@ -158,10 +179,15 @@ fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
 
 impl AppState {
     pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
-        self.busy_with(&self.planting.lock().unwrap())
+        let planting = self.planting.lock().unwrap();
+        self.busy_with(&planting, &self.setups.lock().unwrap())
     }
 
-    fn busy_with(&self, planting: &BTreeMap<(i64, i64), Planting>) -> Vec<BusyFarmhand> {
+    fn busy_with(
+        &self,
+        planting: &BTreeMap<(i64, i64), Planting>,
+        setups: &BTreeMap<(i64, i64), SetupAgain>,
+    ) -> Vec<BusyFarmhand> {
         let mut busy = self.rows(
             "SELECT DISTINCT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
                 OR EXISTS (SELECT 1 FROM inbox i WHERE i.run_id = r.id),
@@ -179,10 +205,11 @@ impl AppState {
                 })
             },
         );
-        for (&(project, work_item), planting) in planting {
-            let Planting {
-                farmhand, planted, ..
-            } = *planting;
+        let planting = planting.iter().map(|(of, p)| (of, p.farmhand, p.planted));
+        let setups = setups
+            .iter()
+            .filter_map(|(of, setup)| Some((of, setup.farmhand?, false)));
+        for (&(project, work_item), farmhand, planted) in planting.chain(setups) {
             if busy.iter().all(|b| b.farmhand != farmhand) {
                 busy.push(BusyFarmhand {
                     farmhand,
@@ -208,26 +235,93 @@ impl AppState {
         };
         let planted = !has_plot(&self.polls.lock().unwrap());
         let mut planting = self.planting.lock().unwrap();
-        let busy = self.busy_with(&planting);
+        let setups = self.setups.lock().unwrap();
+        if setups.contains_key(&(project_id, number)) {
+            return Err(being_set_up());
+        }
         if planting.contains_key(&(project_id, number))
             || self.unfinished_runs(project_id).contains_key(&number)
         {
             let message = format!("#{number} already has an unfinished run");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let mut freed = self.freed_farmhands.lock().unwrap();
-        let farmhand = next_farmhand(&busy, &freed).ok_or_else(|| {
-            let message = format!("all {FARMHAND_LIMIT} farmhands are busy");
-            refuse(StatusCode::CONFLICT, message)
-        })?;
-        freed.retain(|f| *f != farmhand);
         let taken = Planting {
-            farmhand,
+            farmhand: self.free_farmhand(&self.busy_with(&planting, &setups))?,
             state: stage.work_item_state(),
             planted,
         };
         planting.insert((project_id, number), taken);
         Ok(taken)
+    }
+
+    fn free_farmhand(&self, busy: &[BusyFarmhand]) -> Result<i64, Failure> {
+        let mut freed = self.freed_farmhands.lock().unwrap();
+        let farmhand = next_farmhand(busy, &freed).ok_or_else(|| {
+            let message = format!("all {FARMHAND_LIMIT} farmhands are busy");
+            refuse(StatusCode::CONFLICT, message)
+        })?;
+        freed.retain(|f| *f != farmhand);
+        Ok(farmhand)
+    }
+
+    /// Turns `run` into its new setup, with what ends that one early and whether the run is paused.
+    fn start_setup(&self, run: Run) -> Result<(Run, mpsc::UnboundedReceiver<Halt>, bool), Failure> {
+        let refused = |message: &str| refuse(StatusCode::CONFLICT, message);
+        if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
+            return Err(refused("The worktree of this run has no setup"));
+        }
+        if !run.worktree.exists() {
+            let message = "The worktree is gone. The next run of the work item cuts it again";
+            return Err(refused(message));
+        }
+        let of = (run.project.id, run.number);
+        let planting = self.planting.lock().unwrap();
+        let mut setups = self.setups.lock().unwrap();
+        if setups.contains_key(&of) {
+            return Err(being_set_up());
+        }
+        let sql = "SELECT r.state = 'paused', EXISTS (SELECT 1 FROM runs o
+                WHERE o.project_id = r.project_id AND o.tracker_url = r.tracker_url
+                    AND o.work_item = r.work_item AND o.state NOT IN ('stopped', 'finished')
+                    AND (o.id != r.id OR o.state = 'running'))
+             FROM runs r WHERE r.id = ?1";
+        let (paused, at_work): (bool, bool) = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(sql, [run.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(not_stored)?;
+        if at_work || planting.contains_key(&of) {
+            return Err(refused("A run of this work item is at work"));
+        }
+        let farmhand = match run.farmhand.filter(|_| paused) {
+            _ if run.setup(SetupKind::Skill).is_none() => None,
+            Some(held) => Some(held),
+            None => Some(self.free_farmhand(&self.busy_with(&planting, &setups))?),
+        };
+        let stored = || {
+            let db = self.db.lock().unwrap();
+            let session_id = new_session_id(&db)?;
+            add_agent(&db, run.id, Stage::Setup, &session_id, farmhand)?;
+            Ok((session_id, db.last_insert_rowid()))
+        };
+        let (session_id, agent) = stored().map_err(not_stored)?;
+        let again = SetupAgain {
+            run: run.id,
+            agent,
+            farmhand,
+        };
+        setups.insert(of, again);
+        let (sender, commands) = mpsc::unbounded_channel();
+        self.halts.lock().unwrap().insert(run.id, sender);
+        let setup = Run {
+            stage: Stage::Setup,
+            agent,
+            session_id,
+            farmhand,
+            ..run
+        };
+        Ok((setup, commands, paused))
     }
 
     /// By work item number, each with the local state it gives.
@@ -260,23 +354,32 @@ impl AppState {
         for (run, stage) in reached {
             stages.entry(run).or_default().push(stage);
         }
+        let setups = self.setups.lock().unwrap().clone();
         let rows = self.rows(
             &format!(
-                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL
-                 FROM runs r JOIN agents a ON a.run_id = r.id
+                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL,
+                    CASE WHEN json_extract(r.settings, '$.worktreeSetup') IS NOT NULL
+                        THEN r.port END
+                 FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
                  WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
                  GROUP BY r.id ORDER BY r.id DESC"
             ),
             [project_id],
             |r| {
-                let (id, agent) = (r.get(1)?, r.get(4)?);
+                let id = r.get(1)?;
+                let again = setups.values().find(|setup| setup.run == id);
+                let (stage, state, agent) = match again {
+                    Some(setup) => (Stage::Setup.name().into(), "running".into(), setup.agent),
+                    None => (r.get(2)?, r.get(3)?, r.get(4)?),
+                };
                 let run = ListedRun {
                     id,
-                    stage: r.get(2)?,
-                    state: r.get(3)?,
+                    stage,
+                    state,
                     agent,
                     interrupted: r.get(5)?,
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
+                    port: r.get(6)?,
                     stages: stages.remove(&id).unwrap_or_default(),
                 };
                 Ok((r.get(0)?, run))
@@ -312,14 +415,29 @@ impl AppState {
         )
     }
 
+    /// Free now, and no other worktree's: the app of a kept one may be down for the moment.
+    fn free_port(&self) -> Result<i64, String> {
+        let taken = "SELECT port FROM runs WHERE port IS NOT NULL";
+        let taken: Vec<i64> = self.rows(taken, [], |r| r.get(0));
+        loop {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .and_then(|listener| listener.local_addr())
+                .map_err(|e| format!("could not find a free port: {e}"))?
+                .port();
+            if !taken.contains(&port.into()) {
+                return Ok(port.into());
+            }
+        }
+    }
+
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
-    /// the process dies at once.
+    /// the process dies at once. `work` is the branch and the port of a working run.
     fn add_run(
         &self,
         project: &Project,
         work_item: i64,
         stage: Stage,
-        branch: Option<&str>,
+        work: Option<&(String, i64)>,
         claimed: bool,
         planting: Planting,
     ) -> rusqlite::Result<i64> {
@@ -327,19 +445,20 @@ impl AppState {
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url, branch,
-                settings, planted, clone_path, repo_url)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                settings, planted, clone_path, repo_url, port)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 project.id,
                 work_item,
                 stage.name(),
                 claimed,
                 project.tracker_url,
-                branch,
+                work.map(|(branch, _)| branch),
                 json!(project.settings).to_string(),
                 planting.planted,
                 project.clone_path,
                 project.repo_url,
+                work.map(|(_, port)| port),
             ],
         )?;
         let run = tx.last_insert_rowid();
@@ -369,8 +488,12 @@ impl AppState {
 
     /// The outcome of the stage before the one the run is in.
     fn previous_outcome(&self, run: &Run) -> Option<Outcome> {
+        if run.stage == Stage::Setup {
+            return None;
+        }
         let agent = self.db.lock().unwrap().query_row(
-            "SELECT id FROM agents WHERE run_id = ?1 AND stage != ?2 ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM agents WHERE run_id = ?1 AND stage NOT IN (?2, 'setup')
+             ORDER BY id DESC LIMIT 1",
             params![run.id, run.stage.name()],
             |r| r.get(0),
         );
@@ -380,20 +503,20 @@ impl AppState {
 
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool, i64, String, Option<i64>);
-        type OfTheRun = (Stage, Option<String>, Option<String>);
+        type OfTheRun = (Stage, Option<String>, Option<String>, Option<i64>);
         type Clone = (Option<String>, Option<String>);
         let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
             "SELECT r.project_id, r.tracker_url, r.work_item, r.claimed, a.id, a.session_id,
-                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url
-             FROM runs r JOIN agents a ON a.run_id = r.id
+                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url, r.port
+             FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
              WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
             [id],
             |r| {
-                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?);
+                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?, r.get(12)?);
                 Ok((r.try_into()?, of_the_run, (r.get(10)?, r.get(11)?)))
             },
         );
-        let (row, (stage, branch, settings), (clone_path, repo_url)) = row.ok()?;
+        let (row, (stage, branch, settings, port), (clone_path, repo_url)) = row.ok()?;
         let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
@@ -407,6 +530,7 @@ impl AppState {
             id,
             stage,
             branch,
+            port,
             worktree: worktree_of(self, project.id, &tracker, number, stage),
             tracker,
             project,
@@ -416,6 +540,22 @@ impl AppState {
             session_id,
             farmhand,
         })
+    }
+
+    fn continues_a_run(&self, run: &Run) -> bool {
+        let earlier = "SELECT 1 FROM runs WHERE project_id = ?1 AND branch = ?2 AND id < ?3";
+        let of_run = params![run.project.id, run.branch, run.id];
+        !self.rows(earlier, of_run, |_| Ok(())).is_empty()
+    }
+
+    /// It knows the branch, the port and the setup of the work item's worktree.
+    fn last_working_run(&self, project_id: i64, number: i64) -> Option<Run> {
+        let last = format!(
+            "SELECT id FROM runs WHERE project_id = ?1 AND work_item = ?2 AND branch IS NOT NULL
+                AND {OF_ITS_TRACKER} ORDER BY id DESC LIMIT 1"
+        );
+        let last = self.rows(&last, [project_id, number], |r| r.get(0));
+        self.run(*last.first()?)
     }
 
     /// Gives a paused run its next agent. Returns whether that agent resumes the session of the
@@ -556,29 +696,24 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
     run_command("git", &args).await.map(drop)
 }
 
-/// On the new branch `branch`, or detached with `None`.
+/// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
+/// remote. With neither, and for a first run, the branch starts at the remote's default branch.
+/// Returns whether the branch is new in the clone.
 async fn cut_worktree(
     clone_path: &str,
     worktree: &Path,
     branch: Option<&str>,
-) -> Result<(), String> {
+    earlier: bool,
+) -> Result<bool, String> {
     let path = worktree.to_string_lossy();
     if worktree.exists() {
-        // shortcut: the dev clears it by hand, until a new run takes over the kept worktree.
-        if branch.is_some() {
-            return Err(format!(
-                "An earlier run left its worktree at {path}, and it may hold work. Remove it with `git worktree remove`, and its branch with `git branch -D`, before you start another run"
-            ));
-        }
         tokio::fs::remove_dir_all(worktree)
             .await
             .map_err(|e| format!("could not remove the old worktree: {e}"))?;
     }
-    // A ref of its own: any other fetch in this clone rewrites FETCH_HEAD.
-    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
-    let head = format!("refs/agents_farm/{name}");
-    let fetched = format!("+HEAD:{head}");
-    git(clone_path, &["fetch", "--quiet", "origin", &fetched]).await?;
+    // Git may still have the old worktree on record. `add --force` would pass over that, but over
+    // its refusal to check out one branch in two worktrees as well.
+    let _ = git(clone_path, &["worktree", "remove", "--force", &path]).await;
     let branch_existed = match branch {
         Some(branch) => {
             let list = ["-C", clone_path, "branch", "--list", branch];
@@ -586,8 +721,27 @@ async fn cut_worktree(
         }
         None => false,
     };
-    // Forced, since git may still have the old worktree on record.
-    let mut add = vec!["worktree", "add", "--force"];
+    let mut source = "HEAD".to_string();
+    if let Some(branch) = branch.filter(|_| earlier) {
+        if branch_existed {
+            let added = git(clone_path, &["worktree", "add", &path, branch]).await;
+            if added.is_err() && worktree.exists() {
+                remove_worktree(clone_path, worktree).await;
+            }
+            return added.map(|()| false);
+        }
+        let on_remote = format!("refs/heads/{branch}");
+        let list = ["-C", clone_path, "ls-remote", "origin", &on_remote];
+        if !run_command("git", &list).await?.is_empty() {
+            source = on_remote;
+        }
+    }
+    // A ref of its own: any other fetch in this clone rewrites FETCH_HEAD.
+    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
+    let head = format!("refs/agents_farm/{name}");
+    let fetched = format!("+{source}:{head}");
+    git(clone_path, &["fetch", "--quiet", "origin", &fetched]).await?;
+    let mut add = vec!["worktree", "add"];
     match branch {
         Some(branch) => add.extend(["-b", branch]),
         None => add.push("--detach"),
@@ -599,7 +753,7 @@ async fn cut_worktree(
     if added.is_err() && !branch_existed {
         undo_cut(clone_path, worktree, branch).await;
     }
-    added
+    added.map(|()| true)
 }
 
 async fn undo_cut(clone_path: &str, worktree: &Path, branch: Option<&str>) {
@@ -680,10 +834,11 @@ async fn start_run(
         .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
 }
 
-/// Cuts the worktree, makes the tracker writes and stores the run. A failure undoes all of it.
+/// Cuts the worktree or takes up the kept one, makes the tracker writes and stores the run. A
+/// failure undoes all of it.
 async fn prepare_run(
     state: &AppState,
-    project: Project,
+    mut project: Project,
     tracker: Repo,
     number: i64,
     stage: Stage,
@@ -708,14 +863,46 @@ async fn prepare_run(
             refuse(StatusCode::CONFLICT, message)
         })?;
     let worktree = worktree_of(state, project.id, &tracker, number, stage);
-    let branch = if triages {
+    let earlier = if triages {
         None
     } else {
-        Some(branch_name(&project, &item).await.map_err(failed)?)
+        state.last_working_run(project.id, number)
     };
-    cut_worktree(&project.clone_path, &worktree, branch.as_deref())
-        .await
-        .map_err(failed)?;
+    let kept = !triages && worktree.exists();
+    let in_kept = earlier.as_ref().filter(|_| kept);
+    // One whose setup never got done is set up as the project has it now: the old way may be broken.
+    let set_up = in_kept.is_some_and(|run| run.stage != Stage::Setup);
+    if let Some(Run { project: of, .. }) = in_kept {
+        project.clone_path.clone_from(&of.clone_path);
+        project.repo_url.clone_from(&of.repo_url);
+        if set_up {
+            let setup = &of.settings.worktree_setup;
+            project.settings.worktree_setup.clone_from(setup);
+        }
+    }
+    let work = if triages {
+        None
+    } else {
+        let branch = match earlier.as_ref().and_then(|run| run.branch.clone()) {
+            Some(branch) => branch,
+            None => branch_name(&project, &item).await.map_err(failed)?,
+        };
+        let port = match in_kept.and_then(|run| run.port) {
+            Some(port) => port,
+            None => state.free_port().map_err(failed)?,
+        };
+        Some((branch, port))
+    };
+    let branch = work.as_ref().map(|(branch, _)| branch.as_str());
+    let sets_up = !triages && !set_up && project.settings.worktree_setup.is_some();
+    let first_stage = if sets_up { Stage::Setup } else { stage };
+    let new_branch = if kept {
+        false
+    } else {
+        cut_worktree(&project.clone_path, &worktree, branch, earlier.is_some())
+            .await
+            .map_err(failed)?
+    };
     let ready_tags = item.ready_tags().join(",");
     let (mut claimed, mut untagged) = (false, false);
     let started = async {
@@ -731,8 +918,8 @@ async fn prepare_run(
             .add_run(
                 &project,
                 number,
-                stage,
-                branch.as_deref(),
+                first_stage,
+                work.as_ref(),
                 claimed,
                 planting,
             )
@@ -749,7 +936,10 @@ async fn prepare_run(
             if untagged && let Err(e) = tracker.edit(number, &["--add-label", &ready_tags]).await {
                 eprintln!("could not put the ready tags back on #{number}: {e}");
             }
-            undo_cut(&project.clone_path, &worktree, branch.as_deref()).await;
+            if !kept {
+                let branch = branch.filter(|_| new_branch);
+                undo_cut(&project.clone_path, &worktree, branch).await;
+            }
             Err(failed(e))
         }
     }
@@ -789,6 +979,9 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         repo: repo.as_ref().unwrap_or(&tracker),
         branch,
         gates: &run.project.settings.quality_gate_commands,
+        port: run.port,
+        setup_skill: run.setup(SetupKind::Skill).unwrap_or_default(),
+        continues: state.continues_a_run(run),
         previous: state.previous_outcome(run).as_ref(),
     }
     .prompt()
@@ -799,6 +992,13 @@ fn launch(state: &Arc<AppState>, run: Run, prompt: String, resume: bool) {
     let (sender, commands) = mpsc::unbounded_channel();
     state.halts.lock().unwrap().insert(run.id, sender);
     tokio::spawn(run_stages(state.clone(), run, prompt, resume, commands));
+}
+
+async fn next_halt(commands: &mut mpsc::UnboundedReceiver<Halt>, halts: &mut Vec<Halt>) {
+    match commands.recv().await {
+        Some(halt) => halts.push(halt),
+        None => std::future::pending().await,
+    }
 }
 
 /// Runs the latest agent and then the stages after it, until one does not end done or the dev
@@ -812,12 +1012,7 @@ async fn run_stages(
 ) {
     let mut halts = vec![];
     let outcome = loop {
-        let on_halt = async {
-            match commands.recv().await {
-                Some(halt) => halts.push(halt),
-                None => std::future::pending().await,
-            }
-        };
+        let on_halt = next_halt(&mut commands, &mut halts);
         let outcome = run_agent(&state, &run, &prompt, resume, on_halt).await;
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
@@ -960,6 +1155,11 @@ fn not_now() -> Failure {
     refuse(StatusCode::CONFLICT, message)
 }
 
+fn being_set_up() -> Failure {
+    let message = "The worktree of this work item is being set up again. Wait for it to end";
+    refuse(StatusCode::CONFLICT, message)
+}
+
 pub fn not_stored(e: rusqlite::Error) -> Failure {
     refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("not saved: {e}"))
 }
@@ -1020,10 +1220,14 @@ pub async fn retry(
     Json(Retry { note }): Json<Retry>,
 ) -> Result<Json<Value>, Failure> {
     let before = run_or_404(&state, id)?;
-    let (resume, unread) = state
-        .start_retry(&before)
-        .map_err(not_stored)?
-        .ok_or_else(not_now)?;
+    let (resume, unread) = {
+        let setups = state.setups.lock().unwrap();
+        if setups.contains_key(&(before.project.id, before.number)) {
+            return Err(being_set_up());
+        }
+        let retried = state.start_retry(&before).map_err(not_stored)?;
+        retried.ok_or_else(not_now)?
+    };
     let run = run_or_404(&state, id)?;
     let mut prompt = if let Some(unread) = unread {
         unread
@@ -1041,6 +1245,58 @@ pub async fn retry(
     launch(&state, run, prompt, resume);
     poll::refresh(&state, project);
     Ok(Json(json!({})))
+}
+
+pub async fn set_up_again(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<i64>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let (setup, commands, paused) = state.start_setup(run_or_404(&state, id)?)?;
+    poll::refresh(&state, setup.project.id);
+    tokio::spawn(run_setup_again(state, setup, commands, paused));
+    Ok(Json(json!({})))
+}
+
+async fn run_setup_again(
+    state: Arc<AppState>,
+    setup: Run,
+    mut commands: mpsc::UnboundedReceiver<Halt>,
+    paused: bool,
+) {
+    let mut halts = vec![];
+    let prompt = stage_prompt(&state, &setup);
+    let on_halt = next_halt(&mut commands, &mut halts);
+    let outcome = run_agent(&state, &setup, &prompt, false, on_halt).await;
+    state.halts.lock().unwrap().remove(&setup.id);
+    while let Ok(halt) = commands.try_recv() {
+        halts.push(halt);
+    }
+    if matches!(outcome.status, Status::Failed | Status::Blocked) {
+        let db = state.db.lock().unwrap();
+        let body = &outcome.summary;
+        if let Err(e) = inbox::insert_notice(&db, &setup.asker(), SETUP_FAILED, body) {
+            eprintln!("could not store the failed setup of run {}: {e}", setup.id);
+        }
+    }
+    // A Stop is for the run too, as long as that one is not over.
+    let stops = halts.iter().any(|h| h.stop)
+        && take_paused(&state.db.lock().unwrap(), setup.id).unwrap_or(false);
+    let result = match state.run(setup.id).filter(|_| stops) {
+        Some(run) => stop_run(&state, &run, None).await,
+        None => Ok(()),
+    };
+    let of = (setup.project.id, setup.number);
+    state.setups.lock().unwrap().remove(&of);
+    if !paused {
+        let mut freed = state.freed_farmhands.lock().unwrap();
+        freed.extend(setup.farmhand);
+    }
+    poll::refresh(&state, setup.project.id);
+    for halt in halts {
+        let _ = halt.done.send(result.clone());
+    }
 }
 
 fn failed(summary: String) -> Outcome {
@@ -1114,22 +1370,32 @@ async fn run_agent(
             (true, true) => prompt += "\nTracker writes are switched on.",
             (true, false) => {}
         }
-        let mut child = agent::spawn(&Spawn {
-            stage: run.stage,
-            worktree: &run.worktree,
-            run_folder: &files.folder,
-            session_id: &run.session_id,
-            resume,
-            tracker_writes: writes,
-            environment: &run.project.settings.environment_variables,
-        })
-        .map_err(|e| format!("could not start claude: {e}"))?;
+        let sets_up = run.stage == Stage::Setup;
+        let script = run.setup(SetupKind::Script).filter(|_| sets_up);
+        let mut child = match script {
+            Some(script) => setup::spawn(script, &run.worktree, run.port, &files.output)
+                .map_err(|e| format!("could not start the setup script: {e}"))?,
+            None => agent::spawn(&Spawn {
+                stage: run.stage,
+                worktree: &run.worktree,
+                run_folder: &files.folder,
+                session_id: &run.session_id,
+                resume,
+                tracker_writes: writes,
+                environment: &run.project.settings.environment_variables,
+                port: run.port,
+            })
+            .map_err(|e| format!("could not start claude: {e}"))?,
+        };
         let mut started = String::new();
         if let Some(pid) = child.id() {
             started = start_time(pid).await;
             state
                 .set_agent_process(agent, pid, &started)
                 .map_err(|e| format!("could not store the agent's process: {e}"))?;
+        }
+        if script.is_some() {
+            return setup::wait(&mut child, &started, &files.output, halt, state.grace).await;
         }
         let asker = run.asker();
         let ask = |asking| {
@@ -1162,7 +1428,8 @@ async fn run_agent(
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));
     }
-    if outcome.status == Status::Interrupted {
+    // A setup is safe to run twice, so after a Pause it starts over.
+    if outcome.status == Status::Interrupted && run.stage != Stage::Setup {
         // The CLI may not have read the prompt yet. Sending it twice does no harm: nothing was done.
         let unread = (!began.load(Ordering::Relaxed)).then_some(prompt);
         if let Err(e) = state.set_interrupted(agent, unread) {

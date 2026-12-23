@@ -19,12 +19,12 @@ use crate::branch;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
-use crate::runs::{self, Halt, Planting};
+use crate::runs::{self, Halt, Planting, SetupAgain};
 use crate::tracker_writes;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting or asked, then db or freed_farmhands.
+// Lock order: polls, planting or asked, setups, then db, freed_farmhands or halts.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -36,6 +36,8 @@ pub struct AppState {
     pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// Each run start whose tracker writes are still on their way, by project and work item.
     pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
+    /// Each worktree setup that the dev runs again, by project and work item.
+    pub setups: Mutex<BTreeMap<(i64, i64), SetupAgain>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -74,6 +76,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE projects ADD COLUMN settings TEXT", []);
         // And for one from before Azure DevOps projects.
         let _ = db.execute("ALTER TABLE projects ADD COLUMN scope TEXT", []);
+        // And for one from before worktrees had a port.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN port INTEGER", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -103,6 +107,7 @@ impl AppState {
             polls: Mutex::default(),
             repoll: Mutex::default(),
             planting: Mutex::default(),
+            setups: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
@@ -247,6 +252,20 @@ pub struct Variable {
     pub value: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupKind {
+    Script,
+    Skill,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct WorktreeSetup {
+    pub kind: SetupKind,
+    /// A shell command that runs in the worktree, or a skill without its slash.
+    pub name: String,
+}
+
 /// What a run starts from. A run keeps a copy, so an edit of its project does not reach it.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -254,6 +273,7 @@ pub struct Settings {
     pub quality_gate_commands: Vec<String>,
     pub branch_name_template: String,
     pub environment_variables: Vec<Variable>,
+    pub worktree_setup: Option<WorktreeSetup>,
 }
 
 impl Default for Settings {
@@ -262,6 +282,7 @@ impl Default for Settings {
             quality_gate_commands: vec![],
             branch_name_template: branch::DEFAULT_TEMPLATE.into(),
             environment_variables: vec![],
+            worktree_setup: None,
         }
     }
 }
@@ -290,6 +311,16 @@ impl Settings {
                 return Err(format!("{name:?} cannot be an environment variable"));
             }
         }
+        if let Some(WorktreeSetup { kind, name }) = &mut self.worktree_setup {
+            *name = name.trim().into();
+            if *kind == SetupKind::Skill {
+                *name = name.trim_start_matches('/').trim().into();
+                if name.contains(char::is_whitespace) {
+                    return Err(format!("{name:?} is not the name of one skill"));
+                }
+            }
+        }
+        self.worktree_setup = self.worktree_setup.filter(|s| !s.name.is_empty());
         Ok(self)
     }
 }

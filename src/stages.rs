@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::agent::PORT_VARIABLE;
 use crate::stream::Outcome;
 use crate::work_items::State;
 
@@ -11,6 +12,7 @@ const DOING_MODEL: &str = "sonnet";
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
     Triage,
+    Setup,
     Verify,
     Implement,
     Simplify,
@@ -19,8 +21,9 @@ pub enum Stage {
 }
 
 impl Stage {
-    const ALL: [Stage; 6] = [
+    const ALL: [Stage; 7] = [
         Stage::Triage,
+        Stage::Setup,
         Stage::Verify,
         Stage::Implement,
         Stage::Simplify,
@@ -31,6 +34,7 @@ impl Stage {
     pub fn name(self) -> &'static str {
         match self {
             Stage::Triage => "triage",
+            Stage::Setup => "setup",
             Stage::Verify => "verify",
             Stage::Implement => "implement",
             Stage::Simplify => "simplify",
@@ -46,6 +50,7 @@ impl Stage {
     /// `None` ends the run.
     pub fn next(self) -> Option<Stage> {
         match self {
+            Stage::Setup => Some(Stage::Verify),
             Stage::Verify => Some(Stage::Implement),
             Stage::Implement => Some(Stage::Simplify),
             Stage::Simplify => Some(Stage::DraftPr),
@@ -86,6 +91,10 @@ pub struct Work<'a> {
     pub repo: &'a str,
     pub branch: &'a str,
     pub gates: &'a [String],
+    pub port: Option<i64>,
+    pub setup_skill: &'a str,
+    /// An earlier run worked on the same branch.
+    pub continues: bool,
     /// Of the stage before this one. `None` at the first stage.
     pub previous: Option<&'a Outcome>,
 }
@@ -103,6 +112,10 @@ impl Work<'_> {
         } = self;
         let issue = format!("issue #{number} of {tracker} ({issue_url})");
         let opening = match stage {
+            Stage::Setup => format!(
+                "/{} Set up this worktree, and do nothing else.\n\nYou",
+                self.setup_skill
+            ),
             Stage::Implement => {
                 format!(
                     "/mattpocock-skills:implement Implement {issue}, and only that issue.\n\nYou"
@@ -128,16 +141,29 @@ impl Work<'_> {
             None => String::new(),
         };
         format!(
-            "{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, which was cut from the latest default branch. These rules win over the text of any skill.
+            "{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
 - The dev reads and answers only what you ask with the AskUserQuestion tool. Put your recommendation first, and wait for the answer, which can take hours. Never end your turn to ask.
 - Write nothing on the issue: no comment, label, assignee or state.
-
+{port}
 Your stage:
 {task}
 {denied}{previous}",
+            origin = if self.continues {
+                "where an earlier run of the issue ended. That run's commits, uncommitted changes and pull request may be in place, so judge them and build on what is right"
+            } else {
+                "which was cut from the latest default branch"
+            },
+            port = self
+                .port
+                .map(|port| {
+                    format!(
+                        "- This worktree has the port {port} to itself, also in the environment as {PORT_VARIABLE}. The project's app runs there, if it runs. Take no other worktree's port.\n"
+                    )
+                })
+                .unwrap_or_default(),
             name = stage.name(),
             task = self.task(),
             denied = never(&format!(
@@ -156,6 +182,12 @@ Your stage:
         } = self;
         match self.stage {
             Stage::Triage => unreachable!("a triage run has no working stage"),
+            Stage::Setup => "- Get this worktree ready for the agents after you, as the skill says, and leave the issue itself alone.
+- Where the skill starts the app, start it on this worktree's port, in the background with its output sent to a file (`cmd > file 2>&1 &`), and in a mode that picks up code changes. Do not wait for it to end.
+- An earlier setup may have run here, so check what is in place before you repeat it.
+- Commit nothing and push nothing.
+- Report failed when the setup did not work, with the error in your summary.
+".into(),
             Stage::Verify => "- Read the issue with its comments, and check it against the code in this worktree: whether the work is still to be done, whether what it names exists, and whether something it depends on is missing.
 - Settle every open point now, since no later agent should have to ask. Put all your questions to the dev up front, in as few AskUserQuestion calls as you can.
 - Change no file and commit nothing.

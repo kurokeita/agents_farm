@@ -19,6 +19,8 @@ pub struct AgentFiles {
     pub outcome: PathBuf,
     /// Where an agent that may write files puts its outcome, for the host to check.
     pub report: PathBuf,
+    /// What a setup script printed. It has no stream, so its log stays empty.
+    pub output: PathBuf,
 }
 
 impl AgentFiles {
@@ -28,6 +30,7 @@ impl AgentFiles {
             log: folder.join(format!("agent-{agent}.jsonl")),
             outcome: folder.join(format!("agent-{agent}.outcome.json")),
             report: folder.join(format!("agent-{agent}.report.json")),
+            output: folder.join(format!("agent-{agent}.output.log")),
             folder,
         }
     }
