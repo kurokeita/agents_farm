@@ -717,7 +717,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 6 | Resolve a review thread |
 | 7 | Publish a pull request, or turn a published one back into a draft |
 
-- On Azure DevOps `az rest` is denied as a whole, and so is every `az devops invoke` in the `git` area that names an HTTP method. That covers pull requests, their threads and branches. A triage agent needs the `wit` area, so there the list denies only a state change and a delete. The rules of the CLI see a here-string but not a heredoc, a pipe or a file, so the triage prompt gives the tag command as a here-string. In the other forms only the prompt forbids a state change.
+- On Azure DevOps `az rest` is denied as a whole, and so is every `az devops invoke` that names an HTTP method and the `git` area or a pull request resource. That covers pull requests, their threads and branches. A triage agent needs the `wit` area, so there the list denies only a state change and a delete. The rules of the CLI see a here-string but not a heredoc, a pipe or a file, so the triage prompt gives the tag command as a here-string. In the other forms only the prompt forbids a state change.
 - While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. On Azure DevOps it denies the `az boards work-item` and `az repos pr` commands that write, and every `az devops invoke` that names an HTTP method. See Backend.
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.

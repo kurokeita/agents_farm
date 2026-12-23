@@ -29,6 +29,8 @@ const DENIED_COMMANDS: [&[&str]; 8] = [
         "az devops invoke *--area=git*--http-method*",
         "az devops invoke *--http-method*--area git*",
         "az devops invoke *--http-method*--area=git*",
+        "az devops invoke *pullRequest*--http-method*",
+        "az devops invoke *--http-method*pullRequest*",
     ],
     // 1. Merge a pull request.
     &[
@@ -53,6 +55,9 @@ const DENIED_COMMANDS: [&[&str]; 8] = [
         "az boards work-item delete *",
         "az devops invoke *fields/System.State*",
         "az devops invoke *--http-method DELETE*",
+        "az devops invoke *--http-method=DELETE*",
+        "az devops invoke *--http-method delete*",
+        "az devops invoke *--http-method=delete*",
         "az devops invoke *\"DELETE\"*",
         "az repos pr update *abandoned*",
     ],
