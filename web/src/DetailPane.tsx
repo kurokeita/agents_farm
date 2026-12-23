@@ -441,9 +441,8 @@ export function DetailPane({
 					<div className="pane-actions">
 						{item && (
 							<span className="chip go">
-								{item.pending
-									? `${item.state} · writing to tracker…`
-									: item.state}
+								{item.state}
+								{item.pending && " · writing to tracker…"}
 							</span>
 						)}
 						<CommandButton
