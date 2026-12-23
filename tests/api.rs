@@ -189,6 +189,19 @@ async fn two_instances_keep_their_own_sqlite_files() {
 }
 
 #[tokio::test]
+async fn a_request_under_another_host_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let res = reqwest::Client::new()
+        .get(format!("{}/api/events", host.base))
+        .header("Host", "rebound.example:4510")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test]
 async fn unknown_api_path_is_404() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
