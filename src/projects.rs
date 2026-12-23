@@ -223,31 +223,29 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
-    let out = Command::new("git")
-        .args(["-C", clone_path, "remote", "get-url", "origin"])
-        .output()
-        .await;
-    match out {
-        Ok(out) if out.status.success() => {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        }
-        _ => Err(refuse(
+    match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
+        Ok(url) => Ok(url.trim().to_string()),
+        Err(_) => Err(refuse(
             StatusCode::BAD_REQUEST,
             format!("{clone_path} is not a git clone with an origin remote"),
         )),
     }
 }
 
-pub async fn gh(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh")
+pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
         .args(args)
         .output()
         .await
-        .map_err(|e| format!("could not run gh: {e}"))?;
+        .map_err(|e| format!("could not run {program}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
+
+pub async fn gh(args: &[&str]) -> Result<String, String> {
+    run_command("gh", args).await
 }
 
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.

@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::agent;
 use crate::inbox::Asker;
 use crate::poll::{self, Tracker};
-use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse};
+use crate::projects::{AppState, FARMHAND_LIMIT, Failure, Project, refuse, run_command};
 use crate::stream::{Event, Outcome, Status};
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, READY_TAGS, WorkItem};
@@ -247,16 +247,8 @@ fn uuid_v4(hex: &str) -> String {
 }
 
 async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
-        .args(["-C", clone_path])
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("could not run git: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    let args = [&["-C", clone_path], args].concat();
+    run_command("git", &args).await.map(drop)
 }
 
 async fn cut_worktree(clone_path: &str, worktree: &Path) -> Result<(), String> {
