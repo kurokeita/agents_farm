@@ -56,7 +56,7 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 	);
 }
 
-function TextField(props: {
+export function TextField(props: {
 	label: string;
 	value: string;
 	onChange: (value: string) => void;

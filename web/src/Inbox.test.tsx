@@ -95,6 +95,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		live: true,
 		path,
 		inbox,
+		tabTitlePrefix: "Agents Farm",
 		drafts: {},
 		farm: {
 			projects: [widgets, gadgets],
@@ -132,6 +133,19 @@ test("the tab title counts the open entries and names the project on screen", ()
 		useFarm.setState(({ farm }) => ({ farm: { ...farm, projects: [] } })),
 	);
 	expect(document.title).toBe("Agents Farm");
+});
+
+test("the tab title starts with the factory's prefix, after the count", () => {
+	show([farewell]);
+	act(() => useFarm.setState({ tabTitlePrefix: "My Farm" }));
+	expect(document.title).toBe("(1) My Farm ● Widgets");
+	act(() =>
+		useFarm.setState(({ farm }) => ({
+			inbox: [],
+			farm: { ...farm, projects: [] },
+		})),
+	);
+	expect(document.title).toBe("My Farm");
 });
 
 test("the panel lists the questions of every project in the order they came", () => {

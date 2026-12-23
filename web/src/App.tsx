@@ -72,11 +72,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const [pinnedClosed, setPinnedClosed] = useState(false);
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
+	const tabTitlePrefix = useFarm((s) => s.tabTitlePrefix);
 	useEffect(() => {
 		const count = inbox.length > 0 ? `(${inbox.length}) ` : "";
 		const project = active ? ` ● ${active.name}` : "";
-		document.title = `${count}Agents Farm${project}`;
-	}, [inbox.length, active]);
+		document.title = `${count}${tabTitlePrefix}${project}`;
+	}, [inbox.length, tabTitlePrefix, active]);
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);

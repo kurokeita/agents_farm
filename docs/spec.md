@@ -134,7 +134,7 @@ Settled when the first GitHub project shipped:
 
 ### What is not a project setting
 
-- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). See Farm view and Pipeline.
+- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, the tab title prefix, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). See Farm view, Inbox and Pipeline.
 - The review thresholds of 50 and 80 are fixed, not settings. See Pipeline.
 - The poll interval is not a project setting. See Backend.
 
@@ -1528,7 +1528,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 
 ### Tab title
 
-- The browser tab title is `Agents Farm ● <project name>`, with the project on screen. With no project it is `Agents Farm`.
+- The browser tab title is `<prefix> ● <project name>`, with the project on screen. With no project it is the prefix alone.
+- The prefix is `Agents Farm` until the dev sets another one in the Farmhands pane. A blank prefix goes back to `Agents Farm`. A saved prefix changes the title of every open tab at once.
 - The count of open entries goes in front, for example `(3) Agents Farm ● agents-farm`. With no open entry there is no count.
 
 ### Desktop notifications
@@ -1568,6 +1569,7 @@ The SQLite file holds:
 - Each run's queued feedback.
 - Each agent's session id and farmhand number.
 - The default run settings, as one row for the whole factory.
+- The tab title prefix, as one row for the whole factory. No run stores a copy of it.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry.
@@ -1615,7 +1617,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
 - The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
-- Save in the Farmhands pane is `PUT /api/run-defaults`, with the same body without `instructionFiles`. The snapshot carries the defaults as `runDefaults`.
+- Save in the Farmhands pane sends two requests. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. When either request fails, the pane stays open with the error, and the other one may be stored already.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
@@ -2055,6 +2057,7 @@ The Farmhands toolbar button opens the Farmhands pane. Its settings are one set 
 | Default browser checks | On or off |
 | Default model and effort, judging group | One model and one effort |
 | Default model and effort, doing group | One model and one effort |
+| Tab title prefix | The start of the browser tab title. Starts as `Agents Farm`. See Inbox. |
 
 ### Project dialog
 
