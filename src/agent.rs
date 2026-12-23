@@ -39,7 +39,7 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "git push * +*",
     ],
     // 4. Push to a branch other than the run's own. A triage run has no branch, so it never pushes.
-    &["git push *"],
+    &["git push *", "git -C * push *"],
     // 5. Delete a remote branch.
     &[
         "git push *--delete*",

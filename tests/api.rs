@@ -1336,6 +1336,7 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
         "Bash(gh issue close *)",
         "Bash(git push *--force*)",
         "Bash(git push *)",
+        "Bash(git -C * push *)",
         "Bash(git push *--delete*)",
         "Bash(gh api *resolveReviewThread*)",
         "Bash(gh pr ready *)",
