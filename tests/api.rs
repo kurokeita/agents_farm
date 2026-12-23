@@ -94,37 +94,48 @@ impl Drop for Host {
     }
 }
 
-async fn read_events(base: &str, n: usize) -> Vec<(String, String)> {
-    let mut res = reqwest::get(format!("{base}/api/events")).await.unwrap();
-    assert_eq!(res.status(), 200);
-    assert_eq!(
-        res.headers()["content-type"].to_str().unwrap(),
-        "text/event-stream"
-    );
-    assert_eq!(res.headers()["x-accel-buffering"], "no");
-    let mut buf = String::new();
-    let mut events = Vec::new();
-    while events.len() < n {
-        let chunk = tokio::time::timeout(Duration::from_secs(5), res.chunk())
+/// Decodes whole events only, since a chunk can end inside a character.
+struct EventStream {
+    res: reqwest::Response,
+    buf: Vec<u8>,
+}
+
+impl EventStream {
+    async fn open(host: &Host) -> EventStream {
+        let res = reqwest::get(format!("{}/api/events", host.base))
             .await
-            .expect("stream went quiet")
-            .unwrap()
-            .expect("stream ended");
-        buf.push_str(std::str::from_utf8(&chunk).unwrap());
-        while let Some(end) = buf.find("\n\n") {
-            let block: String = buf.drain(..end + 2).collect();
-            let (mut name, mut data) = (String::new(), String::new());
-            for l in block.lines() {
-                if let Some(v) = l.strip_prefix("event: ") {
-                    name = v.into();
-                } else if let Some(v) = l.strip_prefix("data: ") {
-                    data = v.into();
-                }
+            .unwrap();
+        EventStream { res, buf: vec![] }
+    }
+
+    async fn next(&mut self) -> (String, String) {
+        loop {
+            if let Some(end) = self.buf.windows(2).position(|w| w == b"\n\n") {
+                let block = self.buf.drain(..end + 2).collect();
+                let block = String::from_utf8(block).unwrap();
+                let (name, data) = block.split_once('\n').unwrap();
+                let name = name.strip_prefix("event: ").unwrap();
+                let data = data.strip_prefix("data: ").unwrap_or_default();
+                return (name.into(), data.trim_end().into());
             }
-            events.push((name, data));
+            let chunk = self.res.chunk().await.unwrap().expect("stream ended");
+            self.buf.extend_from_slice(&chunk);
         }
     }
-    events
+
+    async fn find<T>(&mut self, mut pick: impl FnMut(&str, &str) -> Option<T>) -> T {
+        let reading = async {
+            loop {
+                let (name, data) = self.next().await;
+                if let Some(found) = pick(&name, &data) {
+                    return found;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), reading)
+            .await
+            .expect("no matching event")
+    }
 }
 
 #[tokio::test]
@@ -132,8 +143,18 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
 
-    let events = read_events(&host.base, 2).await;
+    let mut stream = EventStream::open(&host).await;
 
+    assert_eq!(stream.res.status(), 200);
+    assert_eq!(stream.res.headers()["content-type"], "text/event-stream");
+    assert_eq!(stream.res.headers()["x-accel-buffering"], "no");
+    let mut events = vec![];
+    stream
+        .find(|name, data| {
+            events.push((name.to_string(), data.to_string()));
+            (events.len() == 2).then_some(())
+        })
+        .await;
     assert_eq!(events[0].0, "snapshot");
     let snapshot: Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(
@@ -159,8 +180,8 @@ async fn two_instances_keep_their_own_sqlite_files() {
     assert_ne!(host_a.base, host_b.base);
     assert!(a.path().join("agents_farm.sqlite").is_file());
     assert!(b.path().join("agents_farm.sqlite").is_file());
-    assert_eq!(read_events(&host_b.base, 1).await[0].0, "snapshot");
-    assert_eq!(read_events(&host_a.base, 1).await[0].0, "snapshot");
+    snapshot_until(&host_b, |_| true).await;
+    snapshot_until(&host_a, |_| true).await;
 }
 
 #[tokio::test]
@@ -174,20 +195,9 @@ async fn unknown_api_path_is_404() {
 }
 
 fn auth_scenario(tracker_exit: i32, repo_exit: i32) -> Value {
-    let tracker_call = [
-        "issue",
-        "list",
-        "--repo",
-        "acme/widgets",
-        "--state",
-        "all",
-        "--limit",
-        "1",
-        "--json",
-        "number",
-    ];
     json!({"gh": [
-        {"args": tracker_call, "stdout": "[]",
+        {"args": ["issue", "list", "--repo", "acme/widgets", "--state", "all", "--limit", "1", "--json", "number"],
+         "stdout": "[]",
          "stderr": if tracker_exit == 0 { "" } else { "HTTP 404: Not Found" }, "exit": tracker_exit},
         {"args": ["repo", "view", "acme/widgets", "--json", "nameWithOwner"], "stdout": "{}",
          "stderr": if repo_exit == 0 { "" } else { "no access to repo" }, "exit": repo_exit},
@@ -458,22 +468,14 @@ async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
         clone_with_origin(Some("https://github.com/acme/widgets.git")),
     );
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
-    let mut stream = reqwest::get(format!("{}/api/events", host.base))
-        .await
-        .unwrap();
-    stream.chunk().await.unwrap().expect("first snapshot");
+    let mut stream = EventStream::open(&host).await;
+    stream.find(|_, _| Some(())).await;
 
     add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
 
-    let mut seen = String::new();
-    while !seen.contains(r#""name":"Widgets""#) {
-        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.chunk())
-            .await
-            .expect("no snapshot after the add")
-            .unwrap()
-            .expect("stream ended");
-        seen.push_str(std::str::from_utf8(&chunk).unwrap());
-    }
+    stream
+        .find(|_, data| data.contains(r#""name":"Widgets""#).then_some(()))
+        .await;
 }
 
 const ISSUES_QUERY: &str = include_str!("../src/github_issues.graphql");
@@ -504,29 +506,12 @@ async fn poll_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
 }
 
 async fn snapshot_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
-    let mut res = reqwest::get(format!("{}/api/events", host.base))
-        .await
-        .unwrap();
-    let mut buf = String::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let chunk = tokio::time::timeout_at(deadline, res.chunk())
-            .await
-            .expect("no matching snapshot")
-            .unwrap()
-            .expect("stream ended");
-        buf.push_str(std::str::from_utf8(&chunk).unwrap());
-        while let Some(end) = buf.find("\n\n") {
-            let block: String = buf.drain(..end + 2).collect();
-            let Some(data) = block.strip_prefix("event: snapshot\ndata: ") else {
-                continue;
-            };
-            let snapshot: Value = serde_json::from_str(data.trim()).unwrap();
-            if done(&snapshot) {
-                return snapshot;
-            }
-        }
-    }
+    let mut stream = EventStream::open(host).await;
+    let matching = |name: &str, data: &str| {
+        let snapshot = (name == "snapshot").then(|| serde_json::from_str(data).unwrap());
+        snapshot.filter(&done)
+    };
+    stream.find(matching).await
 }
 
 fn item(poll: &Value, number: u64) -> Option<&Value> {
@@ -670,7 +655,7 @@ fn drafted(assignees: &[&str]) -> Value {
     let logins: Vec<_> = assignees.iter().map(|l| json!({"login": l})).collect();
     json!({
         "assignees": {"nodes": logins},
-        "closedByPullRequestsReferences": {"nodes": [{"number": 90, "isDraft": true, "state": "OPEN"}]},
+        "closedByPullRequestsReferences": {"nodes": [{"isDraft": true, "state": "OPEN"}]},
     })
 }
 
@@ -819,21 +804,17 @@ async fn wait_for(done: impl Fn() -> bool) {
         .expect("waited too long");
 }
 
-async fn read_to_stage_end(stream: &mut reqwest::Response) -> Vec<Value> {
-    let mut seen = String::new();
-    let reading = async {
-        while !(seen.contains("\"stage-end\"") && seen.ends_with("\n\n")) {
-            let chunk = stream.chunk().await.unwrap().expect("stream ended");
-            seen.push_str(&String::from_utf8_lossy(&chunk));
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), reading)
-        .await
-        .expect("the stage never ended");
-    seen.split("\n\n")
-        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
-        .map(|data| serde_json::from_str(data).unwrap())
-        .collect()
+async fn read_to_stage_end(stream: &mut EventStream) -> Vec<Value> {
+    let mut events: Vec<Value> = vec![];
+    stream
+        .find(|name, data| {
+            if name == "agent" {
+                events.push(serde_json::from_str(data).unwrap());
+            }
+            (events.last()?["event"]["type"] == "stage-end").then_some(())
+        })
+        .await;
+    events
 }
 
 async fn busy_farmhands(host: &Host) -> Value {
@@ -876,6 +857,12 @@ impl TriageFarm {
             clone,
             remote,
         }
+    }
+
+    /// The dev holds the work item already, so its triage writes nothing to the tracker.
+    async fn claimed(claude: Value) -> TriageFarm {
+        let seed = facts(&["needs-info"], &["kurokeita"]);
+        TriageFarm::start(&triage_scenario(seed, &[], claude)).await
     }
 
     async fn plant(&self) -> (u16, Value) {
@@ -981,8 +968,7 @@ fn allowed(request: &str, input: &Value, answers: Value) -> Value {
 #[tokio::test]
 async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
     let claude = json!({"asks": true, "result": done()});
-    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-    let farm = TriageFarm::start(&scenario).await;
+    let farm = TriageFarm::claimed(claude).await;
     farm.plant().await;
 
     let entries = farm.inbox_of(1).await;
@@ -1349,11 +1335,8 @@ async fn a_stage_that_does_not_end_done_pauses_the_run() {
 #[tokio::test]
 async fn agent_events_reach_the_event_stream() {
     let claude = json!({"result": done()});
-    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-    let farm = TriageFarm::start(&scenario).await;
-    let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
-        .await
-        .unwrap();
+    let farm = TriageFarm::claimed(claude).await;
+    let mut stream = EventStream::open(&farm.host).await;
 
     farm.plant().await;
 
@@ -1433,8 +1416,7 @@ async fn a_claim_that_cannot_be_released_pauses_the_run() {
 async fn plant_replaces_a_leftover_worktree() {
     for registered in [true, false] {
         let claude = json!({"result": done()});
-        let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-        let farm = TriageFarm::start(&scenario).await;
+        let farm = TriageFarm::claimed(claude).await;
         let left = farm
             .data
             .path()
@@ -1471,12 +1453,9 @@ fn lines_and_events(from: &[Value]) -> Vec<(u64, Value)> {
 #[tokio::test]
 async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     let claude = json!({"result": done()});
-    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-    let farm = TriageFarm::start(&scenario).await;
+    let farm = TriageFarm::claimed(claude).await;
     assert_eq!(transcript(&farm.host).await.0, 404);
-    let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
-        .await
-        .unwrap();
+    let mut stream = EventStream::open(&farm.host).await;
     farm.plant().await;
     let live = read_to_stage_end(&mut stream).await;
 
@@ -1529,8 +1508,7 @@ async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_messa
     ];
     std::fs::write(&replay, lines.map(|l| l.to_string()).join("\n")).unwrap();
     let claude = json!({"replay": replay, "result": done(), "until": until});
-    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-    let farm = TriageFarm::start(&scenario).await;
+    let farm = TriageFarm::claimed(claude).await;
     farm.plant().await;
     wait_for(|| {
         std::fs::read_to_string(farm.run_file("agent-1.jsonl"))
@@ -1555,8 +1533,7 @@ async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_messa
 #[tokio::test]
 async fn a_failed_stage_still_ends_in_its_transcript() {
     let claude = json!({"result": null, "exit": 1});
-    let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-    let farm = TriageFarm::start(&scenario).await;
+    let farm = TriageFarm::claimed(claude).await;
     farm.plant().await;
     wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
 
