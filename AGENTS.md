@@ -17,6 +17,10 @@ Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.js
 
 ## Agent skills
 
+### Implementing work
+
+When the user asks you to start implementing an issue, always load the `work-pipeline` skill before the first edit, even when the user does not name it.
+
 ### Issue tracker
 
 Issues live in GitHub Issues on kurokeita/agents_farm, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
