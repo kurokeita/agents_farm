@@ -87,7 +87,7 @@ test.beforeEach(async () => {
 	inClone("remote", "add", "origin", `https://github.com/${repo}.git`);
 
 	mkdirSync(at("bin"));
-	for (const fake of ["gh", "claude"]) {
+	for (const fake of ["gh", "az", "claude"]) {
 		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
 	}
 	const growing = Array.from({ length: 250 }, (_, i) => `growing line ${i}\n`);
@@ -128,6 +128,21 @@ test.afterEach(async () => {
 
 const fromEnd = (log: Locator) =>
 	log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+
+test("the Move to menu and its confirm open above the detail pane", async ({
+	page,
+}) => {
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const trigger = page.getByRole("button", { name: "Move to… #7" });
+	await trigger.click();
+	await page.getByRole("menuitem", { name: "Send back to the bag" }).click();
+	const confirm = page.getByRole("dialog", {
+		name: "Send #7 back to the bag?",
+	});
+	await confirm.getByRole("button", { name: "Cancel" }).click();
+	await expect(confirm).toBeHidden();
+	await expect(trigger).toBeFocused();
+});
 
 test("the live transcript stays pinned to its end while the last message grows", async ({
 	page,

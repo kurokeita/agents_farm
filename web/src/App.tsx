@@ -7,7 +7,9 @@ import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import {
 	activeProject,
+	type MoveAction,
 	navigate,
+	postCommand,
 	useFarm,
 	type WorkItem,
 	workItemInPane,
@@ -28,10 +30,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
-	const [plantError, setPlantError] = useState<string>();
-	// The seed bag shows the error itself, and one banner fits on the farm.
-	const plantFailed =
-		live && plantError !== undefined && shownPanel !== "seeds";
+	const [commandError, setCommandError] = useState<string>();
+	// The seed bag and the detail pane show the error themselves, and one banner fits on the farm.
+	const commandFailed =
+		live &&
+		commandError !== undefined &&
+		shownPanel !== "seeds" &&
+		inPane === undefined;
+	const move = async (number: number, action: MoveAction) => {
+		setCommandError(undefined);
+		const failure = await postCommand(active?.id, number, "move", { action });
+		if (failure) setCommandError(`Move failed. #${number}: ${failure}`);
+	};
 	/** The number of the card, or the id of the inbox entry, that opened the detail pane. */
 	const [lastOpened, setLastOpened] = useState<number>();
 	const openItem = (number: number) => {
@@ -61,9 +71,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
 	useEffect(() => {
-		document.title =
-			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
-	}, [inbox.length]);
+		const count = inbox.length > 0 ? `(${inbox.length}) ` : "";
+		const project = active ? ` ● ${active.name}` : "";
+		document.title = `${count}Agents Farm${project}`;
+	}, [inbox.length, active]);
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);
@@ -152,18 +163,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						</Button>
 					</div>
 				)}
-				{plantFailed && (
+				{commandFailed && (
 					<div className="banner" role="alert">
-						Plant failed. {plantError}
+						{commandError}
 						<Button
 							className="pixel-button"
-							onClick={() => setPlantError(undefined)}
+							onClick={() => setCommandError(undefined)}
 						>
 							Dismiss
 						</Button>
 					</div>
 				)}
-				{live && !plantFailed && poll && poll.status !== "ok" && (
+				{live && !commandFailed && poll && poll.status !== "ok" && (
 					<div className="banner" role="status">
 						{poll.status === "failed"
 							? "Tracker data is stale: the last poll failed."
@@ -217,8 +228,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
-				error={plantError}
-				onError={setPlantError}
+				error={commandError}
+				onError={setCommandError}
+				onMove={move}
 				focusItem={lastOpened}
 				open={shownPanel === "seeds"}
 				onClose={() => setPanel(null)}
@@ -239,6 +251,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					number={inPane}
 					poll={poll}
 					container={main}
+					error={commandError}
+					onMove={move}
 					onClose={() => navigate(`/projects/${active.id}`)}
 				/>
 			)}

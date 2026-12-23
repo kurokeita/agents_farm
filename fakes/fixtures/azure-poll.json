@@ -1,0 +1,1024 @@
+{
+	"kinds": {
+		"value": [
+			{
+				"name": "Task",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "To Do"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "In Progress"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Done"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Bug",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "New"
+					},
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "Approved"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Committed"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Done"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Code Review Request",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "Requested"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Code Review Response",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "Requested"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Accepted"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Epic",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "New"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "In Progress"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Done"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Feature",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "New"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "In Progress"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Done"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Feedback Request",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Active"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Feedback Response",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Active"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Impediment",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Open"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Product Backlog Item",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "New"
+					},
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "Approved"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Committed"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Done"
+					},
+					{
+						"category": "Removed",
+						"color": "ffffff",
+						"name": "Removed"
+					}
+				]
+			},
+			{
+				"name": "Shared Steps",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Active"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Shared Parameter",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Active"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Inactive"
+					}
+				]
+			},
+			{
+				"name": "Test Case",
+				"states": [
+					{
+						"category": "Proposed",
+						"color": "b2b2b2",
+						"name": "Design"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Ready"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Closed"
+					}
+				]
+			},
+			{
+				"name": "Test Plan",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "Active"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Inactive"
+					}
+				]
+			},
+			{
+				"name": "Test Suite",
+				"states": [
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "In Planning"
+					},
+					{
+						"category": "InProgress",
+						"color": "007acc",
+						"name": "In Progress"
+					},
+					{
+						"category": "Completed",
+						"color": "339933",
+						"name": "Completed"
+					}
+				]
+			}
+		]
+	},
+	"scope": {
+		"asOf": "2026-12-23T08:03:02.257Z",
+		"columns": [
+			{
+				"name": "ID",
+				"referenceName": "System.Id",
+				"url": "https://dev.azure.com/acme/_apis/wit/fields/System.Id"
+			}
+		],
+		"continuation_token": null,
+		"queryResultType": "workItem",
+		"queryType": "flat",
+		"sortColumns": [
+			{
+				"descending": false,
+				"field": {
+					"name": "ID",
+					"referenceName": "System.Id",
+					"url": "https://dev.azure.com/acme/_apis/wit/fields/System.Id"
+				}
+			}
+		],
+		"workItems": [
+			{
+				"id": 1,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/1"
+			},
+			{
+				"id": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+			},
+			{
+				"id": 3,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/3"
+			},
+			{
+				"id": 4,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/4"
+			},
+			{
+				"id": 5,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/5"
+			},
+			{
+				"id": 8,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/8"
+			},
+			{
+				"id": 9,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/9"
+			},
+			{
+				"id": 10,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/10"
+			},
+			{
+				"id": 12,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/12"
+			},
+			{
+				"id": 13,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/13"
+			},
+			{
+				"id": 14,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/14"
+			},
+			{
+				"id": 15,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/15"
+			}
+		]
+	},
+	"mine": {
+		"asOf": "2026-12-23T08:03:01.793Z",
+		"columns": [
+			{
+				"name": "ID",
+				"referenceName": "System.Id",
+				"url": "https://dev.azure.com/acme/_apis/wit/fields/System.Id"
+			}
+		],
+		"continuation_token": null,
+		"queryResultType": "workItem",
+		"queryType": "flat",
+		"sortColumns": [
+			{
+				"descending": false,
+				"field": {
+					"name": "ID",
+					"referenceName": "System.Id",
+					"url": "https://dev.azure.com/acme/_apis/wit/fields/System.Id"
+				}
+			}
+		],
+		"workItems": [
+			{
+				"id": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+			},
+			{
+				"id": 3,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/3"
+			},
+			{
+				"id": 5,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/5"
+			},
+			{
+				"id": 8,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/8"
+			},
+			{
+				"id": 10,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/10"
+			},
+			{
+				"id": 13,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/13"
+			},
+			{
+				"id": 14,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/14"
+			}
+		]
+	},
+	"items": {
+		"continuation_token": null,
+		"count": 12,
+		"value": [
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:42:28.22Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:42:28.317Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:42:28.22Z",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "New backlog item",
+					"System.State": "New",
+					"System.Tags": "irrigation; ready-for-agent",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Water the seedlings on a timer",
+					"System.WorkItemType": "Product Backlog Item"
+				},
+				"id": 1,
+				"multilineFieldsFormat": {},
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/1"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.ActivatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"Microsoft.VSTS.Common.ActivatedDate": "2026-12-23T07:44:38.433Z",
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:38.433Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:47:46.723Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:36.02Z",
+					"System.Description": "Read the sensor once a minute and show the last value.\n\n```json\n{ &quot;celsius&quot;: 21.5 }\n```",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Commitment made by the team",
+					"System.State": "Committed",
+					"System.Tags": "sensors",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Show the greenhouse temperature",
+					"System.WorkItemType": "Product Backlog Item",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column": "To Do",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column.Done": false
+				},
+				"id": 2,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Child"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Forward",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/14"
+					},
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Child"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Forward",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/15"
+					},
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Child"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Forward",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/13"
+					},
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Child"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Forward",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/12"
+					},
+					{
+						"attributes": {
+							"authorizedDate": "2026-12-23T07:47:46.723Z",
+							"id": 1349447,
+							"name": "Pull Request",
+							"resourceCreatedDate": "2026-12-23T07:47:46.723Z",
+							"resourceModifiedDate": "2026-12-23T07:47:46.723Z",
+							"revisedDate": "9999-01-01T00:00:00Z"
+						},
+						"rel": "ArtifactLink",
+						"url": "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f00000000-0000-0000-0000-000000000002%2f1"
+					}
+				],
+				"rev": 3,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:38.837Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:38.837Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:36.11Z",
+					"System.Description": "Which label size do the trays take? The two trays in stock differ.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Approved by the Product Owner",
+					"System.State": "Approved",
+					"System.Tags": "needs-info",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Print labels for the seed trays",
+					"System.WorkItemType": "Product Backlog Item",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column": "To Do",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column.Done": false
+				},
+				"id": 3,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/3"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:38.253Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:38.253Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:36.11Z",
+					"System.Description": "No evidence that this helps.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Removed from the backlog",
+					"System.State": "Removed",
+					"System.Tags": "wontfix",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Play music to the tomatoes",
+					"System.WorkItemType": "Product Backlog Item",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column": "To Do",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column.Done": false
+				},
+				"id": 4,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/4"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.ClosedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"Microsoft.VSTS.Common.ClosedDate": "2026-12-23T07:44:39.02Z",
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:39.02Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:39.02Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:36.127Z",
+					"System.Description": "The vent closes within one minute of rain.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Work finished",
+					"System.State": "Done",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Close the vent when it rains",
+					"System.WorkItemType": "Product Backlog Item",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column": "To Do",
+					"WEF_3BFF229E2E964A84A459541AB1C6B392_Kanban.Column.Done": false
+				},
+				"id": 5,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/5"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.Severity": "3 - Medium",
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:44.263Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"Microsoft.VSTS.TCM.ReproSteps": "1. Set the limit to 2 degrees\n2. Wait for a cold night\n\n**Expected:** a warning before sunrise.",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:44.263Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:41.57Z",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Approved by the Product Owner",
+					"System.State": "Approved",
+					"System.Tags": "ready-for-agent",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Frost warning arrives after sunrise",
+					"System.WorkItemType": "Bug"
+				},
+				"id": 8,
+				"multilineFieldsFormat": {
+					"Microsoft.VSTS.TCM.ReproSteps": "markdown"
+				},
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/8"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.Severity": "3 - Medium",
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:41.677Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"Microsoft.VSTS.TCM.ReproSteps": "1. Empty the tank\n2. Start the pump\n\n**Expected:** the pump stops.\n**Actual:** it runs dry.",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:41.677Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:41.677Z",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "New defect reported",
+					"System.State": "New",
+					"System.Tags": "irrigation; needs-triage",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Pump keeps running after the tank is empty",
+					"System.WorkItemType": "Bug"
+				},
+				"id": 9,
+				"multilineFieldsFormat": {
+					"Microsoft.VSTS.TCM.ReproSteps": "markdown"
+				},
+				"rev": 1,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/9"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.ActivatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"Microsoft.VSTS.Common.ActivatedDate": "2026-12-23T07:44:44.623Z",
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.Severity": "3 - Medium",
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:44.623Z",
+					"Microsoft.VSTS.Common.ValueArea": "Business",
+					"Microsoft.VSTS.TCM.ReproSteps": "1. Set the unit to Fahrenheit\n2. Reload\n\n**Actual:** the value is still in Celsius.",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:47:47.03Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:42.54Z",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Reason": "Commitment made by the team",
+					"System.State": "Committed",
+					"System.Tags": "sensors",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Temperature shows in the wrong unit",
+					"System.WorkItemType": "Bug"
+				},
+				"id": 10,
+				"multilineFieldsFormat": {
+					"Microsoft.VSTS.TCM.ReproSteps": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"authorizedDate": "2026-12-23T07:47:47.03Z",
+							"id": 1349448,
+							"name": "Pull Request",
+							"resourceCreatedDate": "2026-12-23T07:47:47.03Z",
+							"resourceModifiedDate": "2026-12-23T07:47:47.03Z",
+							"revisedDate": "9999-01-01T00:00:00Z"
+						},
+						"rel": "ArtifactLink",
+						"url": "vstfs:///Git/PullRequestId/00000000-0000-0000-0000-000000000001%2f00000000-0000-0000-0000-000000000002%2f2"
+					}
+				],
+				"rev": 3,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/10"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:50.437Z",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:50.437Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:48.55Z",
+					"System.Description": "Out of scope.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Parent": 2,
+					"System.Reason": "Removed from the backlog",
+					"System.State": "Removed",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Draw a graph of the week",
+					"System.WorkItemType": "Task"
+				},
+				"id": 12,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Parent"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Reverse",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+					}
+				],
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/12"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.ActivatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"Microsoft.VSTS.Common.ActivatedDate": "2026-12-23T07:44:51.407Z",
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:51.407Z",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:51.407Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:48.753Z",
+					"System.Description": "One reading a minute is enough.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Parent": 2,
+					"System.Reason": "Work started",
+					"System.State": "In Progress",
+					"System.Tags": "sensors",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Read the sensor every minute",
+					"System.WorkItemType": "Task"
+				},
+				"id": 13,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Parent"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Reverse",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+					}
+				],
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/13"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.ClosedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"Microsoft.VSTS.Common.ClosedDate": "2026-12-23T07:44:51.413Z",
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:44:51.413Z",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.AssignedTo": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:44:51.413Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:48.79Z",
+					"System.Description": "Use the blue cable.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Parent": 2,
+					"System.Reason": "Work finished",
+					"System.State": "Done",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Wire the sensor",
+					"System.WorkItemType": "Task"
+				},
+				"id": 14,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Parent"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Reverse",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+					}
+				],
+				"rev": 2,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/14"
+			},
+			{
+				"fields": {
+					"Microsoft.VSTS.Common.Priority": 2,
+					"Microsoft.VSTS.Common.StateChangeDate": "2026-12-23T07:50:25.593Z",
+					"System.AreaPath": "agents-farm\\Greenhouse",
+					"System.ChangedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.ChangedDate": "2026-12-23T07:50:28.59Z",
+					"System.CommentCount": 0,
+					"System.CreatedBy": {
+						"displayName": "Dev One",
+						"uniqueName": "dev@example.com"
+					},
+					"System.CreatedDate": "2026-12-23T07:44:48.79Z",
+					"System.Description": "Show a dash when there is no reading.",
+					"System.IterationPath": "agents-farm\\Sprint 1",
+					"System.Parent": 2,
+					"System.Reason": "Work stopped",
+					"System.State": "To Do",
+					"System.TeamProject": "agents-farm",
+					"System.Title": "Show the last reading",
+					"System.WorkItemType": "Task"
+				},
+				"id": 15,
+				"multilineFieldsFormat": {
+					"System.Description": "markdown"
+				},
+				"relations": [
+					{
+						"attributes": {
+							"isLocked": false,
+							"name": "Parent"
+						},
+						"rel": "System.LinkTypes.Hierarchy-Reverse",
+						"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/2"
+					}
+				],
+				"rev": 7,
+				"url": "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_apis/wit/workItems/15"
+			}
+		]
+	},
+	"prs": [
+		{
+			"createdBy": {
+				"displayName": "Dev One",
+				"uniqueName": "dev@example.com"
+			},
+			"creationDate": "2026-12-23T07:47:46.989001+00:00",
+			"isDraft": false,
+			"pullRequestId": 2,
+			"sourceRefName": "refs/heads/fix/10-unit",
+			"status": "active",
+			"targetRefName": "refs/heads/main",
+			"title": "fix: show the temperature in the chosen unit"
+		},
+		{
+			"createdBy": {
+				"displayName": "Dev One",
+				"uniqueName": "dev@example.com"
+			},
+			"creationDate": "2026-12-23T07:47:46.638221+00:00",
+			"isDraft": true,
+			"pullRequestId": 1,
+			"sourceRefName": "refs/heads/feature/2-temperature",
+			"status": "active",
+			"targetRefName": "refs/heads/main",
+			"title": "feat: add the greenhouse temperature reading"
+		}
+	]
+}

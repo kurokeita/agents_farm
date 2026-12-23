@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,20 +10,23 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::azure::{self, Board, Scope};
 use crate::branch;
 use crate::feedback::{self, Message};
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
-use crate::poll::{self, PollResult};
+use crate::poll::{self, PollResult, Tracker};
 use crate::runs::{self, Halt, Planting};
 use crate::tracker_writes;
+use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting, asked or listeners, then db or freed_farmhands.
+// Lock order: polls, planting, asked or listeners, moving, then db or freed_farmhands.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -34,6 +38,8 @@ pub struct AppState {
     pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
     /// Each run start whose tracker writes are still on their way, by project and work item.
     pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
+    /// The same for each move, with the state it leads to once that is known.
+    pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -75,6 +81,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN clone_path TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN repo_url TEXT", []);
         let _ = db.execute("ALTER TABLE projects ADD COLUMN settings TEXT", []);
+        // And for one from before Azure DevOps projects.
+        let _ = db.execute("ALTER TABLE projects ADD COLUMN scope TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -83,7 +91,8 @@ impl AppState {
                 tracker_url TEXT NOT NULL,
                 clone_path TEXT NOT NULL,
                 repo_url TEXT NOT NULL,
-                settings TEXT
+                settings TEXT,
+                scope TEXT
             );
             CREATE TABLE IF NOT EXISTS plots (
                 project_id INTEGER NOT NULL,
@@ -103,6 +112,7 @@ impl AppState {
             polls: Mutex::default(),
             repoll: Mutex::default(),
             planting: Mutex::default(),
+            moving: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
@@ -111,7 +121,10 @@ impl AppState {
             grace,
         });
         for project in state.list() {
-            poll::start(&state, project.id, &project.tracker_url);
+            match Tracker::of(&project) {
+                Some(tracker) => poll::start(&state, project.id, tracker),
+                None => eprintln!("project {} has an unreadable tracker URL", project.id),
+            }
         }
         state
     }
@@ -131,8 +144,8 @@ impl AppState {
             .unwrap()
     }
 
-    pub fn tracker_url(&self, id: i64) -> Option<String> {
-        self.project(id).map(|p| p.tracker_url)
+    pub fn tracker(&self, id: i64) -> Option<Tracker> {
+        Tracker::of(&self.project(id)?)
     }
 
     pub fn plots(&self, project_id: i64) -> Plots {
@@ -181,7 +194,7 @@ impl AppState {
 
     fn list(&self) -> Vec<Project> {
         self.rows(
-            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope
              FROM projects ORDER BY id",
             [],
             |r| {
@@ -193,6 +206,7 @@ impl AppState {
                     clone_path: r.get(4)?,
                     repo_url: r.get(5)?,
                     settings: Settings::stored(r.get(6)?),
+                    scope: Scope::stored(r.get(7)?),
                 })
             },
         )
@@ -206,12 +220,13 @@ impl AppState {
             tracker_url,
             clone_path,
             settings,
+            scope,
         } = input;
         let db = self.db.lock().unwrap();
         db.execute(
             "INSERT OR REPLACE INTO projects
-                (id, name, tracker, tracker_url, clone_path, repo_url, settings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 name,
@@ -219,7 +234,8 @@ impl AppState {
                 tracker_url,
                 clone_path,
                 repo_url,
-                json!(settings).to_string()
+                json!(settings).to_string(),
+                json!(scope).to_string()
             ],
         )
         .unwrap();
@@ -231,6 +247,7 @@ impl AppState {
             clone_path,
             repo_url,
             settings,
+            scope,
         }
     }
 }
@@ -293,12 +310,14 @@ impl Settings {
 pub struct Project {
     pub id: i64,
     name: String,
-    tracker: String,
+    pub tracker: String,
     pub tracker_url: String,
     pub clone_path: String,
     pub repo_url: String,
     #[serde(flatten)]
     pub settings: Settings,
+    #[serde(flatten)]
+    pub scope: Scope,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +329,8 @@ pub struct ProjectInput {
     clone_path: String,
     #[serde(flatten)]
     settings: Settings,
+    #[serde(flatten)]
+    scope: Scope,
 }
 
 pub type Failure = (StatusCode, Json<Value>);
@@ -356,11 +377,31 @@ async fn origin_url(clone_path: &str) -> Result<String, Failure> {
 }
 
 pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program)
+    let ran = Command::new(program).args(args).output().await;
+    output_of(program, ran)
+}
+
+/// `input` must fit a pipe's buffer, since it is written in one go before any output is read.
+pub async fn run_with_input(program: &str, args: &[&str], input: &str) -> Result<String, String> {
+    let spawned = Command::new(program)
         .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("could not run {program}: {e}"))?;
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let ran = async {
+        let mut child = spawned?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A program that ends without reading says why on its own.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+        child.wait_with_output().await
+    };
+    output_of(program, ran.await)
+}
+
+fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, String> {
+    let out = ran.map_err(|e| format!("could not run {program}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
@@ -401,6 +442,34 @@ async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
     (!failures.is_empty()).then(|| failures.join(" "))
 }
 
+fn github_url(tracker_url: &str) -> Result<String, Failure> {
+    let (host, repo) = host_and_path(tracker_url)
+        .ok_or_else(|| bad_request("Tracker URL must look like https://github.com/owner/repo"))?;
+    if host != "github.com" {
+        return Err(bad_request(
+            "A GitHub project's Tracker URL must be on github.com",
+        ));
+    }
+    Ok(format!("https://{host}/{repo}"))
+}
+
+/// The `owner/repo` of the clone's origin.
+fn github_origin(origin: &str) -> Result<String, Failure> {
+    if azure::Repo::of(origin).is_some() {
+        let message = "the clone's origin is on Azure DevOps but the tracker is on github.com";
+        return Err(bad_request(message));
+    }
+    let (host, repo) = host_and_path(origin).ok_or_else(|| {
+        bad_request("the clone's origin remote is not a URL the factory understands")
+    })?;
+    if host != "github.com" {
+        return Err(bad_request(format!(
+            "the clone's origin is on {host} but the tracker is on github.com"
+        )));
+    }
+    Ok(repo)
+}
+
 async fn save(
     state: &Arc<AppState>,
     id: Option<i64>,
@@ -411,53 +480,70 @@ async fn save(
     if input.name.is_empty() {
         return Err(bad_request("Name is required"));
     }
-    match input.tracker.as_str() {
-        "github" => {}
-        "azure_devops" => return Err(bad_request("Azure DevOps projects cannot be saved yet")),
-        other => return Err(bad_request(format!("unknown tracker {other:?}"))),
-    }
     input.settings = input.settings.checked().await.map_err(bad_request)?;
-    let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url)
-        .ok_or_else(|| bad_request("Tracker URL must look like https://github.com/owner/repo"))?;
-    if tracker_host != "github.com" {
-        return Err(bad_request(
-            "A GitHub project's Tracker URL must be on github.com",
-        ));
-    }
-    // One spelling per repo, so an edit that only respells the URL does not count as a new tracker.
-    input.tracker_url = format!("https://{tracker_host}/{tracker_repo}");
-    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
-    // GitHub ignores case in owner and repo names, so the stored spelling stays.
-    if let Some(old) = &old_tracker_url
-        && old.eq_ignore_ascii_case(&input.tracker_url)
+    // One spelling per tracker, so an edit that only respells the URL does not count as a new one.
+    input.tracker_url = match input.tracker.as_str() {
+        "github" => {
+            input.scope = Scope::default();
+            github_url(&input.tracker_url)?
+        }
+        "azure_devops" => {
+            input.scope = input.scope.checked().map_err(bad_request)?;
+            let board = Board::of(&input.tracker_url, input.scope.clone());
+            let form = "Tracker URL must look like https://dev.azure.com/organization/project";
+            board.ok_or_else(|| bad_request(form))?.url()
+        }
+        other => return Err(bad_request(format!("unknown tracker {other:?}"))),
+    };
+    let old = id.and_then(|id| state.project(id));
+    // Both trackers ignore case in these names, so the stored spelling stays.
+    if let Some(old) = &old
+        && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
     {
-        input.tracker_url = old.clone();
+        input.tracker_url = old.tracker_url.clone();
+        let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
+        if was == is {
+            input.scope.area_path = old.scope.area_path.clone();
+        }
     }
+    let tracker = Tracker::at(&input.tracker, &input.tracker_url, &input.scope)
+        .ok_or_else(|| bad_request("unreadable tracker URL"))?;
     // Two projects on one tracker could each run an agent on the same work item.
-    let reads_it =
-        |p: &Project| Some(p.id) != id && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url);
+    let reads_it = |p: &Project| {
+        Some(p.id) != id
+            && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+            && p.scope.overlaps(&input.scope)
+    };
     if let Some(other) = state.list().into_iter().find(reads_it) {
-        let message = format!("The project {} already reads this Tracker URL", other.name);
+        let what = match tracker {
+            Tracker::GitHub(_) => "this Tracker URL",
+            Tracker::AzureDevOps(_) => "work items under this area path",
+        };
+        let message = format!("The project {} already reads {what}", other.name);
         return Err(refuse(StatusCode::CONFLICT, message));
     }
     let origin = origin_url(&input.clone_path).await?;
-    let (origin_host, origin_repo) = host_and_path(&origin).ok_or_else(|| {
-        bad_request("the clone's origin remote is not a URL the factory understands")
-    })?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
-    let repo_url = format!("https://{origin_host}/{origin_repo}");
-    if origin_host != tracker_host {
-        return Err(bad_request(format!(
-            "the clone's origin is on {origin_host} but the tracker is on {tracker_host}"
-        )));
-    }
-
-    let warning = auth_check(&tracker_repo, &origin_repo).await;
+    let (repo_url, warning) = match &tracker {
+        Tracker::GitHub(repo) => {
+            let origin_repo = github_origin(&origin)?;
+            let warning = auth_check(&repo.path(), &origin_repo).await;
+            (format!("https://github.com/{origin_repo}"), warning)
+        }
+        Tracker::AzureDevOps(board) => {
+            let repo = azure::Repo::of(&origin).ok_or_else(|| {
+                bad_request("the clone's origin is not a repo on Azure DevOps, but the tracker is")
+            })?;
+            (repo.url(), azure::auth_check(board, &repo).await)
+        }
+    };
     let project = state.save(id, input, repo_url);
-    match old_tracker_url {
-        None => poll::start(state, project.id, &project.tracker_url),
-        Some(old) if old != project.tracker_url => {
-            poll::reset(state, project.id, &project.tracker_url)
+    match old {
+        None => poll::start(state, project.id, tracker),
+        Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {
+            let keep_plots = old.tracker_url == project.tracker_url
+                && old.scope.area_path == project.scope.area_path;
+            poll::reset(state, project.id, tracker, keep_plots);
         }
         Some(_) => {}
     }

@@ -25,7 +25,7 @@ impl Host {
 
     fn start_polling(data_dir: &Path, scenario: Value, poll_interval_ms: u64) -> Host {
         let fakes = tempfile::tempdir().unwrap();
-        for fake in ["gh", "claude"] {
+        for fake in ["gh", "az", "claude"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("fakes")
                 .join(fake);
@@ -539,20 +539,6 @@ async fn clone_without_origin_or_not_a_clone_is_refused() {
 }
 
 #[tokio::test]
-async fn azure_devops_cannot_be_saved_yet() {
-    let data = tempfile::tempdir().unwrap();
-    let clone = clone_with_origin(Some("https://dev.azure.com/acme/widgets/_git/widgets"));
-    let host = Host::start_with(data.path(), auth_scenario(0, 0));
-    let mut body = project_body(clone.path(), "https://dev.azure.com/acme/widgets");
-    body["tracker"] = "azure_devops".into();
-
-    let (status, _) = send(reqwest::Method::POST, &host, "/api/projects", &body).await;
-
-    assert_eq!(status, 400);
-    assert_eq!(projects(&host).await, json!([]));
-}
-
-#[tokio::test]
 async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
     let (data, clone) = (
         tempfile::tempdir().unwrap(),
@@ -811,7 +797,8 @@ fn drafted(assignees: &[&str]) -> Value {
     let logins: Vec<_> = assignees.iter().map(|l| json!({"login": l})).collect();
     json!({
         "assignees": {"nodes": logins},
-        "closedByPullRequestsReferences": {"nodes": [{"isDraft": true, "state": "OPEN"}]},
+        "closedByPullRequestsReferences": {"nodes": [
+            {"isDraft": true, "state": "OPEN", "url": PULL_REQUEST}]},
     })
 }
 
@@ -1875,6 +1862,7 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
         "Bash(git push *--delete*)",
         "Bash(gh api *resolveReviewThread*)",
         "Bash(gh pr ready *)",
+        "Bash(gh api *convertPullRequestToDraft*)",
     ] {
         assert!(args.contains(&denied), "{denied}");
     }
@@ -2975,4 +2963,795 @@ async fn project_settings_are_checked_and_survive_a_restart() {
         saved["environmentVariables"],
         json!([{"name": "KEY", "value": " as is "}])
     );
+}
+
+const THIS_REPO: &str = "kurokeita/agents_farm";
+
+/// Work item 41 as `facts` says, with these `gh` calls that succeed. Any other write fails.
+fn move_scenario(facts: Value, allowed: &[&str]) -> Value {
+    let mut scenario = triage_scenario(facts, &[], json!({"until": "/never"}));
+    let gh = scenario["gh"].as_array_mut().unwrap();
+    gh.extend(allowed.iter().map(|call| {
+        let args: Vec<_> = call.split(' ').collect();
+        json!({ "args": args })
+    }));
+    scenario
+}
+
+fn label(name: &str) -> String {
+    format!("api repos/{THIS_REPO}/labels/{name}")
+}
+
+fn edit(change: &str) -> String {
+    format!("issue edit {TRIAGED} --repo {THIS_REPO} {change}")
+}
+
+const IN_ANOTHER_REPO: &str = "https://github.com/acme/widgets/pull/3";
+
+/// Open pull requests, each with whether it is a draft, on a work item of the dev's.
+fn linked(pull_requests: &[(bool, &str)]) -> Value {
+    let nodes: Vec<_> = pull_requests
+        .iter()
+        .map(|(draft, url)| json!({"isDraft": draft, "state": "OPEN", "url": url}))
+        .collect();
+    let mut facts = facts(&[], &["kurokeita"]);
+    facts["closedByPullRequestsReferences"] = json!({ "nodes": nodes });
+    facts
+}
+
+impl TriageFarm {
+    async fn move_to(&self, action: &str) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/move");
+        let body = json!({ "action": action });
+        send(reqwest::Method::POST, &self.host, &path, &body).await
+    }
+
+    /// Every `gh` write in full, the failed ones too.
+    fn gh_writes(&self) -> Vec<String> {
+        let words = |call: &Value| -> Vec<String> { serde_json::from_value(call.clone()).unwrap() };
+        let calls = self.host.calls("gh");
+        calls.iter().map(|c| words(&c["gh"]).join(" ")).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_triage_tag_move_leaves_one_tag_and_starts_no_run() {
+    let create = format!("label create ready-for-agent --repo {THIS_REPO}");
+    let add = |tag: &str| edit(&format!("--add-label {tag}"));
+    let remove = |tags: &str| edit(&format!("--remove-label {tags}"));
+    for (tags, action, labels, writes) in [
+        (
+            vec!["needs-info", "bug", "needs-triage"],
+            "ready-for-agent",
+            vec![label("ready-for-agent")],
+            vec![add("ready-for-agent"), remove("needs-triage,needs-info")],
+        ),
+        (
+            vec![],
+            "ready-for-agent",
+            vec![],
+            vec![create, add("ready-for-agent")],
+        ),
+        (
+            vec!["ready-for-agent"],
+            "ready-for-human",
+            vec![label("ready-for-human")],
+            vec![add("ready-for-human"), remove("ready-for-agent")],
+        ),
+        (
+            vec!["ready-for-human", "ready-for-agent"],
+            "ready-for-agent",
+            vec![],
+            vec![remove("ready-for-human")],
+        ),
+        (
+            vec!["ready-for-human", "needs-info"],
+            "new",
+            vec![],
+            vec![remove("ready-for-human")],
+        ),
+    ] {
+        let allowed: Vec<&str> = labels.iter().chain(&writes).map(|c| c.as_str()).collect();
+        let farm = TriageFarm::start(&move_scenario(facts(&tags, &[]), &allowed)).await;
+
+        let (status, body) = farm.move_to(action).await;
+
+        assert_eq!(status, 200, "{tags:?} to {action}: {body}");
+        assert_eq!(farm.gh_writes(), writes);
+        assert!(farm.host.calls("claude").is_empty());
+        assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    }
+}
+
+#[tokio::test]
+async fn publish_and_unpublish_write_each_pull_request_in_its_own_repository() {
+    let published = "https://github.com/kurokeita/agents_farm/pull/8";
+    for (pull_requests, action, writes) in [
+        (
+            [
+                (true, PULL_REQUEST),
+                (false, published),
+                (true, IN_ANOTHER_REPO),
+            ],
+            "publish",
+            vec![
+                format!("pr ready {PULL_REQUEST}"),
+                format!("pr ready {IN_ANOTHER_REPO}"),
+            ],
+        ),
+        (
+            [
+                (false, PULL_REQUEST),
+                (false, published),
+                (false, IN_ANOTHER_REPO),
+            ],
+            "unpublish",
+            vec![
+                format!("pr ready {PULL_REQUEST} --undo"),
+                format!("pr ready {published} --undo"),
+                format!("pr ready {IN_ANOTHER_REPO} --undo"),
+            ],
+        ),
+    ] {
+        let allowed: Vec<&str> = writes.iter().map(|w| w.as_str()).collect();
+        let farm = TriageFarm::start(&move_scenario(linked(&pull_requests), &allowed)).await;
+
+        let (status, body) = farm.move_to(action).await;
+
+        assert_eq!(status, 200, "{action}: {body}");
+        assert_eq!(farm.gh_writes(), writes);
+    }
+}
+
+#[tokio::test]
+async fn send_back_unassigns_only_the_dev() {
+    let release = edit(RELEASE);
+    let held = move_scenario(facts(&[], &["kurokeita"]), &[&release]);
+    let farm = TriageFarm::start(&held).await;
+    for (sent_back, item) in [
+        (1, facts(&[], &["kurokeita"])),
+        (2, facts(&["needs-info"], &["kurokeita"])),
+        (3, facts(&[], &["kurokeita", "octocat"])),
+    ] {
+        farm.host.script(&move_scenario(item, &[&release]));
+        let (status, body) = farm.move_to("send-back").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(farm.gh_writes(), vec![release.clone(); sent_back]);
+    }
+}
+
+#[tokio::test]
+async fn a_moved_item_is_pending_in_its_target_state_and_then_settles_with_no_poll() {
+    let release = edit(RELEASE);
+    let with_no_polls = |facts| {
+        let mut scenario = move_scenario(facts, &[&release]);
+        scenario["gh"][0]["exit"] = 1.into();
+        scenario
+    };
+    let held = facts(&[], &["kurokeita"]);
+    let farm = TriageFarm::start(&move_scenario(held.clone(), &[])).await;
+    farm.host.script(&with_no_polls(held));
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+    let mut stream = EventStream::open(&farm.host).await;
+
+    let while_it_moves = async {
+        let first_pending = stream.find(|_, data| {
+            let snapshot: Value = serde_json::from_str(data).ok()?;
+            let poll = snapshot["farm"]["polls"].as_object()?.values().next()?;
+            item(poll, TRIAGED)
+                .filter(|w| w["pending"] == true)
+                .cloned()
+        });
+        let before_its_target_is_known = &first_pending.await["state"];
+        assert_eq!(before_its_target_is_known, "working");
+        wait_for(|| !farm.gh_writes().is_empty()).await;
+        let pending = poll_until(&farm.host, |_| true).await;
+        let shown = item(&pending, TRIAGED).unwrap();
+        assert_eq!(
+            (&shown["state"], &shown["pending"]),
+            (&"new".into(), &true.into())
+        );
+        assert_eq!(pending["plots"], json!([TRIAGED]), "it may have to return");
+        for (status, body) in [farm.plant().await, farm.move_to("send-back").await] {
+            assert_eq!(status, 409, "{body}");
+            assert!(body["error"].as_str().unwrap().contains("being moved"));
+        }
+        farm.host.script(&with_no_polls(facts(&[], &[])));
+    };
+    let ((status, body), ()) = tokio::join!(farm.move_to("send-back"), while_it_moves);
+
+    assert_eq!(status, 200, "{body}");
+    let poll = farm.until("new", false).await;
+    assert_eq!(poll["plots"], json!([null]));
+    assert_eq!(poll["status"], "failed", "no poll brought it");
+}
+
+#[tokio::test]
+async fn a_failure_after_the_first_pull_request_keeps_what_changed_and_shows_the_error() {
+    let first = format!("pr ready {PULL_REQUEST}");
+    let drafts = linked(&[(true, PULL_REQUEST), (true, IN_ANOTHER_REPO)]);
+    let farm = TriageFarm::start(&move_scenario(drafts, &[&first])).await;
+
+    let (status, body) = farm.move_to("publish").await;
+
+    assert_eq!(status, 502);
+    assert!(body["error"].as_str().unwrap().contains("unscripted call"));
+    let second = format!("pr ready {IN_ANOTHER_REPO}");
+    assert_eq!(farm.gh_writes(), [first, second]);
+    let poll = farm.until("drafted", false).await;
+    assert_eq!(poll["plots"], json!([TRIAGED]));
+}
+
+#[tokio::test]
+async fn a_tag_that_cannot_replace_the_old_one_is_taken_off_again() {
+    let label = label("ready-for-agent");
+    let (add, undo) = (
+        edit("--add-label ready-for-agent"),
+        edit("--remove-label ready-for-agent"),
+    );
+    let seed = facts(&["needs-info"], &[]);
+    let farm = TriageFarm::start(&move_scenario(seed, &[&label, &add, &undo])).await;
+
+    let (status, _) = farm.move_to("ready-for-agent").await;
+
+    assert_eq!(status, 502);
+    let failed = edit("--remove-label needs-info");
+    assert_eq!(farm.gh_writes(), [add, failed, undo]);
+    farm.until("needs-info", false).await;
+}
+
+const MOVES: [&str; 6] = [
+    "ready-for-agent",
+    "ready-for-human",
+    "new",
+    "publish",
+    "unpublish",
+    "send-back",
+];
+
+#[tokio::test]
+async fn the_host_refuses_a_move_that_does_not_apply() {
+    let of_another = |mut facts: Value| {
+        facts["assignees"] = json!({"nodes": [{"login": "octocat"}]});
+        facts
+    };
+    let draft = || linked(&[(true, PULL_REQUEST)]);
+    let published = || linked(&[(false, PULL_REQUEST)]);
+    let scenario = |facts| move_scenario(facts, &[]);
+    let farm = TriageFarm::start(&scenario(facts(&[], &[]))).await;
+    for (item, refused) in [
+        (of_another(facts(&["needs-info"], &[])), &MOVES[..]),
+        (of_another(facts(&["ready-for-agent"], &[])), &MOVES),
+        (of_another(facts(&[], &[])), &MOVES),
+        (of_another(draft()), &MOVES),
+        (of_another(published()), &MOVES),
+        (json!({"state": "CLOSED"}), &MOVES),
+        (facts(&["wontfix"], &["kurokeita"]), &MOVES),
+        (facts(&[], &[]), &MOVES[2..]),
+        (facts(&["needs-info"], &[]), &MOVES[2..]),
+        (facts(&["ready-for-human"], &["kurokeita"]), &MOVES[3..]),
+        (facts(&[], &["kurokeita"]), &MOVES[..5]),
+        (
+            draft(),
+            &["ready-for-agent", "new", "unpublish", "send-back"],
+        ),
+        (published(), &["ready-for-human", "publish", "send-back"]),
+    ] {
+        farm.host.script(&scenario(item.clone()));
+        for action in refused {
+            let (status, body) = farm.move_to(action).await;
+            assert_eq!(status, 409, "{action} of {item}: {body}");
+        }
+    }
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn an_unfinished_run_refuses_every_move() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    assert_eq!(farm.plant().await.0, 200);
+    for state in ["running", "paused"] {
+        farm.until_run_is(state).await;
+        for action in MOVES {
+            let (status, body) = farm.move_to(action).await;
+            assert_eq!(status, 409, "{action} while {state}");
+            assert!(body["error"].as_str().unwrap().contains("unfinished run"));
+        }
+        if state == "running" {
+            wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+            assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+        }
+    }
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn no_move_writes_while_tracker_writes_are_off() {
+    let farm = TriageFarm::start(&move_scenario(facts(&[], &["kurokeita"]), &[])).await;
+    let env_file = farm.host.fakes.path().join(".env");
+    std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    let (status, body) = farm.move_to("send-back").await;
+
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "Tracker writes are off");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+    farm.until("working", false).await;
+}
+
+// Recorded from the scratch project with read calls. Names, ids and addresses are replaced.
+const RECORDED_AZURE: &str = include_str!("../fakes/fixtures/azure-poll.json");
+const AZURE_URL: &str = "https://dev.azure.com/acme/agents-farm";
+const AZURE_ORIGIN: &str = "https://dev:s3cret@dev.azure.com/acme/agents-farm/_git/agents-farm";
+const IN_AREA: &str = "[System.AreaPath] UNDER 'agents-farm\\Greenhouse'";
+const IN_SPRINT: &str = "[System.AreaPath] UNDER 'agents-farm\\Greenhouse' \
+    AND [System.IterationPath] = @CurrentIteration";
+/// Those that the recorded poll puts on plots.
+const PLANTED: &str = " OR [System.Id] IN (2, 10, 13)";
+
+fn az_call(args: &[&str], stdin: Value, stdout: &Value) -> Value {
+    let mut args = args.to_vec();
+    if !stdin.is_null() {
+        args.extend(["--http-method", "POST", "--in-file", "/dev/stdin"]);
+    }
+    let organization = "https://dev.azure.com/acme";
+    args.extend(["--org", organization, "--detect", "false", "-o", "json"]);
+    json!({"args": args, "stdin": stdin, "stdout": stdout.to_string()})
+}
+
+fn az_invoke(resource: &str, options: &[&str], stdin: Value, stdout: &Value) -> Value {
+    let mut args = vec!["devops", "invoke", "--area", "wit", "--resource", resource];
+    args.extend(["--api-version", "7.1", "--route-parameters"]);
+    args.push("project=agents-farm");
+    args.extend(options);
+    az_call(&args, stdin, stdout)
+}
+
+fn wiql(more: &str, after: i64, top: usize, found: &[i64]) -> Value {
+    let query = format!(
+        "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND {more} \
+         AND [System.Id] > {after} ORDER BY [System.Id]"
+    );
+    let found: Vec<Value> = found.iter().map(|id| json!({"id": id})).collect();
+    let top = format!("$top={top}");
+    let options = ["--query-parameters", &top];
+    let found = json!({"workItems": found});
+    az_invoke("wiql", &options, json!({"query": query}), &found)
+}
+
+fn ids(list: &Value) -> Vec<i64> {
+    let list = list.as_array().unwrap();
+    list.iter().map(|w| w["id"].as_i64().unwrap()).collect()
+}
+
+/// Answers for the auth check, and for a poll of each of `scopes`.
+fn azure_scenario(recorded: &Value, scopes: &[&str]) -> Value {
+    let items = &recorded["items"];
+    let (all, mine) = (ids(&items["value"]), ids(&recorded["mine"]["workItems"]));
+    let batch = json!({"ids": all, "$expand": "relations", "errorPolicy": "omit"});
+    let list = ["repos", "pr", "list", "--project"];
+    let project = ["00000000-0000-0000-0000-000000000001"];
+    let active = ["--status", "active", "--top", "100", "--skip", "0"];
+    let repo = ["--project", "agents-farm", "--repository", "agents-farm"];
+    let mut calls = vec![
+        az_invoke("workItemTypes", &[], Value::Null, &recorded["kinds"]),
+        az_invoke("workItemsBatch", &[], batch, items),
+        az_call(
+            &[&list[..], &project, &active].concat(),
+            Value::Null,
+            &recorded["prs"],
+        ),
+        az_call(
+            &[&["repos", "show"], &repo[..]].concat(),
+            Value::Null,
+            &json!({}),
+        ),
+    ];
+    for scope in scopes {
+        let of_me = format!("({scope}) AND [System.AssignedTo] = @Me");
+        calls.push(wiql(&format!("({scope})"), 0, 1, &all[..all.len().min(1)]));
+        calls.push(wiql(&format!("({scope})"), 0, 5_000, &all));
+        calls.push(wiql(&of_me, 0, 5_000, &mine));
+    }
+    json!({"az": calls})
+}
+
+fn azure_body(clone: &Path, changes: &Value) -> Value {
+    let mut body = project_body(clone, AZURE_URL);
+    body["tracker"] = "azure_devops".into();
+    body["areaPath"] = "agents-farm\\Greenhouse".into();
+    let changes = changes.as_object().unwrap().clone();
+    body.as_object_mut().unwrap().extend(changes);
+    body
+}
+
+/// The recorded poll with some fields of one work item replaced.
+fn azure_with(number: i64, changes: Value) -> Value {
+    let mut recorded = recorded_azure();
+    let items = recorded["items"]["value"].as_array_mut().unwrap();
+    let item = items.iter_mut().find(|w| w["id"] == number).unwrap();
+    let changes = changes.as_object().unwrap().clone();
+    item["fields"].as_object_mut().unwrap().extend(changes);
+    recorded
+}
+
+struct AzureFarm {
+    host: Host,
+    clone: tempfile::TempDir,
+    data: tempfile::TempDir,
+}
+
+impl AzureFarm {
+    async fn start(scenario: Value, poll_interval_ms: u64) -> AzureFarm {
+        let data = tempfile::tempdir().unwrap();
+        let clone = clone_with_origin(Some(AZURE_ORIGIN));
+        let host = Host::start_polling(data.path(), scenario, poll_interval_ms);
+        let farm = AzureFarm { host, clone, data };
+        let (status, body) = farm.save(reqwest::Method::POST, "", json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        farm
+    }
+
+    async fn save(&self, method: reqwest::Method, id: &str, changes: Value) -> (u16, Value) {
+        let body = azure_body(self.clone.path(), &changes);
+        send(method, &self.host, &format!("/api/projects{id}"), &body).await
+    }
+}
+
+fn recorded_azure() -> Value {
+    serde_json::from_str(RECORDED_AZURE).unwrap()
+}
+
+#[tokio::test]
+async fn an_azure_devops_project_passes_auth_and_survives_a_restart() {
+    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &[IN_SPRINT]), 100).await;
+
+    let edit = json!({"trackerUrl": format!("{AZURE_URL}/_boards"), "areaPath": " \\agents-farm\\Greenhouse\\ "});
+    let (status, body) = farm.save(reqwest::Method::PUT, "/1", edit).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["warning"], Value::Null);
+    let saved = &body["project"];
+    assert_eq!(saved["trackerUrl"], AZURE_URL);
+    assert_eq!(saved["areaPath"], "agents-farm\\Greenhouse");
+    assert_eq!(saved["iteration"], "current");
+    assert_eq!(saved["repoUrl"], format!("{AZURE_URL}/_git/agents-farm"));
+    drop(farm.host);
+    let file = std::fs::read(farm.data.path().join("agents_farm.sqlite")).unwrap();
+    assert!(!file.windows(6).any(|bytes| bytes == b"s3cret"));
+    let restarted = Host::start(farm.data.path());
+    assert_eq!(projects(&restarted).await, json!([saved]));
+}
+
+#[tokio::test]
+async fn an_azure_devops_project_is_refused_without_its_area_its_iteration_or_its_host() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start(data.path());
+    let clone = clone_with_origin(Some(AZURE_ORIGIN));
+    let on_github = clone_with_origin(Some("https://github.com/acme/widgets.git"));
+    let path = on_github.path().to_str().unwrap();
+    for (change, shown) in [
+        (json!({"areaPath": " "}), "Area path"),
+        (json!({"iteration": {"under": ""}}), "Iteration path"),
+        (
+            json!({"trackerUrl": "https://github.com/acme/widgets"}),
+            "dev.azure.com",
+        ),
+        (json!({"clonePath": path}), "not a repo on Azure DevOps"),
+        (
+            json!({"tracker": "github", "trackerUrl": "https://github.com/acme/widgets"}),
+            "on Azure DevOps",
+        ),
+    ] {
+        let body = azure_body(clone.path(), &change);
+        let (status, answer) = send(reqwest::Method::POST, &host, "/api/projects", &body).await;
+        assert_eq!(status, 400, "{change}: {answer}");
+        assert!(
+            answer["error"].as_str().unwrap().contains(shown),
+            "{answer}"
+        );
+    }
+    assert_eq!(projects(&host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_failed_azure_devops_auth_check_names_the_part_that_failed() {
+    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    scenario["az"][3]["exit"] = 1.into();
+    scenario["az"][3]["stderr"] = "TF401019: no such repo".into();
+    scenario["az"][4]["exit"] = 1.into();
+    scenario["az"][4]["stderr"] = "TF51011: no such area path".into();
+    let farm = AzureFarm::start(scenario, 100).await;
+
+    let (status, body) = farm.save(reqwest::Method::PUT, "/1", json!({})).await;
+
+    assert_eq!(status, 200, "{body}");
+    let warning = body["warning"].as_str().unwrap();
+    assert!(
+        warning.contains("scope: TF51011") && warning.contains("repo agents-farm: TF401019"),
+        "{warning}"
+    );
+}
+
+#[tokio::test]
+async fn two_projects_share_an_azure_devops_project_only_with_areas_apart() {
+    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &[IN_SPRINT]), 100).await;
+    let with_area = async |area: &str| {
+        let area = json!({"areaPath": area, "iteration": "any"});
+        farm.save(reqwest::Method::POST, "", area).await
+    };
+
+    for taken in ["agents-farm", "agents-farm\\greenhouse\\Bench"] {
+        let (status, body) = with_area(taken).await;
+        assert_eq!(status, 409, "{body}");
+    }
+    let (status, body) = with_area("agents-farm\\Barn").await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn an_azure_devops_poll_derives_work_items_and_follows_changes_between_polls() {
+    let planted = format!("{IN_SPRINT}{PLANTED}");
+    let scopes = [IN_SPRINT, &planted];
+    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &scopes), 100).await;
+
+    let poll = poll_until(&farm.host, |p| p["workItems"].is_array()).await;
+
+    assert_eq!(poll["status"], "ok");
+    let states: Vec<_> = poll["workItems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["number"].as_i64().unwrap(), w["state"].as_str().unwrap()))
+        .collect();
+    let expected = [
+        (1, "ready-for-agent"),
+        (2, "drafted"),
+        (3, "needs-info"),
+        (5, "done"),
+        (8, "ready-for-agent"),
+        (9, "new"),
+        (10, "ready-for-merge"),
+        (13, "working"),
+        (14, "done"),
+        (15, "new"),
+    ];
+    assert_eq!(states, expected);
+    assert_eq!(poll["plots"], json!([2, 10, 13]));
+    let drafted = item(&poll, 2).unwrap();
+    assert_eq!(drafted["owner"], "mine");
+    assert_eq!(drafted["kind"], "Product Backlog Item");
+    assert_eq!(drafted["labels"], json!(["sensors"]));
+    assert_eq!(drafted["assignees"], json!(["Dev One"]));
+    assert_eq!(drafted["url"], format!("{AZURE_URL}/_workitems/edit/2"));
+    assert_eq!(drafted["bodyFormat"], "markdown");
+    let body = drafted["body"].as_str().unwrap();
+    assert!(body.contains(r#"{ "celsius": 21.5 }"#), "{body}");
+    assert_eq!(item(&poll, 1).unwrap()["owner"], "unassigned");
+    assert_eq!(item(&poll, 1).unwrap()["body"], "");
+    let bug = item(&poll, 10).unwrap()["body"].as_str().unwrap();
+    assert!(bug.contains("Set the unit to Fahrenheit"), "{bug}");
+
+    let changed = azure_with(3, json!({"System.State": "Done"}));
+    farm.host.script(&azure_scenario(&changed, &scopes));
+    poll_until(&farm.host, |p| item(p, 3).unwrap()["state"] == "done").await;
+}
+
+#[tokio::test]
+async fn a_planted_azure_devops_work_item_stays_when_its_sprint_ends() {
+    let planted = format!("{IN_SPRINT}{PLANTED}");
+    let scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT, &planted]);
+    let farm = AzureFarm::start(scenario, 100).await;
+    poll_until(&farm.host, |p| p["plots"] == json!([2, 10, 13])).await;
+
+    let mut left = azure_with(13, json!({"System.State": "Done"}));
+    let items = left["items"]["value"].as_array_mut().unwrap();
+    items.retain(|w| [2, 10, 13].contains(&w["id"].as_i64().unwrap()));
+    farm.host.script(&azure_scenario(&left, &[&planted]));
+
+    // Only the query that names the planted ones is scripted, so their ids were in it.
+    let poll = poll_until(&farm.host, |p| p["plots"] == json!([2, 10])).await;
+    assert_eq!(poll["workItems"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_new_iteration_is_polled_at_once_and_keeps_the_plots_but_a_new_area_does_not() {
+    let any = format!("{IN_AREA}{PLANTED}");
+    let scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT, &any]);
+    let farm = AzureFarm::start(scenario, 60_000).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+    let edit = json!({"iteration": "any"});
+    let (status, body) = farm.save(reqwest::Method::PUT, "/1", edit).await;
+    assert_eq!(status, 200, "{body}");
+    let poll = poll_until(&farm.host, |p| p["status"] == "ok").await;
+    assert_eq!(poll["plots"], json!([2, 10, 13]));
+
+    let respelled = json!({"areaPath": "Agents-Farm\\GREENHOUSE", "iteration": "any"});
+    let (_, body) = farm.save(reqwest::Method::PUT, "/1", respelled).await;
+    assert_eq!(body["project"]["areaPath"], "agents-farm\\Greenhouse");
+    let snapshot = snapshot_until(&farm.host, |_| true).await;
+    let poll = &snapshot["farm"]["polls"]["1"];
+    assert_eq!(poll["plots"], json!([2, 10, 13]));
+
+    let edit = json!({"areaPath": "agents-farm\\Barn"});
+    farm.save(reqwest::Method::PUT, "/1", edit).await;
+    let poll = poll_until(&farm.host, |p| p["status"] == "failed").await;
+    assert_eq!(poll["plots"], json!([null]));
+}
+
+#[tokio::test]
+async fn the_iteration_of_a_named_team_is_asked_of_that_team() {
+    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    for call in scenario["az"].as_array_mut().unwrap() {
+        let args = call["args"].as_array_mut().unwrap();
+        if args[5] == "wiql" {
+            args.insert(10, "team=The Growers".into());
+        }
+    }
+    let data = tempfile::tempdir().unwrap();
+    let clone = clone_with_origin(Some(AZURE_ORIGIN));
+    let host = Host::start_polling(data.path(), scenario, 60_000);
+    let body = azure_body(clone.path(), &json!({"team": "The Growers"}));
+
+    let (status, answer) = send(reqwest::Method::POST, &host, "/api/projects", &body).await;
+
+    assert_eq!(
+        (status, &answer["warning"]),
+        (200, &Value::Null),
+        "{answer}"
+    );
+    poll_until(&host, |p| p["status"] == "ok").await;
+}
+
+#[tokio::test]
+async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
+    let failing = |call: usize, exit: i32, stderr: &str| {
+        let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+        scenario["az"][call]["exit"] = exit.into();
+        scenario["az"][call]["stderr"] = stderr.into();
+        scenario["az"][call]["stdout"] = "".into();
+        scenario
+    };
+    let logged_out = "ERROR: Before you can run Azure DevOps commands, you need to run the login \
+        command(az login if using AAD/MSA identity else az devops login if using PAT token)";
+    let farm = AzureFarm::start(failing(0, 1, logged_out), 100).await;
+    let notice = async |reason: &str| {
+        let snapshot = snapshot_until(&farm.host, |s| s["inbox"][0]["reason"] == reason).await;
+        assert_eq!(snapshot["inbox"].as_array().unwrap().len(), 1);
+        snapshot["inbox"][0]["body"].as_str().unwrap().to_string()
+    };
+
+    let body = notice("auth failed").await;
+    assert!(
+        body.contains("az devops login") && !body.contains("gh"),
+        "{body}"
+    );
+
+    // `az` prints nothing and exits 0.
+    farm.host.script(&failing(1, 0, ""));
+    let body = notice("poll failed").await;
+    assert!(body.contains("unexpected az output"), "{body}");
+
+    // What the extension says when the server rejects a stored token.
+    let rejected = "ERROR: The requested resource requires user authentication: \
+        https://dev.azure.com/acme/agents-farm/_apis/wit/wiql";
+    farm.host.script(&failing(0, 1, rejected));
+    notice("auth failed").await;
+
+    let mut empty = recorded_azure();
+    empty["items"]["value"] = json!([]);
+    empty["mine"]["workItems"] = json!([]);
+    farm.host.script(&azure_scenario(&empty, &[IN_SPRINT]));
+    let snapshot = snapshot_until(&farm.host, |s| s["inbox"] == json!([])).await;
+    let poll = &snapshot["farm"]["polls"]["1"];
+    assert_eq!(
+        (&poll["status"], &poll["workItems"]),
+        (&"ok".into(), &json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_pull_request_in_an_unreadable_project_does_not_fail_the_poll() {
+    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    let list = &mut scenario["az"][2];
+    list["exit"] = 1.into();
+    list["stdout"] = "".into();
+    list["stderr"] = "ERROR: VS800075: The project with id \
+        '00000000-0000-0000-0000-000000000001' does not exist, or you do not have permission to \
+        access it."
+        .into();
+    let farm = AzureFarm::start(scenario, 60_000).await;
+
+    let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
+
+    assert_eq!(poll["status"], "ok");
+    assert_ne!(item(&poll, 2).unwrap()["state"], "drafted");
+}
+
+#[tokio::test]
+async fn an_azure_devops_poll_reads_past_every_cap() {
+    let all: Vec<i64> = (1..=5_001).collect();
+    let scope = format!("({IN_SPRINT})");
+    let mut scenario = azure_scenario(&recorded_azure(), &[]);
+    let calls = scenario["az"].as_array_mut().unwrap();
+    calls.push(wiql(&scope, 0, 1, &[1]));
+    calls.push(wiql(&scope, 0, 5_000, &all[..5_000]));
+    calls.push(wiql(&scope, 5_000, 5_000, &all[5_000..]));
+    let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
+    calls.push(wiql(&of_me, 0, 5_000, &[]));
+    for ids in all.chunks(200) {
+        let items: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                json!({"id": id, "fields": {
+                    "System.WorkItemType": "Task", "System.State": "To Do", "System.Title": "T",
+                }})
+            })
+            .collect();
+        let batch = json!({"ids": ids, "$expand": "relations", "errorPolicy": "omit"});
+        calls.push(az_invoke(
+            "workItemsBatch",
+            &[],
+            batch,
+            &json!({"value": items}),
+        ));
+    }
+    let farm = AzureFarm::start(scenario, 60_000).await;
+
+    let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
+
+    assert_eq!(poll["status"], "ok");
+    assert_eq!(poll["workItems"].as_array().unwrap().len(), 5_001);
+}
+
+#[tokio::test]
+async fn refresh_rereads_one_azure_devops_work_item() {
+    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &[IN_SPRINT]), 60_000).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let refresh = async |number: i64| {
+        let path = format!("/api/projects/1/work-items/{number}/refresh");
+        send(reqwest::Method::POST, &farm.host, &path, &json!({})).await
+    };
+    let scope = |number: i64| format!("({IN_SPRINT}{PLANTED}) AND [System.Id] = {number}");
+    let mut one = azure_with(3, json!({"System.Title": "Renamed"}));
+    let items = one["items"]["value"].as_array_mut().unwrap();
+    items.retain(|w| w["id"] == 3);
+    let mut scenario = azure_scenario(&one, &[]);
+    let calls = scenario["az"].as_array_mut().unwrap();
+    for (number, found) in [(3, &[3][..]), (9, &[])] {
+        let of_me = format!("{} AND [System.AssignedTo] = @Me", scope(number));
+        calls.push(wiql(&scope(number), 0, 5_000, found));
+        calls.push(wiql(&of_me, 0, 5_000, found));
+    }
+    farm.host.script(&scenario);
+
+    // Work item 9 left the scope.
+    for number in [3, 9] {
+        let (status, answer) = refresh(number).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    let poll = poll_until(&farm.host, |p| item(p, 9).is_none()).await;
+    assert_eq!(item(&poll, 3).unwrap()["title"], "Renamed");
+    assert_eq!(poll["workItems"].as_array().unwrap().len(), 9);
+}
+
+#[tokio::test]
+async fn no_run_or_move_starts_on_an_azure_devops_work_item() {
+    let farm = AzureFarm::start(azure_scenario(&recorded_azure(), &[IN_SPRINT]), 60_000).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+    for (command, body) in [
+        ("triage", json!({})),
+        ("work", json!({})),
+        ("move", json!({"action": "ready-for-agent"})),
+    ] {
+        let path = format!("/api/projects/1/work-items/1/{command}");
+        let (status, answer) = send(reqwest::Method::POST, &farm.host, &path, &body).await;
+        assert_eq!(status, 409, "{answer}");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("only reads Azure DevOps"), "{error}");
+    }
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
 }

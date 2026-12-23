@@ -10,6 +10,11 @@ export type Project = {
 	qualityGateCommands: string[];
 	branchNameTemplate: string;
 	environmentVariables: { name: string; value: string }[];
+	/** This and the next two are of an Azure DevOps project only. */
+	areaPath: string;
+	iteration: "current" | "any" | { under: string };
+	/** Empty is the default team of the Azure DevOps project. */
+	team: string;
 };
 
 export type Stage =
@@ -33,8 +38,10 @@ export type WorkItem = {
 	number: number;
 	title: string;
 	url: string;
-	/** Markdown as the tracker holds it, so never safe to show unsanitized. */
+	kind: string;
+	/** As the tracker holds it, so never safe to show unsanitized. */
 	body: string;
+	bodyFormat: "markdown" | "html";
 	labels: string[];
 	assignees: string[];
 	state:
@@ -196,13 +203,22 @@ export async function request<T>(
 	}
 }
 
+export type MoveAction =
+	| "ready-for-agent"
+	| "ready-for-human"
+	| "new"
+	| "publish"
+	| "unpublish"
+	| "send-back";
+
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: "triage" | "work" | "refresh",
+	command: "triage" | "work" | "refresh" | "move",
+	data: { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
-	return (await request(url, "POST", {})).error;
+	return (await request(url, "POST", data)).error;
 }
 
 export const commandRun = async (

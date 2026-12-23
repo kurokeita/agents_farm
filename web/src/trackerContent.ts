@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import type { WorkItem } from "./store";
 
 function openInNewTab(link: Element) {
 	link.setAttribute("target", "_blank");
@@ -28,8 +29,13 @@ function placeholder(label: string, url: string) {
 }
 
 /** `url` is the work item's page: relative links start there, and so do its images. */
-export function renderMarkdown(markdown: string, url: string) {
-	const html = marked.parse(markdown, { async: false, gfm: true });
+export function renderContent(
+	body: string,
+	format: WorkItem["bodyFormat"],
+	url: string,
+) {
+	const html =
+		format === "html" ? body : marked.parse(body, { async: false, gfm: true });
 	const content = DOMPurify.sanitize(html, {
 		...RULES,
 		RETURN_DOM_FRAGMENT: true,
