@@ -310,12 +310,9 @@ impl Board {
             Some(number) => format!("{} AND [System.Id] = {number}", self.in_scope(kept)),
             None => self.in_scope(kept),
         };
-        // No call names the account that `az` runs as, but a query knows it.
-        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
-        let (kinds, ids, mine) = tokio::try_join!(
+        let (kinds, ids) = tokio::try_join!(
             self.invoke::<List<Kind>>("workItemTypes", &[], None),
             self.ids(&scope),
-            self.ids(&of_me),
         )?;
         let mut items = vec![];
         for ids in ids.chunks(BATCH) {
@@ -324,8 +321,12 @@ impl Board {
             let batch: List<Option<Item>> = self.invoke("workItemsBatch", &[], Some(body)).await?;
             items.extend(batch.value.into_iter().flatten());
         }
+        // No call names the account that `az` runs as, but a query knows it. It comes after the
+        // revisions, so a write fails on an assignment that was made in between.
+        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
+        let (mine, drafts) = tokio::try_join!(self.ids(&of_me), self.open_pull_requests(&items))?;
         let evidence = Evidence {
-            drafts: self.open_pull_requests(&items).await?,
+            drafts,
             states: states(kinds.value),
             mine: mine.into_iter().collect(),
         };

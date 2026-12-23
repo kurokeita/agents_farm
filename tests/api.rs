@@ -4849,6 +4849,32 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
 }
 
 #[tokio::test]
+async fn a_stop_leaves_an_assignment_alone_that_was_made_while_it_read_the_work_item() {
+    let claude = json!({"until": "/never"});
+    let mine = azure_seed("New", "", "me");
+    let claim = az_update(&["--assigned-to", "me"], &mine);
+    let scenario = azure_run_scenario(&azure_seed("New", "", ""), &[claim], &claude);
+    let runs = AzureRuns::start(scenario).await;
+    assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
+    let release = [set_field("AssignedTo", "")];
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let taken = with_rev(azure_seed("New", "", "Someone Else"), 4);
+    let taken = azure_run_scenario(&taken, &[az_patch(3, &release, 412, &stale)], &claude);
+    runs.put("taken.json", &taken);
+    let mut racing = azure_run_scenario(&mine, &[], &claude);
+    let calls = racing["az"].as_array_mut().unwrap();
+    let whose = calls.pop().unwrap();
+    calls.push(then(whose, "taken.json"));
+    runs.farm.host.script(&racing);
+
+    let path = "/api/runs/1/stop";
+    let (status, body) = send(reqwest::Method::POST, &runs.farm.host, path, &json!({})).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(runs.writes()[1..], [json!(release)]);
+}
+
+#[tokio::test]
 async fn a_run_stops_while_tracker_writes_are_off_and_azure_devops_is_out_of_reach() {
     let claim = az_update(&["--assigned-to", "me"], &azure_seed("New", "", "me"));
     let claude = json!({"until": "/never"});
