@@ -430,8 +430,11 @@ async fn run_agent(state: &AppState, run: &Run) -> Outcome {
     let agent = run.agent;
     let line = AtomicU64::new(0);
     // Every event names its line in the stream log. Stage boundaries take the places around it.
-    let forward = |events: Vec<Event>| {
+    let forward = |mut events: Vec<Event>| {
         let line = line.fetch_add(1, Ordering::Relaxed);
+        if events.is_empty() {
+            events.push(Event::Activity);
+        }
         for event in events {
             let message = json!({"project": run.project.id, "workItem": run.item.number,
                 "run": run.id, "agent": agent, "stage": TRIAGE, "line": line, "event": event});

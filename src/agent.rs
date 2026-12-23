@@ -7,7 +7,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
-use crate::stream::{Asking, Event, Line, Outcome, parse};
+use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
 /// One entry per action of the spec's deny list. Rules match command text: a guard rail, not a boundary.
 const DENIED_COMMANDS: [&[&str]; 7] = [
@@ -64,16 +64,11 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
     ],
 ];
 
-const NO_PERMISSION: &str = "The factory grants no permission prompts. Go on without this call, \
-    or end with a blocked outcome that names it.";
-const UNREADABLE_QUESTION: &str = "The factory could not read the questions, so the dev has not \
-    seen them. Ask again with 1 to 4 questions, each with its text, header and options.";
-
 fn outcome_schema() -> String {
     json!({
         "type": "object",
         "properties": {
-            "status": {"type": "string", "enum": ["done", "blocked", "failed"]},
+            "status": {"type": "string", "enum": [Status::Done, Status::Blocked, Status::Failed]},
             "summary": {"type": "string"},
         },
         "required": ["status", "summary"],
@@ -133,6 +128,7 @@ async fn respond(
         .map_err(|e| format!("could not answer the agent: {e}"))
 }
 
+/// `forward` gets the events of every line, once per line, since the page counts the lines by it.
 /// `ask` posts the questions of one request. What it returns gets the input with the answers.
 pub async fn converse(
     mut child: Child,
@@ -178,29 +174,25 @@ pub async fn converse(
         log.flush()
             .await
             .map_err(failed("could not write the stream log"))?;
-        match parse(&line) {
-            Line::Events(events) if events.is_empty() => forward(vec![Event::Activity]),
-            Line::Events(events) => forward(events),
+        let mut parsed = parse(&line);
+        forward(match &mut parsed {
+            Line::Events(events) => std::mem::take(events),
+            _ => vec![],
+        });
+        match parsed {
+            Line::Events(_) => {}
             // No answer can reach the agent after its result closed stdin.
-            Line::Asking(_) if stdin.is_none() => forward(vec![Event::Activity]),
+            Line::Asking(_) if stdin.is_none() => {}
             Line::Asking(asking) => {
-                forward(vec![Event::Activity]);
                 let request_id = asking.request_id.clone();
                 let answered = ask(asking)?;
                 open_questions.spawn(async move { (request_id, answered.await) });
             }
-            Line::UnreadableQuestion { request_id } => {
-                forward(vec![Event::Activity]);
-                let response = json!({"behavior": "deny", "message": UNREADABLE_QUESTION});
-                respond(&mut stdin, request_id, response).await?;
-            }
-            Line::PermissionRequest { request_id } => {
-                forward(vec![Event::Activity]);
-                let response = json!({"behavior": "deny", "message": NO_PERMISSION});
+            Line::Denied { request_id, reason } => {
+                let response = json!({"behavior": "deny", "message": reason});
                 respond(&mut stdin, request_id, response).await?;
             }
             Line::Result(result) => {
-                forward(vec![Event::Activity]);
                 // With a question open, the agent goes on after the answer to another result.
                 if open_questions.is_empty() {
                     outcome.get_or_insert(result);

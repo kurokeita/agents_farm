@@ -80,15 +80,18 @@ pub enum Line {
     /// Empty for every line the host has no use for, unknown types included.
     Events(Vec<Event>),
     Asking(Asking),
-    UnreadableQuestion {
+    /// A request that never reaches the dev. The agent reads the reason.
+    Denied {
         request_id: String,
-    },
-    /// Any other tool.
-    PermissionRequest {
-        request_id: String,
+        reason: &'static str,
     },
     Result(Result<Outcome, String>),
 }
+
+const NO_PERMISSION: &str = "The factory grants no permission prompts. Go on without this call, \
+    or end with a blocked outcome that names it.";
+const UNREADABLE_QUESTION: &str = "The factory could not read the questions, so the dev has not \
+    seen them. Ask again with 1 to 4 questions, each with its text, header and options.";
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
@@ -159,7 +162,10 @@ pub fn parse(line: &[u8]) -> Line {
         Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
             let request_id = text(&message["request_id"]);
             if message["request"]["tool_name"] != "AskUserQuestion" {
-                return Line::PermissionRequest { request_id };
+                return Line::Denied {
+                    request_id,
+                    reason: NO_PERMISSION,
+                };
             }
             let input = message["request"]["input"].clone();
             match serde_json::from_value::<Vec<Question>>(input["questions"].clone()) {
@@ -168,7 +174,10 @@ pub fn parse(line: &[u8]) -> Line {
                     questions,
                     input,
                 }),
-                _ => Line::UnreadableQuestion { request_id },
+                _ => Line::Denied {
+                    request_id,
+                    reason: UNREADABLE_QUESTION,
+                },
             }
         }
         Some("result") => Line::Result(outcome(&message)),
@@ -211,8 +220,7 @@ mod tests {
                     _ => None,
                 })),
                 Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
-                Line::UnreadableQuestion { .. } => seen.push("asks something unreadable".into()),
-                Line::PermissionRequest { .. } => seen.push("asks for a permission".into()),
+                Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
                 Line::Result(outcome) => seen.push(format!("{:?}", outcome.unwrap().status)),
             }
         }
