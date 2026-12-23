@@ -349,17 +349,18 @@ async fn start_triage(
     cut_worktree(&project.clone_path, &worktree)
         .await
         .map_err(failed)?;
-    let mut claimed = false;
+    let ready_tags = item.ready_tags().join(",");
+    let (mut claimed, mut untagged) = (false, false);
     let started = async {
         if item.owner == Owner::Unassigned {
             tracker.edit(number, &["--add-assignee", "@me"]).await?;
             claimed = true;
         }
-        let ready_tags = item.ready_tags().join(",");
         if !ready_tags.is_empty() {
             tracker
                 .edit(number, &["--remove-label", &ready_tags])
                 .await?;
+            untagged = true;
         }
         state
             .add_run(&project, number, claimed, farmhand)
@@ -381,6 +382,9 @@ async fn start_triage(
         Err(e) => {
             if claimed && let Err(e) = tracker.edit(number, RELEASE).await {
                 eprintln!("could not release the claim on #{number}: {e}");
+            }
+            if untagged && let Err(e) = tracker.edit(number, &["--add-label", &ready_tags]).await {
+                eprintln!("could not put the ready tags back on #{number}: {e}");
             }
             remove_worktree(&project.clone_path, &worktree).await;
             Err(failed(e))
