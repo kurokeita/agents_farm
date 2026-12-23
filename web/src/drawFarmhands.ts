@@ -1,3 +1,4 @@
+import { CROP_COLORS } from "./cropArt";
 import { box, drawGrid, drawPlot, SHADOW } from "./drawFarm";
 import { EXTRAS, HATS, LOOKS, type Pose, TRIM_COLORS } from "./farmhandArt";
 import {
@@ -18,7 +19,6 @@ const SEED = [
 	"dggggcgd",
 	"dddddddd",
 ];
-const SEED_COLORS = { d: "#5c3a1c", g: "#e9c34a", w: "#fff2a8", c: "#b5803f" };
 const Z = ["zzz", ".z.", "zzz"];
 const BUBBLE = [
 	"ddddddddddd",
@@ -104,7 +104,7 @@ export function drawFarmhands(
 		const asleep = pose === "resting";
 		box(g, left + 1, ground, 13, 1, SHADOW);
 		g.drawImage(spriteOf(id, pose), left, ground - (asleep ? 16 : 18));
-		if (carrying) drawGrid(g, SEED, SEED_COLORS, left + 4, ground - 18);
+		if (carrying) drawGrid(g, SEED, CROP_COLORS, left + 4, ground - 18);
 		if (!asleep) continue;
 		const drift = Math.floor((now * 3 + id) % 4);
 		drawGrid(g, Z, { z: "#f4f1e8" }, left + 14, ground - 13 - drift);
