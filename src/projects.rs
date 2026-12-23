@@ -66,6 +66,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN branch TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN settings TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN planted INTEGER", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN clone_path TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN repo_url TEXT", []);
         let _ = db.execute("ALTER TABLE projects ADD COLUMN settings TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (

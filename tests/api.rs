@@ -2502,6 +2502,24 @@ async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
 }
 
 #[tokio::test]
+async fn a_run_keeps_the_repo_it_started_with_when_the_project_moves_to_another_clone() {
+    let gate = tempfile::tempdir().unwrap();
+    let until = gate.path().join("go");
+    let farm = TriageFarm::held(json!({"verify": {"until": until}})).await;
+    assert_eq!(farm.work().await.0, 200);
+    let fork = clone_with_origin(Some("https://github.com/acme/fork"));
+    let url = "https://github.com/kurokeita/agents_farm";
+    let (status, body) = edit_project(&farm.host, 1, fork.path(), url).await;
+    assert_eq!(status, 200, "{body}");
+
+    std::fs::write(&until, "").unwrap();
+
+    farm.until_run_is("finished").await;
+    let draft = &farm.prompts()[3];
+    assert!(draft.contains("--repo kurokeita/agents_farm "), "{draft}");
+}
+
+#[tokio::test]
 async fn start_work_takes_up_a_work_item_that_has_no_agent() {
     let held = facts(&["bug"], &["kurokeita"]);
     let claude = working(json!({"verify": {"until": "/never"}}));

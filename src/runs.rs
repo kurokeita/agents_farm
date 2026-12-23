@@ -36,7 +36,9 @@ pub const TABLES: &str = "
         tracker_url TEXT,
         branch TEXT,
         settings TEXT,
-        planted INTEGER
+        planted INTEGER,
+        clone_path TEXT,
+        repo_url TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY,
@@ -325,8 +327,8 @@ impl AppState {
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url, branch,
-                settings, planted)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8)",
+                settings, planted, clone_path, repo_url)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 project.id,
                 work_item,
@@ -336,6 +338,8 @@ impl AppState {
                 branch,
                 json!(project.settings).to_string(),
                 planting.planted,
+                project.clone_path,
+                project.repo_url,
             ],
         )?;
         let run = tx.last_insert_rowid();
@@ -377,20 +381,27 @@ impl AppState {
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool, i64, String, Option<i64>);
         type OfTheRun = (Stage, Option<String>, Option<String>);
-        let row: rusqlite::Result<(Row, OfTheRun)> = self.db.lock().unwrap().query_row(
+        type Clone = (Option<String>, Option<String>);
+        let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
             "SELECT r.project_id, r.tracker_url, r.work_item, r.claimed, a.id, a.session_id,
-                a.farmhand, r.stage, r.branch, r.settings
+                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url
              FROM runs r JOIN agents a ON a.run_id = r.id
              WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
             [id],
-            |r| Ok((r.try_into()?, (stage_in(r, 7)?, r.get(8)?, r.get(9)?))),
+            |r| {
+                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?);
+                Ok((r.try_into()?, of_the_run, (r.get(10)?, r.get(11)?)))
+            },
         );
-        let (row, (stage, branch, settings)) = row.ok()?;
+        let (row, (stage, branch, settings), (clone_path, repo_url)) = row.ok()?;
         let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
         project.tracker_url = tracker_url;
         project.settings = Settings::stored(settings);
+        // A run from before these columns has neither.
+        project.clone_path = clone_path.unwrap_or(project.clone_path);
+        project.repo_url = repo_url.unwrap_or(project.repo_url);
         let tracker = Tracker::of(&project.tracker_url).ok()?;
         Some(Run {
             id,
