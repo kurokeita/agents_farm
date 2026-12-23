@@ -1,7 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
-import { type RefObject, useRef, useState } from "react";
+import { type RefObject, useState } from "react";
 import { FormError } from "./FormError";
 import { ItemContent } from "./ItemContent";
 import {
@@ -147,39 +147,31 @@ export function InboxPanel({
 	open,
 	entries,
 	container,
+	focusEntry,
 	onClose,
 	onOpen,
 }: {
 	open: boolean;
 	entries: InboxEntry[];
 	container: RefObject<HTMLElement | null>;
+	/** The entry that gets the focus when the panel returns from the detail pane. */
+	focusEntry: number | undefined;
 	onClose: () => void;
 	onOpen: OpenItem;
 }) {
-	const lastOpened = useRef<number>(undefined);
-	const close = () => {
-		lastOpened.current = undefined;
-		onClose();
-	};
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
+		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>
 				<Dialog.Backdrop className="pane-backdrop" />
 				<Dialog.Popup
 					className="pane inbox"
 					initialFocus={() =>
-						document.getElementById(openId(lastOpened.current)) ?? true
+						document.getElementById(openId(focusEntry)) ?? true
 					}
 				>
 					<Dialog.Title>Inbox</Dialog.Title>
-					<InboxEntries
-						entries={entries}
-						onOpen={(entry) => {
-							lastOpened.current = entry.id;
-							onOpen(entry);
-						}}
-					/>
-					<Button className="pixel-button" onClick={close}>
+					<InboxEntries entries={entries} onOpen={onOpen} />
+					<Button className="pixel-button" onClick={onClose}>
 						Close the inbox
 					</Button>
 				</Dialog.Popup>
