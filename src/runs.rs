@@ -866,8 +866,10 @@ async fn start_run(
     let planting = state.take_farmhand(project_id, number, start.stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let starting = tokio::spawn(async move {
+        // Before the refresh, which gives any work item a plot.
+        let kept = poll::kept(&state, project_id);
         poll::refresh(&state, project_id);
-        let result = prepare_run(&state, project, tracker, number, start, planting).await;
+        let result = prepare_run(&state, project, tracker, number, &kept, start, planting).await;
         state.planting.lock().unwrap().remove(&(project_id, number));
         if result.is_err() {
             let farmhand = planting.farmhand;
@@ -893,6 +895,7 @@ async fn prepare_run(
     mut project: Project,
     tracker: Tracker,
     number: i64,
+    on_board: &[i64],
     mut start: Start,
     planting: Planting,
 ) -> Result<Run, Failure> {
@@ -900,7 +903,7 @@ async fn prepare_run(
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
     let item = tracker
-        .read_one(number, &[number])
+        .read_one(number, on_board)
         .await
         .map_err(failed)?
         .filter(|item| item.can_start(triages))

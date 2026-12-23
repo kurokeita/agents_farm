@@ -72,7 +72,8 @@ async fn carry_out(
     action: Action,
 ) -> Result<(), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
-    let item = tracker.read_one(number, &[number]).await.map_err(failed)?;
+    let kept = poll::kept(state, project_id);
+    let item = tracker.read_one(number, &kept).await.map_err(failed)?;
     poll::replace(state, project_id, tracker, number, item.clone());
     let (item, target) = item
         .and_then(|item| {

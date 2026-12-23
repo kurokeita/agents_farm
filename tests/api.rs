@@ -4059,9 +4059,11 @@ fn azure_run_scenario(recorded: &Value, writes: &[Value], claude: &Value) -> Val
     let mut scenario = azure_scenario(recorded, &[IN_SPRINT, &planted]);
     let calls = scenario["az"].as_array_mut().unwrap();
     let one = format!("[System.Id] = {SEED}");
-    let of_me = format!("{one} AND [System.AssignedTo] = @Me");
-    calls.push(wiql(&one, 0, 5_000, &ids(&recorded["items"]["value"])));
-    calls.push(wiql(&of_me, 0, 5_000, &ids(&recorded["mine"]["workItems"])));
+    for scope in [&format!("({IN_SPRINT}) AND {one}"), &one] {
+        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
+        calls.push(wiql(scope, 0, 5_000, &ids(&recorded["items"]["value"])));
+        calls.push(wiql(&of_me, 0, 5_000, &ids(&recorded["mine"]["workItems"])));
+    }
     calls.extend_from_slice(writes);
     scenario["claude"] = json!({"replay": CLAUDE_RECORDING, "asks": false});
     let claude = claude.as_object().unwrap().clone();
@@ -4846,6 +4848,29 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
         let reading = "az devops invoke --area wit --resource comments --org a";
         assert!(!is_denied(&agent, reading));
     }
+}
+
+#[tokio::test]
+async fn a_work_item_that_left_the_scope_gets_no_run_and_no_move() {
+    let mut scenario = azure_run_scenario(&azure_seed("New", "", ""), &[], &json!({}));
+    let calls = scenario["az"].as_array_mut().unwrap();
+    for call in calls {
+        let query = call["stdin"]["query"].as_str().unwrap_or_default();
+        if query.contains(&format!("({IN_SPRINT}) AND [System.Id] = {SEED}")) {
+            call["stdout"] = json!({"workItems": []}).to_string().into();
+        }
+    }
+    let runs = AzureRuns::start(scenario).await;
+
+    for (command, body) in [
+        ("triage", run_settings()),
+        ("work", run_settings()),
+        ("move", json!({"action": "ready-for-agent"})),
+    ] {
+        let (status, answer) = runs.command(command, &body).await;
+        assert_eq!(status, 409, "{command}: {answer}");
+    }
+    assert_eq!(runs.writes(), [json!(null); 0]);
 }
 
 #[tokio::test]

@@ -193,7 +193,7 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
 
 /// The work items on a plot or with an unfinished run, which an Azure DevOps poll reads even when
 /// they have left the scope.
-fn kept(state: &AppState, id: i64) -> Vec<i64> {
+pub fn kept(state: &AppState, id: i64) -> Vec<i64> {
     let mut kept: BTreeSet<i64> = state.unfinished_runs(id).into_keys().collect();
     let polls = state.polls.lock().unwrap();
     let plots = polls.get(&id).into_iter().flat_map(|p| &p.plots);
