@@ -8,6 +8,7 @@ import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { PixelSelect, SelectField } from "./SelectField";
 import { navigate, type Project, request, upsertProject } from "./store";
+import { TextField } from "./TextField";
 
 const TRACKERS = [
 	{ value: "azure_devops", label: "Azure DevOps" },
@@ -53,25 +54,6 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>
-	);
-}
-
-export function TextField(props: {
-	label: string;
-	value: string;
-	onChange: (value: string) => void;
-	optional?: boolean;
-}) {
-	return (
-		<Field.Root className="field">
-			<Field.Label>{props.label}</Field.Label>
-			<Field.Control
-				className="pixel-input"
-				required={!props.optional}
-				value={props.value}
-				onChange={(e) => props.onChange(e.target.value)}
-			/>
-		</Field.Root>
 	);
 }
 

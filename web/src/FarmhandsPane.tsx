@@ -2,9 +2,9 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
 import { FormError } from "./FormError";
-import { TextField } from "./ProjectDialog";
 import { RunSettingsFields } from "./RunSettingsFields";
 import { request, useFarm } from "./store";
+import { TextField } from "./TextField";
 
 export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 	const [runDefaults, setRunDefaults] = useState(
