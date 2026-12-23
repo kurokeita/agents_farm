@@ -4574,6 +4574,43 @@ async fn a_tag_that_someone_adds_at_the_same_moment_survives_the_run_start() {
 }
 
 #[tokio::test]
+async fn a_run_start_ends_when_the_work_item_is_taken_or_closed_after_the_claim() {
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let (unassign, back) = (set_field("AssignedTo", ""), set_field("State", "New"));
+    for (now, undo) in [
+        (
+            azure_seed("Committed", "ready-for-agent", "octocat"),
+            vec![back.clone()],
+        ),
+        (
+            azure_seed("Done", "ready-for-agent", "me"),
+            vec![unassign.clone()],
+        ),
+        (
+            azure_seed("Committed", "ready-for-agent; wontfix", "me"),
+            vec![unassign, back],
+        ),
+    ] {
+        let writes = [
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            then(az_patch(4, &[set_tags("")], 412, &stale), "now.json"),
+        ];
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &writes, &json!({}))).await;
+        let undone = [az_patch(5, &undo, 200, &json!({}))];
+        let now = azure_run_scenario(&with_rev(now, 5), &undone, &json!({}));
+        runs.put("now.json", &now);
+
+        let error = runs.error_of("work", &run_settings()).await;
+
+        assert!(error.contains("at the same moment"), "{error}");
+        assert_eq!(runs.writes()[2..], [json!(undo)]);
+        assert_eq!((runs.worktrees(), runs.branches()), (0, String::new()));
+    }
+}
+
+#[tokio::test]
 async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
     let release = [set_field("AssignedTo", "")];
     for (before, after, released) in [

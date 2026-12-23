@@ -711,13 +711,7 @@ async fn prepare_run(
         .read_one(number, &[number])
         .await
         .map_err(failed)?
-        .filter(|item| {
-            if triages {
-                item.can_be_triaged()
-            } else {
-                item.can_be_worked_on()
-            }
-        })
+        .filter(|item| item.can_start(triages))
         .ok_or_else(|| {
             let done = if triages { "triaged" } else { "worked on" };
             let message = format!("#{number} cannot be {done} in its present state");

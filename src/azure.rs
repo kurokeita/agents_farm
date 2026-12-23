@@ -12,7 +12,7 @@ use crate::projects::run_with_input;
 use crate::tracker_writes;
 use crate::work_items::{
     Action, Category, Facts, Format, OpenPullRequest, Owner, Place, READY_FOR_AGENT,
-    READY_FOR_HUMAN, WorkItem, derive, derive_shown,
+    READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
 };
 
 /// How many ids one query asks for. The server fails a query that finds over 20,000.
@@ -472,6 +472,12 @@ fn place(item: &WorkItem) -> Result<&Place, String> {
     item.place.as_ref().ok_or_else(unread)
 }
 
+/// `read_any` reads a Hidden work item like any other.
+fn hides(item: &WorkItem) -> bool {
+    let place = item.place.as_ref();
+    place.is_some_and(|at| is_hidden(&item.labels, at.category))
+}
+
 /// Each write answers `false` when tracker writes are off, so nothing was written.
 impl Board {
     /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
@@ -519,7 +525,10 @@ impl Board {
             }
         }
         if !item.ready_tags().is_empty() {
-            let untag = |item: &WorkItem| Some(vec![without_ready_tags(item)]);
+            let untag = |item: &WorkItem| {
+                let fits = !hides(item) && item.can_start(triages);
+                fits.then(|| vec![without_ready_tags(item)])
+            };
             written.untagged = true;
             written.untagged = self.patch(item, untag).await?;
         }

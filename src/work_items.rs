@@ -227,7 +227,7 @@ impl WorkItem {
         self
     }
 
-    pub fn can_be_triaged(&self) -> bool {
+    fn can_be_triaged(&self) -> bool {
         self.owner != Owner::Other
             && matches!(
                 self.state,
@@ -235,12 +235,20 @@ impl WorkItem {
             )
     }
 
-    pub fn can_be_worked_on(&self) -> bool {
+    fn can_be_worked_on(&self) -> bool {
         self.owner != Owner::Other
             && matches!(
                 self.state,
                 State::New | State::ReadyForHuman | State::ReadyForAgent | State::Working
             )
+    }
+
+    pub fn can_start(&self, triages: bool) -> bool {
+        if triages {
+            self.can_be_triaged()
+        } else {
+            self.can_be_worked_on()
+        }
     }
 
     /// The `{kind}` of a branch name. GitHub knows no kind but Issue, so the `bug` label decides.
@@ -375,9 +383,11 @@ impl Issue {
 /// The rule list, rows 0 to 3 and 6 to 10. `with_run` adds rows 4 and 5.
 /// `None` is Hidden: the work item appears nowhere.
 pub fn derive(facts: Facts) -> Option<WorkItem> {
-    let is_refused = facts.labels.iter().any(|l| l == "wontfix");
-    let is_hidden = is_refused || facts.category == Category::Removed;
-    (!is_hidden).then(|| derive_shown(facts))
+    (!is_hidden(&facts.labels, facts.category)).then(|| derive_shown(facts))
+}
+
+pub fn is_hidden(labels: &[String], category: Category) -> bool {
+    category == Category::Removed || labels.iter().any(|l| l == "wontfix")
 }
 
 /// For a work item that is not Hidden, or whose state does not matter.
