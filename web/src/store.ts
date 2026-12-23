@@ -10,6 +10,11 @@ export type Project = {
 	qualityGateCommands: string[];
 	branchNameTemplate: string;
 	environmentVariables: { name: string; value: string }[];
+	/** This and the next two are of an Azure DevOps project only. */
+	areaPath: string;
+	iteration: "current" | "any" | { under: string };
+	/** Empty is the default team of the Azure DevOps project. */
+	team: string;
 };
 
 export type Stage =

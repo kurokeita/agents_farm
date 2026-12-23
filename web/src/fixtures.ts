@@ -10,6 +10,9 @@ export const widgets: Project = {
 	qualityGateCommands: [],
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
+	areaPath: "",
+	iteration: "current",
+	team: "",
 };
 export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 
