@@ -844,6 +844,23 @@ test("the Farmhands pane edits the factory's run defaults, and the next dialog h
 	);
 });
 
+test("the Farmhands pane opens only once the factory's run defaults are known", () => {
+	useFarm.setState({ live: false });
+	polled([]);
+	const button = toolbarButton("Farmhands");
+	fireEvent.click(button);
+	expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+	const stored = { ...runDefaults, reviewerCount: 1 };
+	act(() => useFarm.setState({ live: true, runDefaults: stored }));
+	fireEvent.click(button);
+	expect(screen.getByRole("combobox", { name: "Reviewers" })).toHaveTextContent(
+		"1",
+	);
+	act(() => useFarm.setState({ live: false }));
+	expect(screen.getByRole("dialog", { name: "Farmhands" })).toBeVisible();
+});
+
 test("a failed save keeps the Farmhands pane open, and Escape closes it and drops the changes", async () => {
 	stubFetch(500, { error: "not saved: disk full" });
 	polled([]);

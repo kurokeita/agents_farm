@@ -207,6 +207,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					</Button>
 					<Button
 						className="pixel-button"
+						disabled={!wasLive}
 						onClick={() => openPanel("farmhands")}
 					>
 						<span aria-hidden="true">🧑‍🌾 </span>
