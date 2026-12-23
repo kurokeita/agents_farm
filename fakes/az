@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// Fake `az`. Put it first on PATH and point AGENTS_FARM_FAKE_SCENARIO at a JSON file:
+//   {"az": [{"args": ["repos", "show"], "stdin": {"ids": [1]}, "stdout": "{}", "stderr": "", "exit": 0}]}
+// A call replays the first entry whose args equal its own, exactly, and whose `stdin`, if it has
+// one, equals the JSON that the call got. Any other call exits 99.
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+
+const scenario = process.env.AGENTS_FARM_FAKE_SCENARIO;
+const argv = process.argv.slice(2);
+const input = readFileSync(0, "utf8");
+const calls = scenario ? (JSON.parse(readFileSync(scenario, "utf8")).az ?? []) : [];
+const hit = calls.find(
+	(c) =>
+		isDeepStrictEqual(c.args, argv) &&
+		(!c.stdin || isDeepStrictEqual(c.stdin, JSON.parse(input || "null"))),
+);
+
+if (!hit) {
+	process.stderr.write(`fake az: unscripted call: az ${argv.join(" ")} < ${input}\n`);
+	process.exit(99);
+}
+process.stdout.write(hit.stdout ?? "");
+process.stderr.write(hit.stderr ?? "");
+process.exit(hit.exit ?? 0);

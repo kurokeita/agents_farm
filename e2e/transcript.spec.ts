@@ -87,7 +87,7 @@ test.beforeEach(async () => {
 	inClone("remote", "add", "origin", `https://github.com/${repo}.git`);
 
 	mkdirSync(at("bin"));
-	for (const fake of ["gh", "claude"]) {
+	for (const fake of ["gh", "az", "claude"]) {
 		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
 	}
 	const growing = Array.from({ length: 250 }, (_, i) => `growing line ${i}\n`);

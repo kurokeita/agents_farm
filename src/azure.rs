@@ -1,0 +1,694 @@
+//! Azure DevOps through `az`. Reads only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::projects::run_with_input;
+use crate::work_items::{Category, Facts, Format, Owner, WorkItem, derive};
+
+/// How many ids one query asks for. The server fails a query that finds over 20,000.
+const PAGE: usize = 5_000;
+/// The most ids that `workItemsBatch` takes.
+const BATCH: usize = 200;
+/// Low, since a server cap under it would end the list early.
+const PULL_REQUESTS: usize = 100;
+
+const URL_PART: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Iteration {
+    #[default]
+    Current,
+    Any,
+    /// This path and its children.
+    Under(String),
+}
+
+/// The part of a tracker scope that only an Azure DevOps project has.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Scope {
+    pub area_path: String,
+    pub iteration: Iteration,
+    /// Whose current iteration it is. Empty is the project's default team.
+    pub team: String,
+}
+
+impl Scope {
+    /// `None` is a row from before there were Azure DevOps projects.
+    pub fn stored(json: Option<String>) -> Scope {
+        json.and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn checked(self) -> Result<Scope, String> {
+        let path = |text: String| text.trim().trim_matches('\\').to_string();
+        let area_path = path(self.area_path);
+        if area_path.is_empty() {
+            return Err("Area path is required".into());
+        }
+        let (iteration, team) = match self.iteration {
+            Iteration::Current => (Iteration::Current, self.team.trim().into()),
+            Iteration::Any => (Iteration::Any, String::new()),
+            Iteration::Under(under) => (Iteration::Under(path(under)), String::new()),
+        };
+        if iteration == Iteration::Under(String::new()) {
+            return Err("Iteration path is required for a fixed iteration".into());
+        }
+        Ok(Scope {
+            area_path,
+            iteration,
+            team,
+        })
+    }
+
+    /// Whether one area path is the other, or lies under it. Iterations move, so they never keep
+    /// two scopes apart.
+    pub fn overlaps(&self, other: &Scope) -> bool {
+        let [a, b] = [self, other].map(|s| format!("{}\\", s.area_path.to_lowercase()));
+        a.starts_with(&b) || b.starts_with(&a)
+    }
+}
+
+/// The organization and the decoded path after it, of a web address or a git remote.
+fn organization_and_path(url: &str) -> Option<(String, Vec<String>)> {
+    let url = url.trim();
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url.split_once('@')?.1.split_once(':')?,
+    };
+    let host = host.rsplit('@').next()?.split(':').next()?.to_lowercase();
+    let mut parts = path
+        .split(['?', '#'])
+        .next()?
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(|part| Some(percent_decode_str(part).decode_utf8().ok()?.into_owned()))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .peekable();
+    let organization = match host.as_str() {
+        "dev.azure.com" => parts.next()?,
+        "ssh.dev.azure.com" | "vs-ssh.visualstudio.com" => {
+            parts.next_if(|part| part == "v3")?;
+            parts.next()?
+        }
+        old => {
+            let organization = old.strip_suffix(".visualstudio.com")?.to_string();
+            parts.next_if(|part| part.eq_ignore_ascii_case("DefaultCollection"));
+            organization
+        }
+    };
+    let is_name = organization
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    (is_name && !organization.is_empty()).then(|| (organization, parts.collect()))
+}
+
+fn organization_url(organization: &str) -> String {
+    format!("https://dev.azure.com/{organization}")
+}
+
+fn encoded(part: &str) -> String {
+    utf8_percent_encode(part, URL_PART).to_string()
+}
+
+pub struct Repo {
+    organization: String,
+    project: String,
+    name: String,
+}
+
+impl Repo {
+    pub fn of(origin: &str) -> Option<Repo> {
+        let (organization, path) = organization_and_path(origin)?;
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let (project, name) = match path[..] {
+            // The short form, for a repo that is named after its project.
+            ["_git", name] => (name, name),
+            [project, "_git", name] | [project, name] => (project, name),
+            _ => return None,
+        };
+        Some(Repo {
+            organization,
+            project: project.into(),
+            name: name.into(),
+        })
+    }
+
+    pub fn url(&self) -> String {
+        let organization = organization_url(&self.organization);
+        let (project, name) = (encoded(&self.project), encoded(&self.name));
+        format!("{organization}/{project}/_git/{name}")
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        let args = [
+            "repos",
+            "show",
+            "--project",
+            &self.project,
+            "--repository",
+            &self.name,
+        ];
+        az::<Value>(&self.organization, &args, None).await.map(drop)
+    }
+}
+
+/// `body` reaches `az` as `/dev/stdin`.
+async fn az<T: DeserializeOwned>(
+    organization: &str,
+    args: &[&str],
+    body: Option<Value>,
+) -> Result<T, String> {
+    let organization = organization_url(organization);
+    let mut args = args.to_vec();
+    if body.is_some() {
+        args.extend(["--http-method", "POST", "--in-file", "/dev/stdin"]);
+    }
+    // Without `--detect false`, `az` can take values from the git remote of the host's folder.
+    args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
+    let input = body.map(|body| body.to_string()).unwrap_or_default();
+    let out = run_with_input("az", &args, &input).await?;
+    serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Board {
+    organization: String,
+    project: String,
+    scope: Scope,
+}
+
+impl Board {
+    /// Takes the address of any page of the project.
+    pub fn of(tracker_url: &str, scope: Scope) -> Option<Board> {
+        let (organization, path) = organization_and_path(tracker_url)?;
+        let mut path = path.into_iter();
+        let project = path.next().filter(|p| !p.starts_with('_'))?;
+        path.next()
+            .is_none_or(|page| page.starts_with('_'))
+            .then_some(Board {
+                organization,
+                project,
+                scope,
+            })
+    }
+
+    pub fn url(&self) -> String {
+        let organization = organization_url(&self.organization);
+        format!("{organization}/{}", encoded(&self.project))
+    }
+
+    async fn invoke<T: DeserializeOwned>(
+        &self,
+        resource: &str,
+        options: &[&str],
+        body: Option<Value>,
+    ) -> Result<T, String> {
+        let project = format!("project={}", self.project);
+        let mut args = vec!["devops", "invoke", "--area", "wit", "--resource", resource];
+        args.extend(["--api-version", "7.1", "--route-parameters", &project]);
+        args.extend(options);
+        az(&self.organization, &args, body).await
+    }
+
+    /// The ids after `after` that match `more`, in order.
+    async fn page(&self, more: &str, after: i64, top: usize) -> Result<Vec<i64>, String> {
+        let query = format!(
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project{more} \
+             AND [System.Id] > {after} ORDER BY [System.Id]"
+        );
+        let team = format!("team={}", self.scope.team);
+        let top = format!("$top={top}");
+        let mut options = vec![];
+        if !self.scope.team.is_empty() {
+            options.push(&*team);
+        }
+        options.extend(["--query-parameters", &top]);
+        let found: Found = self
+            .invoke("wiql", &options, Some(json!({"query": query})))
+            .await?;
+        Ok(found.work_items.into_iter().map(|w| w.id).collect())
+    }
+
+    async fn ids(&self, more: &str) -> Result<Vec<i64>, String> {
+        let mut ids = vec![];
+        loop {
+            let after = ids.last().copied().unwrap_or(0);
+            let page = self.page(more, after, PAGE).await?;
+            let is_last = page.len() < PAGE;
+            ids.extend(page);
+            if is_last {
+                return Ok(ids);
+            }
+        }
+    }
+
+    /// As a WIQL condition. `kept` are work items to read wherever they are in the project.
+    fn in_scope(&self, kept: &[i64]) -> String {
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        let mut scope = format!("[System.AreaPath] UNDER {}", quoted(&self.scope.area_path));
+        match &self.scope.iteration {
+            Iteration::Current => scope += " AND [System.IterationPath] = @CurrentIteration",
+            Iteration::Any => {}
+            Iteration::Under(path) => {
+                scope += &format!(" AND [System.IterationPath] UNDER {}", quoted(path));
+            }
+        }
+        if !kept.is_empty() {
+            let ids: Vec<String> = kept.iter().map(i64::to_string).collect();
+            scope += &format!(" OR [System.Id] IN ({})", ids.join(", "));
+        }
+        format!(" AND ({scope})")
+    }
+
+    /// Every work item in the scope and those in `kept`, or just the one numbered `only` of them.
+    // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
+    // side once a scope of thousands polls too slowly.
+    pub async fn read(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<WorkItem>, String> {
+        let mut scope = self.in_scope(kept);
+        if let Some(number) = only {
+            scope += &format!(" AND [System.Id] = {number}");
+        }
+        // No call names the account that `az` runs as, but a query knows it.
+        let of_me = format!("{scope} AND [System.AssignedTo] = @Me");
+        let (kinds, ids, mine) = tokio::try_join!(
+            self.invoke::<List<Kind>>("workItemTypes", &[], None),
+            self.ids(&scope),
+            self.ids(&of_me),
+        )?;
+        let mut items = vec![];
+        for ids in ids.chunks(BATCH) {
+            // `omit` answers null for a work item that was deleted since the query.
+            let body = json!({"ids": ids, "$expand": "relations", "errorPolicy": "omit"});
+            let batch: List<Option<Item>> = self.invoke("workItemsBatch", &[], Some(body)).await?;
+            items.extend(batch.value.into_iter().flatten());
+        }
+        let evidence = Evidence {
+            drafts: self.open_pull_requests(&items).await?,
+            categories: categories(kinds.value),
+            mine: mine.into_iter().collect(),
+        };
+        let items = items.into_iter();
+        Ok(items
+            .filter_map(|item| derive(self.facts(item, &evidence)))
+            .collect())
+    }
+
+    /// Whether each open pull request is a draft, by its id, which is unique in the organization.
+    async fn open_pull_requests(&self, items: &[Item]) -> Result<BTreeMap<i64, bool>, String> {
+        let links = items.iter().flat_map(Item::pull_requests);
+        let projects: BTreeSet<String> = links.map(|(project, _)| project).collect();
+        let mut drafts = BTreeMap::new();
+        let top = PULL_REQUESTS.to_string();
+        for project in projects {
+            let mut read = 0;
+            loop {
+                let skip = read.to_string();
+                let mut args = vec!["repos", "pr", "list", "--project", &project];
+                args.extend(["--status", "active", "--top", &top, "--skip", &skip]);
+                let page: Vec<PullRequest> = match az(&self.organization, &args, None).await {
+                    // The linked project was deleted, or the dev may not read it.
+                    Err(e) if e.contains("VS800075") => {
+                        eprintln!("left out the pull requests of a linked project: {e}");
+                        break;
+                    }
+                    page => page?,
+                };
+                read += page.len();
+                drafts.extend(page.iter().map(|pr| (pr.pull_request_id, pr.is_draft)));
+                if page.len() < PULL_REQUESTS {
+                    break;
+                }
+            }
+        }
+        Ok(drafts)
+    }
+
+    fn facts(&self, item: Item, evidence: &Evidence) -> Facts {
+        let pull_requests = item.pull_requests();
+        let Item {
+            id,
+            fields,
+            multiline_fields_format: formats,
+            ..
+        } = item;
+        let tags = fields.tags.unwrap_or_default();
+        let in_state = (fields.kind, fields.state);
+        let repro_steps = fields.repro_steps.map(|text| (REPRO_STEPS, text));
+        let description = fields.description.map(|text| (DESCRIPTION, text));
+        let (field, body) = repro_steps.or(description).unwrap_or_default();
+        let is_markdown = formats
+            .get(field)
+            .is_some_and(|format| format.eq_ignore_ascii_case("markdown"));
+        let (body, body_format) = if is_markdown {
+            // Azure DevOps hands out quotes in Markdown as entities, and code would show them so.
+            (body.replace("&quot;", "\""), Format::Markdown)
+        } else {
+            (body, Format::Html)
+        };
+        Facts {
+            number: id,
+            title: fields.title,
+            url: format!("{}/_workitems/edit/{id}", self.url()),
+            body,
+            body_format,
+            owner: match &fields.assigned_to {
+                _ if evidence.mine.contains(&id) => Owner::Mine,
+                None => Owner::Unassigned,
+                Some(_) => Owner::Other,
+            },
+            labels: tags
+                .split(';')
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect(),
+            assignees: fields
+                .assigned_to
+                .map(|a| a.display_name)
+                .into_iter()
+                .collect(),
+            // A state that its kind no longer has says nothing, so the other facts decide.
+            category: evidence
+                .categories
+                .get(&in_state)
+                .copied()
+                .unwrap_or(Category::Proposed),
+            open_drafts: pull_requests
+                .iter()
+                .filter_map(|(_, id)| evidence.drafts.get(id).copied())
+                .collect(),
+            kind: in_state.0,
+        }
+    }
+}
+
+/// Two read calls, one against the tracker scope and one against the repo, as a warning to show.
+pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
+    let scope = board.in_scope(&[]);
+    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.check());
+    let tracker = tracker
+        .err()
+        .map(|e| format!("Auth check failed for the tracker scope: {e}"));
+    let repo_read = repo_read
+        .err()
+        .map(|e| format!("Auth check failed for the repo {}: {e}", repo.name));
+    let failures: Vec<String> = tracker.into_iter().chain(repo_read).collect();
+    (!failures.is_empty()).then(|| failures.join(" "))
+}
+
+/// What a poll knows besides the work items themselves.
+struct Evidence {
+    categories: BTreeMap<(String, String), Category>,
+    mine: BTreeSet<i64>,
+    drafts: BTreeMap<i64, bool>,
+}
+
+/// By kind and state name.
+fn categories(kinds: Vec<Kind>) -> BTreeMap<(String, String), Category> {
+    let of_kind = |kind: Kind| {
+        let states = kind.states.into_iter();
+        states.map(move |state| ((kind.name.clone(), state.name), state.category))
+    };
+    kinds.into_iter().flat_map(of_kind).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Found {
+    work_items: Vec<Reference>,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct List<T> {
+    value: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Kind {
+    name: String,
+    states: Vec<KindState>,
+}
+
+#[derive(Deserialize)]
+struct KindState {
+    name: String,
+    category: Category,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    id: i64,
+    fields: Fields,
+    #[serde(default)]
+    relations: Vec<Relation>,
+    /// Holds only the fields that are not HTML.
+    #[serde(default)]
+    multiline_fields_format: BTreeMap<String, String>,
+}
+
+impl Item {
+    /// The project id and the number of each linked pull request.
+    fn pull_requests(&self) -> Vec<(String, i64)> {
+        let links = self.relations.iter().filter(|r| r.rel == "ArtifactLink");
+        links
+            .filter_map(|link| {
+                let path = link.url.strip_prefix("vstfs:///Git/PullRequestId/")?;
+                let path = percent_decode_str(path).decode_utf8().ok()?;
+                let mut parts = path.split('/');
+                let (project, _repo) = (parts.next()?, parts.next()?);
+                let is_id = project.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+                Some((is_id.then(|| project.into())?, parts.next()?.parse().ok()?))
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct Relation {
+    rel: String,
+    url: String,
+}
+
+const DESCRIPTION: &str = "System.Description";
+const REPRO_STEPS: &str = "Microsoft.VSTS.TCM.ReproSteps";
+
+#[derive(Deserialize)]
+struct Fields {
+    #[serde(rename = "System.WorkItemType")]
+    kind: String,
+    #[serde(rename = "System.State")]
+    state: String,
+    #[serde(rename = "System.Title")]
+    title: String,
+    #[serde(rename = "System.Tags")]
+    tags: Option<String>,
+    #[serde(rename = "System.AssignedTo")]
+    assigned_to: Option<Account>,
+    #[serde(rename = "System.Description")]
+    description: Option<String>,
+    #[serde(rename = "Microsoft.VSTS.TCM.ReproSteps")]
+    repro_steps: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequest {
+    pull_request_id: i64,
+    is_draft: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board() -> Board {
+        let scope = Scope {
+            area_path: "Farm".into(),
+            ..Scope::default()
+        };
+        Board::of("https://dev.azure.com/acme/Farm", scope).unwrap()
+    }
+
+    /// Pull request 1 is an open draft and 2 is open. Any other is abandoned or completed.
+    /// Work item 7 is mine only when `mine` says so.
+    fn derived(state: &str, tags: &str, assignee: Option<&str>, prs: &[i64]) -> Option<Value> {
+        let link = |id: &i64| json!({"rel": "ArtifactLink", "url": format!("vstfs:///Git/PullRequestId/a1%2fb2%2f{id}")});
+        let item = json!({
+            "id": 7,
+            "fields": {
+                "System.WorkItemType": "Story", "System.State": state, "System.Title": "T",
+                "System.Tags": tags,
+                "System.AssignedTo": assignee.map(|name| json!({"displayName": name})),
+            },
+            "relations": prs.iter().map(link).collect::<Vec<_>>(),
+        });
+        let kinds = json!([
+            {"name": "Story", "states": [
+                {"name": "Idea", "category": "Proposed"},
+                {"name": "Digging", "category": "InProgress"},
+                {"name": "In review", "category": "Resolved"},
+                {"name": "Harvested", "category": "Completed"},
+                {"name": "Composted", "category": "Removed"},
+            ]},
+            {"name": "Task", "states": [{"name": "Idea", "category": "Completed"}]},
+        ]);
+        let evidence = Evidence {
+            categories: categories(serde_json::from_value(kinds).unwrap()),
+            mine: (assignee == Some("me")).then_some(7).into_iter().collect(),
+            drafts: BTreeMap::from([(1, true), (2, false)]),
+        };
+        let item = serde_json::from_value(item).unwrap();
+        derive(board().facts(item, &evidence)).map(|item| json!(item))
+    }
+
+    fn state(state: &str, tags: &str, assignee: Option<&str>, prs: &[i64]) -> Value {
+        derived(state, tags, assignee, prs).map_or(Value::Null, |item| item["state"].clone())
+    }
+
+    #[test]
+    fn row_0_a_removed_state_or_wontfix_is_hidden() {
+        assert_eq!(state("Composted", "", None, &[2]), Value::Null);
+        assert_eq!(state("Idea", "a; wontfix", None, &[]), Value::Null);
+        assert_eq!(state("Harvested", "wontfix", None, &[]), Value::Null);
+    }
+
+    #[test]
+    fn row_1_a_renamed_completed_state_is_done() {
+        assert_eq!(state("Harvested", "needs-info", Some("me"), &[1]), "done");
+    }
+
+    #[test]
+    fn rows_2_and_3_only_open_pull_requests_count() {
+        assert_eq!(state("Idea", "", None, &[2]), "ready-for-merge");
+        assert_eq!(state("Idea", "ready-for-agent", None, &[2, 1]), "drafted");
+        assert_eq!(state("Idea", "", None, &[3]), "new");
+        assert_eq!(state("Idea", "", None, &[3, 2]), "ready-for-merge");
+    }
+
+    #[test]
+    fn rows_6_to_8_the_furthest_triage_tag_beats_the_state() {
+        let all = "needs-info; ready-for-agent; ready-for-human";
+        assert_eq!(state("Digging", all, None, &[]), "ready-for-human");
+        let two = "needs-info; ready-for-agent";
+        assert_eq!(state("Digging", two, None, &[]), "ready-for-agent");
+        assert_eq!(state("Digging", "needs-info", None, &[]), "needs-info");
+    }
+
+    #[test]
+    fn row_9_in_progress_and_resolved_are_working() {
+        assert_eq!(state("Digging", "", None, &[]), "working");
+        assert_eq!(state("In review", "", Some("me"), &[]), "working");
+    }
+
+    #[test]
+    fn row_10_everything_else_is_new() {
+        assert_eq!(state("Idea", "needs-triage", None, &[]), "new");
+        // On GitHub an assignee means in progress. Here the state says so, or not.
+        assert_eq!(state("Idea", "", Some("me"), &[]), "new");
+        assert_eq!(state("A state the kind lost", "", None, &[]), "new");
+    }
+
+    #[test]
+    fn ownership_is_mine_unassigned_or_other() {
+        let owner = |assignee| derived("Idea", "", assignee, &[]).unwrap()["owner"].clone();
+        assert_eq!(owner(Some("me")), "mine");
+        assert_eq!(owner(None), "unassigned");
+        assert_eq!(owner(Some("someone")), "other");
+    }
+
+    #[test]
+    fn a_tracker_url_is_any_page_of_a_project_on_either_host() {
+        let url = |url: &str| Board::of(url, Scope::default()).map(|board| board.url());
+        for same in [
+            "https://dev.azure.com/acme/My%20Farm",
+            " https://dev.azure.com/acme/My Farm/ ",
+            "https://dev.azure.com/acme/My%20Farm/_workitems/recentlyupdated/?a=b",
+            "https://acme.visualstudio.com/My%20Farm",
+            "https://acme.visualstudio.com/DefaultCollection/My%20Farm/_boards",
+        ] {
+            let expected = Some("https://dev.azure.com/acme/My%20Farm".to_string());
+            assert_eq!(url(same), expected, "{same}");
+        }
+        for refused in [
+            "https://dev.azure.com/acme",
+            "https://dev.azure.com/acme/_git/farm",
+            "https://dev.azure.com/acme/farm/extra",
+            "https://dev.azure.com/ac?me/farm",
+            "https://github.com/acme/farm",
+            "https://visualstudio.com/acme",
+            "farm",
+        ] {
+            assert_eq!(url(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_origin_is_read_in_every_form_and_without_its_login() {
+        let url = |origin: &str| Repo::of(origin).map(|repo| repo.url());
+        for origin in [
+            "https://dev.azure.com/acme/My%20Farm/_git/barn",
+            "https://dev:s3cret@dev.azure.com/acme/My%20Farm/_git/barn",
+            "git@ssh.dev.azure.com:v3/acme/My%20Farm/barn",
+            "ssh://git@ssh.dev.azure.com/v3/acme/My%20Farm/barn",
+            "https://acme.visualstudio.com/DefaultCollection/My%20Farm/_git/barn",
+            "acme@vs-ssh.visualstudio.com:v3/acme/My%20Farm/barn",
+        ] {
+            let expected = Some("https://dev.azure.com/acme/My%20Farm/_git/barn".to_string());
+            assert_eq!(url(origin), expected, "{origin}");
+        }
+        assert_eq!(
+            url("https://dev.azure.com/acme/_git/barn").as_deref(),
+            Some("https://dev.azure.com/acme/barn/_git/barn")
+        );
+        assert_eq!(url("git@github.com:acme/barn.git"), None);
+    }
+
+    #[test]
+    fn a_quote_in_a_path_cannot_end_its_wiql_string() {
+        let mut board = board();
+        board.scope.area_path = "Farm\\Dev's".into();
+        board.scope.iteration = Iteration::Under("Farm\\It's".into());
+        assert_eq!(
+            board.in_scope(&[3, 4]),
+            " AND ([System.AreaPath] UNDER 'Farm\\Dev''s' AND [System.IterationPath] \
+             UNDER 'Farm\\It''s' OR [System.Id] IN (3, 4))"
+        );
+    }
+
+    #[test]
+    fn scopes_overlap_when_one_area_path_is_at_or_under_the_other() {
+        let overlap = |a: &str, b: &str| {
+            let [a, b] = [a, b].map(|area| Scope {
+                area_path: area.into(),
+                ..Scope::default()
+            });
+            a.overlaps(&b)
+        };
+        assert!(overlap("Farm", "farm"));
+        assert!(overlap("Farm\\Barn", "Farm"));
+        assert!(!overlap("Farm\\Barn", "Farm\\Barnyard"));
+    }
+}
