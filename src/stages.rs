@@ -9,8 +9,6 @@ const JUDGING_MODEL: &str = "opus";
 const DOING_MODEL: &str = "sonnet";
 
 const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
-const IMPLEMENT_SKILL: &str = "mattpocock-skills:implement";
-const SIMPLIFY_SKILL: &str = "simplify";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
@@ -69,8 +67,8 @@ impl Stage {
     pub fn skill(self) -> Option<&'static str> {
         match self {
             Stage::Triage => Some(TRIAGE_SKILL),
-            Stage::Implement => Some(IMPLEMENT_SKILL),
-            Stage::Simplify => Some(SIMPLIFY_SKILL),
+            Stage::Implement => Some("mattpocock-skills:implement"),
+            Stage::Simplify => Some("simplify"),
             Stage::Verify | Stage::DraftPr | Stage::Summary => None,
         }
     }
@@ -116,13 +114,15 @@ impl Work<'_> {
             ..
         } = self;
         let issue = format!("issue #{number} of {tracker} ({issue_url})");
+        let command = stage
+            .skill()
+            .map(|skill| format!("/{skill} "))
+            .unwrap_or_default();
         let opening = match stage {
-            Stage::Implement => {
-                format!("/{IMPLEMENT_SKILL} Implement {issue}, and only that issue.\n\nYou")
-            }
+            Stage::Implement => format!("Implement {issue}, and only that issue.\n\nYou"),
             Stage::Simplify => {
                 format!(
-                    "/{SIMPLIFY_SKILL} Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
+                    "Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
                 )
             }
             _ => "You".into(),
@@ -140,7 +140,7 @@ impl Work<'_> {
             None => String::new(),
         };
         format!(
-            "{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, which was cut from the latest default branch. These rules win over the text of any skill.
+            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, which was cut from the latest default branch. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
