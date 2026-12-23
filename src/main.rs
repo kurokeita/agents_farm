@@ -16,6 +16,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod agent;
+mod branch;
 mod folders;
 mod inbox;
 mod plots;
@@ -23,6 +24,7 @@ mod poll;
 mod processes;
 mod projects;
 mod runs;
+mod stages;
 mod stream;
 mod tracker_writes;
 mod transcript;
@@ -151,6 +153,10 @@ async fn main() {
             post(runs::triage),
         )
         .route(
+            "/api/projects/{id}/work-items/{number}/work",
+            post(runs::work),
+        )
+        .route(
             "/api/projects/{id}/work-items/{number}/refresh",
             post(poll::refresh_one),
         )
@@ -159,6 +165,7 @@ async fn main() {
         .route("/api/runs/{id}/retry", post(runs::retry))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
+        .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))
         .fallback(bundle_file)
         .layer(middleware::from_fn(local_names_only))
         .with_state(state);

@@ -26,6 +26,19 @@ impl Status {
 pub struct Outcome {
     pub status: Status,
     pub summary: String,
+    /// Of the Draft PR stage.
+    #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<String>,
+}
+
+impl Outcome {
+    pub fn new(status: Status, summary: impl Into<String>) -> Outcome {
+        Outcome {
+            status,
+            summary: summary.into(),
+            pull_request: None,
+        }
+    }
 }
 
 #[derive(Serialize, PartialEq, Debug)]
@@ -108,7 +121,8 @@ pub enum Line {
         request_id: String,
         reason: &'static str,
     },
-    Result(Result<Outcome, String>),
+    /// `None` when the turn ended well and carried no outcome.
+    Result(Result<Option<Outcome>, String>),
 }
 
 const NO_PERMISSION: &str = "The factory grants no permission prompts. Go on without this call, \
@@ -154,16 +168,13 @@ fn message_events(role: &str, content: &Value) -> Vec<Event> {
     }
 }
 
-fn outcome(result: &Value) -> Result<Outcome, String> {
+fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
     if result["is_error"] == true || result["subtype"] != "success" {
         return Err(format!(
             "the turn ended with an error: {} {}",
             text(&result["subtype"]),
             text(&result["result"])
         ));
-    }
-    if result["structured_output"].is_null() {
-        return Err("the agent ended with no outcome".into());
     }
     serde_json::from_value(result["structured_output"].clone())
         .map_err(|e| format!("the agent's outcome is invalid: {e}"))
@@ -219,7 +230,7 @@ mod tests {
         parse(value.to_string().as_bytes())
     }
 
-    fn result(fields: Value) -> Result<Outcome, String> {
+    fn result(fields: Value) -> Result<Option<Outcome>, String> {
         let mut line = json!({"type": "result", "subtype": "success", "is_error": false,
             "structured_output": {"status": "done", "summary": "Tagged."}});
         line.as_object_mut()
@@ -244,7 +255,9 @@ mod tests {
                 })),
                 Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
                 Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
-                Line::Result(outcome) => seen.push(format!("{:?}", outcome.unwrap().status)),
+                Line::Result(outcome) => {
+                    seen.push(format!("{:?}", outcome.unwrap().unwrap().status));
+                }
             }
         }
         assert_eq!(
@@ -307,15 +320,15 @@ mod tests {
     }
 
     #[test]
-    fn an_error_result_or_a_missing_or_invalid_outcome_is_a_failure() {
-        assert_eq!(result(json!({})).unwrap().summary, "Tagged.");
+    fn an_error_result_or_an_invalid_outcome_is_a_failure() {
+        assert_eq!(result(json!({})).unwrap().unwrap().summary, "Tagged.");
+        assert_eq!(result(json!({"structured_output": null})), Ok(None));
         for (fields, reason) in [
             (json!({"is_error": true, "result": "API down"}), "API down"),
             (
                 json!({"subtype": "error_during_execution"}),
                 "error_during_execution",
             ),
-            (json!({"structured_output": null}), "no outcome"),
             (json!({"structured_output": {"status": "done"}}), "invalid"),
             (
                 json!({"structured_output": {"status": "great", "summary": "x"}}),

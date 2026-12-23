@@ -15,7 +15,10 @@ use crate::stream::{Event, Line, Outcome, parse};
 pub struct AgentFiles {
     pub folder: PathBuf,
     pub log: PathBuf,
+    /// Written by the host alone when the stage ends, so its presence ends the transcript.
     pub outcome: PathBuf,
+    /// Where an agent that may write files puts its outcome, for the host to check.
+    pub report: PathBuf,
 }
 
 impl AgentFiles {
@@ -24,6 +27,7 @@ impl AgentFiles {
         AgentFiles {
             log: folder.join(format!("agent-{agent}.jsonl")),
             outcome: folder.join(format!("agent-{agent}.outcome.json")),
+            report: folder.join(format!("agent-{agent}.report.json")),
             folder,
         }
     }

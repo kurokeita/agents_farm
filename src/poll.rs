@@ -43,6 +43,10 @@ pub struct PollResult {
 }
 
 impl PollResult {
+    pub fn has_plot(&self, number: i64) -> bool {
+        self.plots.contains(&Some(number))
+    }
+
     fn waiting(tracker_url: &str, plots: Plots) -> PollResult {
         PollResult {
             tracker_url: tracker_url.into(),
@@ -67,9 +71,9 @@ fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
     items
         .into_iter()
         .map(|item| {
-            let pending = planting.contains_key(&(id, item.number));
-            let active = runs.contains(&item.number);
-            item.with_triage_run(pending, active)
+            let pending = planting.get(&(id, item.number)).map(|p| p.state);
+            let active = runs.get(&item.number).copied();
+            item.with_run(pending, active)
         })
         .collect()
 }
