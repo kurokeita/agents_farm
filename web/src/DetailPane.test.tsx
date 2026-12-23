@@ -403,6 +403,18 @@ const posted = () =>
 		.filter(([url]) => url.startsWith("/api/runs/"))
 		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
 
+const becomes = (state: Run["state"]) =>
+	act(() =>
+		useFarm.setState((s) => ({
+			farm: {
+				...s.farm,
+				polls: {
+					"1": { ...s.farm.polls["1"], runs: { "7": [{ ...running, state }] } },
+				},
+			},
+		})),
+	);
+
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
 	const bar = within(screen.getByRole("group", { name: "Run" }));
@@ -437,19 +449,7 @@ test("a paused run offers Retry stage with a note that outlives a look at the tr
 test("the pane keeps the focus when a run action goes away", () => {
 	show(item(), { run: running });
 	act(() => screen.getByRole("button", { name: "Pause" }).focus());
-	act(() =>
-		useFarm.setState((s) => ({
-			farm: {
-				...s.farm,
-				polls: {
-					"1": {
-						...s.farm.polls["1"],
-						runs: { "7": [{ ...running, state: "paused" }] },
-					},
-				},
-			},
-		})),
-	);
+	becomes("paused");
 	expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
 	expect(screen.getByRole("tabpanel", { name: "Overview" })).toHaveFocus();
 });
@@ -461,4 +461,17 @@ test("a run that ended offers no run action", () => {
 		expect(bar.queryByRole("button")).toBeNull();
 		cleanup();
 	}
+});
+
+test("a failed Stop shows its error although the run is paused by then", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(item(), { run: running });
+	fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+	becomes("paused");
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
+	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
 });

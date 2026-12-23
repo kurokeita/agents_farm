@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { type RefObject, useState } from "react";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
 import { RunActions } from "./RunActions";
 import {
@@ -18,12 +19,6 @@ type OpenItem = (id: number, project: number, workItem: number) => void;
 
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
-
-/** An element that goes away with the focused button in it gives the focus to its panel. */
-export const passFocusOn = (element: HTMLElement | null) => () => {
-	if (element?.contains(document.activeElement))
-		element.closest<HTMLElement>("[tabindex]")?.focus();
-};
 
 function Question({ entry }: { entry: QuestionEntry }) {
 	const draft = useFarm((s) => s.drafts[entry.id]) ?? NO_DRAFT;

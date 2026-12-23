@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import { useState } from "react";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { commandRun, type RunCommand } from "./store";
 
 const LABELS: Record<RunCommand, string> = {
@@ -38,7 +39,7 @@ export function RunActions({
 	if (actions.length === 0) return null;
 	return (
 		<>
-			<div className="pane-actions">
+			<div key={actions.join()} ref={passFocusOn} className="pane-actions">
 				{actions.map((command) => (
 					<Button
 						key={command}
@@ -52,7 +53,7 @@ export function RunActions({
 				))}
 			</div>
 			{onNote && actions.includes("retry") && (
-				<Field.Root className="field">
+				<Field.Root ref={passFocusOn} className="field">
 					<Field.Label>Note for the retry (optional)</Field.Label>
 					<Field.Control
 						className="pixel-input"

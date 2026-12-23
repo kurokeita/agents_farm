@@ -5,7 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { FormError } from "./FormError";
-import { InboxEntries, passFocusOn } from "./Inbox";
+import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { RunActions } from "./RunActions";
 import {
@@ -93,14 +93,13 @@ function RunBar({
 		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields
 		<div className="run-bar" role="group" aria-label="Run">
 			<RunSummary run={run} />
-			<div key={`${run.agent} ${run.state}`} ref={passFocusOn}>
-				<RunActions
-					run={run.id}
-					actions={RUN_ACTIONS[run.state]}
-					note={note}
-					onNote={onNote}
-				/>
-			</div>
+			<RunActions
+				key={run.id}
+				run={run.id}
+				actions={RUN_ACTIONS[run.state]}
+				note={note}
+				onNote={onNote}
+			/>
 		</div>
 	);
 }
