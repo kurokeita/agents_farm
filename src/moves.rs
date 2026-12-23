@@ -8,9 +8,9 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::poll::{self, Tracker};
+use crate::poll::{self, Repo, Tracker};
 use crate::projects::{AppState, Failure, gh, refuse};
-use crate::runs::RELEASE;
+use crate::runs::{RELEASE, writable};
 use crate::tracker_writes;
 use crate::work_items::{Action, READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem};
 
@@ -24,10 +24,10 @@ pub async fn make(
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
     Json(Move { action }): Json<Move>,
 ) -> Result<Json<Value>, Failure> {
-    let url = state
-        .tracker_url(project_id)
+    let project = state
+        .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
-    let tracker = Tracker::of(&url).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let repo = writable(&project, "move")?;
     if !tracker_writes::are_on() {
         return Err(refuse(StatusCode::CONFLICT, WRITES_OFF));
     }
@@ -35,7 +35,7 @@ pub async fn make(
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let moving = tokio::spawn(async move {
         poll::refresh(&state, project_id);
-        let result = carry_out(&state, project_id, &url, &tracker, number, action).await;
+        let result = carry_out(&state, project_id, &repo, number, action).await;
         state.moving.lock().unwrap().remove(&(project_id, number));
         poll::refresh(&state, project_id);
         result.map(|()| Json(json!({})))
@@ -69,14 +69,14 @@ impl AppState {
 async fn carry_out(
     state: &AppState,
     project_id: i64,
-    url: &str,
-    tracker: &Tracker,
+    repo: &Repo,
     number: i64,
     action: Action,
 ) -> Result<(), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
-    let item = tracker.read_issue(number).await.map_err(failed)?;
-    poll::replace(state, project_id, url, number, item.clone());
+    let item = repo.read_issue(number).await.map_err(failed)?;
+    let tracker = Tracker::GitHub(repo.clone());
+    poll::replace(state, project_id, &tracker, number, item.clone());
     let (item, target) = item
         .and_then(|item| {
             let target = item.target_of(action)?;
@@ -89,19 +89,19 @@ async fn carry_out(
     let key = (project_id, number);
     state.moving.lock().unwrap().insert(key, Some(target));
     poll::refresh(state, project_id);
-    let written = write(tracker, &item, action).await;
+    let written = write(repo, &item, action).await;
     // After a failure too, since some of the writes may be through.
-    poll::reread(state, project_id, url, tracker, number).await;
+    poll::reread(state, project_id, repo, number).await;
     written.map_err(failed)
 }
 
-async fn write(tracker: &Tracker, item: &WorkItem, action: Action) -> Result<(), String> {
+async fn write(repo: &Repo, item: &WorkItem, action: Action) -> Result<(), String> {
     match action {
-        Action::ReadyForAgent => set_tag(tracker, item, READY_FOR_AGENT).await,
-        Action::ReadyForHuman => set_tag(tracker, item, READY_FOR_HUMAN).await,
+        Action::ReadyForAgent => set_tag(repo, item, READY_FOR_AGENT).await,
+        Action::ReadyForHuman => set_tag(repo, item, READY_FOR_HUMAN).await,
         Action::New => {
             let tags = item.ready_tags().join(",");
-            done(tracker.edit(item.number, &["--remove-label", &tags]).await)
+            done(repo.edit(item.number, &["--remove-label", &tags]).await)
         }
         Action::Publish => {
             for url in item.open_pull_requests(true) {
@@ -116,36 +116,32 @@ async fn write(tracker: &Tracker, item: &WorkItem, action: Action) -> Result<(),
             Ok(())
         }
         // A work item that this applies to has no ready tag: with one it would not be in progress.
-        Action::SendBack => done(tracker.edit(item.number, RELEASE).await),
+        Action::SendBack => done(repo.edit(item.number, RELEASE).await),
     }
 }
 
 /// Two calls, since `gh` sends an add and a remove apart anyway and either one can fail alone.
-async fn set_tag(tracker: &Tracker, item: &WorkItem, tag: &str) -> Result<(), String> {
+async fn set_tag(repo: &Repo, item: &WorkItem, tag: &str) -> Result<(), String> {
     let adds = !item.has_label(tag);
     if adds {
-        let repo = tracker.repo();
+        let path = repo.path();
         // Any failed read counts as missing: this create never changes a label that exists.
-        if gh(&["api", &format!("repos/{repo}/labels/{tag}")])
+        if gh(&["api", &format!("repos/{path}/labels/{tag}")])
             .await
             .is_err()
         {
-            done(poll::write(&["label", "create", tag, "--repo", &repo]).await)?;
+            done(poll::write(&["label", "create", tag, "--repo", &path]).await)?;
         }
-        done(tracker.edit(item.number, &["--add-label", tag]).await)?;
+        done(repo.edit(item.number, &["--add-label", tag]).await)?;
     }
     let others = item.triage_tags_besides(tag).join(",");
     if others.is_empty() {
         return Ok(());
     }
-    let removed = done(
-        tracker
-            .edit(item.number, &["--remove-label", &others])
-            .await,
-    );
+    let removed = done(repo.edit(item.number, &["--remove-label", &others]).await);
     if removed.is_err()
         && adds
-        && let Err(e) = tracker.edit(item.number, &["--remove-label", tag]).await
+        && let Err(e) = repo.edit(item.number, &["--remove-label", tag]).await
     {
         eprintln!("could not take {tag} off #{} again: {e}", item.number);
     }

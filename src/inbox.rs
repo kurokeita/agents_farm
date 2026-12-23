@@ -36,6 +36,11 @@ const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const LOGGED_OUT: &str = "`gh` is not logged in to GitHub, so this project's data is stale. Run \
     `gh auth login` in a terminal. This notice closes on the next good poll.";
 
+/// `az` reports an unknown organization with the same text as a missing login.
+const AZURE_LOGGED_OUT: &str = "`az` has no working login for this project's Azure DevOps \
+    organization, so its data is stale. Run `az login` or `az devops login` in a terminal, and \
+    check the organization in the Tracker URL. This notice closes on the next good poll.";
+
 /// A request whose agent waits. In memory only: it dies with the agent's stdin.
 pub struct Asked {
     /// The request's own input, which collects the `answers`.
@@ -178,11 +183,17 @@ impl AppState {
             }
             return Ok(());
         };
-        let logged_out = ["HTTP 401", "gh auth login"]
-            .iter()
-            .any(|sign| error.contains(sign));
-        let (reason, title, body) = if logged_out {
+        const AZURE_SIGNS: &[&str] = &[
+            "az login",
+            "az devops login",
+            "TF400813",
+            "requires user authentication",
+        ];
+        let has = |signs: &[&str]| signs.iter().any(|sign| error.contains(sign));
+        let (reason, title, body) = if has(&["HTTP 401", "gh auth login"]) {
             ("auth failed", "Tracker login failed", LOGGED_OUT)
+        } else if has(AZURE_SIGNS) {
+            ("auth failed", "Tracker login failed", AZURE_LOGGED_OUT)
         } else {
             ("poll failed", "Tracker poll failed", error)
         };
