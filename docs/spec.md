@@ -939,9 +939,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 ### Skill check
 
 - There is no startup check. The factory always starts, and the farm view works with a skill missing.
-- The check runs per stage, from the agent's first `init` event. That event lists the skills the process actually loaded.
+- The check runs per stage, from the agent's first `init` event. Its `skills` field lists the skills the process actually loaded.
 - The host compares that list with every skill the stage's prompt names. This covers plugin skills, `/simplify`, review skills, and a project's setup or teardown skill.
-- A plugin skill is listed as `plugin:skill`, for example `mattpocock-skills:triage` and `mattpocock-skills:implement`.
+- A plugin skill is listed as `plugin:skill`, for example `mattpocock-skills:triage` and `mattpocock-skills:implement`. `/simplify` is listed as `simplify`.
 - The host does not use `claude plugin list`, because it reports what is installed and enabled for the user while a clone can still have the plugin disabled.
 - Binaries are not checked. The poll and the agent spawn already fail loudly without them.
 - On a miss the host kills that agent at once, with no grace period, before it works.

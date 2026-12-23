@@ -894,7 +894,10 @@ async fn run_stages(
         halts.push(halt);
     }
     let stopped = halts.iter().any(|h| h.stop);
-    let ended_badly = matches!(outcome.status, Status::Failed | Status::Blocked);
+    let ended_badly = matches!(
+        outcome.status,
+        Status::Failed | Status::Blocked | Status::MissingSkill
+    );
     let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
     let result = if stopped {
         stop_run(&state, &run, notice).await
@@ -1204,9 +1207,17 @@ async fn run_agent(
             cancel_questions: &|| close_questions(false),
             read: &read,
         };
-        let grace = state.grace;
-        let result =
-            agent::converse(&mut child, &prompt, log, handlers, feedback, halt, grace).await;
+        let result = agent::converse(
+            &mut child,
+            &prompt,
+            run.stage.skill(),
+            log,
+            handlers,
+            feedback,
+            halt,
+            state.grace,
+        )
+        .await;
         // An agent that ended by itself has no id any more, so nothing of it is killed.
         if let Some(pid) = child.id() {
             kill_tree(pid, &started).await;
