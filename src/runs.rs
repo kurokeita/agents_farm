@@ -1285,9 +1285,10 @@ async fn run_setup_again(
     // A Stop is for the run too, as long as that one is not over.
     let stops = halts.iter().any(|h| h.stop)
         && take_paused(&state.db.lock().unwrap(), setup.id).unwrap_or(false);
-    let result = match state.run(setup.id).filter(|_| stops) {
-        Some(run) => stop_run(&state, &run, None).await,
-        None => Ok(()),
+    let result = if stops && let Some(run) = state.run(setup.id) {
+        stop_run(&state, &run, None).await
+    } else {
+        Ok(())
     };
     let of = (setup.project.id, setup.number);
     state.setups.lock().unwrap().remove(&of);
