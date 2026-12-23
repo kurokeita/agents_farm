@@ -5,11 +5,14 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
+import { FormError } from "./FormError";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
+import { MoveMenu } from "./MoveMenu";
 import { RunActions } from "./RunActions";
 import {
 	type InboxEntry,
+	type MoveAction,
 	type Poll,
 	postCommand,
 	type Run,
@@ -401,6 +404,11 @@ export function DetailPane({
 	const shown =
 		openRun?.stages.find((s) => s.stage === choice?.stage) ?? openRun;
 	const agent = shown?.agent;
+	const [moveError, setMoveError] = useState<string>();
+	async function move(action: MoveAction) {
+		setMoveError(undefined);
+		setMoveError(await postCommand(project.id, number, "move", { action }));
+	}
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -431,7 +439,13 @@ export function DetailPane({
 					</small>
 					<Dialog.Title>{item?.title ?? `#${number}`}</Dialog.Title>
 					<div className="pane-actions">
-						{item && <span className="chip go">{item.state}</span>}
+						{item && (
+							<span className="chip go">
+								{item.pending
+									? `${item.state} · writing to tracker…`
+									: item.state}
+							</span>
+						)}
 						<CommandButton
 							label="Start work"
 							send={() => postCommand(project.id, number, "work")}
@@ -442,6 +456,8 @@ export function DetailPane({
 								item.owner !== "other"
 							}
 						/>
+						{item && <MoveMenu item={item} onMove={move} />}
+						<FormError error={moveError} />
 						<CommandButton
 							label="Refresh"
 							send={() => postCommand(project.id, number, "refresh")}

@@ -378,6 +378,16 @@ textarea.pixel-input {
 	outline-offset: -3px;
 }
 
+.pixel-option[data-disabled] {
+	cursor: default;
+	opacity: 0.4;
+}
+
+.menu-note {
+	margin: 0;
+	padding: 4px 8px;
+}
+
 .panel {
 	max-height: 80vh;
 	overflow-y: auto;
@@ -458,6 +468,12 @@ textarea.pixel-input {
 	box-shadow: 3px 3px 0 var(--ink);
 }
 
+.card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
 .card-title {
 	color: #2a6396;
 	text-decoration: underline;
@@ -498,6 +514,10 @@ textarea.pixel-input {
 	background: #e6cf8f;
 	border-left: 4px solid var(--ink);
 	box-shadow: -8px 0 0 rgb(0 0 0 / 20%);
+}
+
+.above-pane {
+	z-index: 3;
 }
 
 .pane.inbox {

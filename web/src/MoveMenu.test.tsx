@@ -1,0 +1,209 @@
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import { item, widgets } from "./fixtures";
+import { useFarm, type WorkItem } from "./store";
+
+const answer = vi.fn(() => Response.json({}));
+const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => answer());
+const moves = () =>
+	fetchMock.mock.calls
+		.filter(([url]) => url === "/api/projects/1/work-items/7/move")
+		.map(([, init]) => JSON.parse(String(init?.body)).action);
+
+function brings(workItem: WorkItem) {
+	useFarm.setState((s) => ({
+		farm: {
+			...s.farm,
+			polls: {
+				"1": { status: "ok", workItems: [workItem], plots: [null], runs: {} },
+			},
+		},
+	}));
+}
+
+function show(workItem: WorkItem, path: string) {
+	history.replaceState(null, "", path);
+	useFarm.setState({
+		live: true,
+		path,
+		farm: {
+			projects: [widgets],
+			polls: {},
+			farmhands: { limit: 12, busy: [] },
+		},
+		inbox: [],
+		trackerWrites: true,
+	});
+	brings(workItem);
+	render(<App reconnect={() => {}} />);
+}
+
+const showInPane = (changes: Partial<WorkItem>) =>
+	show(item({ owner: "mine", ...changes }), "/projects/1/work-items/7");
+function showInBag(changes: Partial<WorkItem>) {
+	show(item(changes), "/projects/1");
+	fireEvent.click(screen.getAllByRole("button", { name: "Seed bag · 1" })[0]);
+	return screen.getByRole("dialog", { name: /^Seed bag/ });
+}
+
+const trigger = () => screen.queryByRole("button", { name: "Move to… #7" });
+async function openMenu() {
+	const button = trigger() as HTMLElement;
+	act(() => button.focus());
+	fireEvent.keyDown(button, { key: "ArrowDown" });
+	return within(await screen.findByRole("menu"));
+}
+async function choose(name: string) {
+	const menu = await openMenu();
+	fireEvent.click(menu.getByRole("menuitem", { name }));
+}
+
+beforeEach(() => {
+	vi.stubGlobal("fetch", fetchMock);
+	fetchMock.mockClear();
+	answer.mockImplementation(() => Response.json({}));
+});
+
+test.each([
+	[{ state: "new" }, ["Ready-for-agent", "Ready-for-human"]],
+	[{ state: "needs-info" }, ["Ready-for-agent", "Ready-for-human"]],
+	[
+		{ state: "needs-info", assignees: ["me"] },
+		["Ready-for-agent", "Ready-for-human", "Send back to the bag"],
+	],
+	[{ state: "ready-for-agent" }, ["Ready-for-human", "New"]],
+	[{ state: "ready-for-human" }, ["Ready-for-agent", "New"]],
+	[{ state: "working", assignees: ["me"] }, ["Send back to the bag"]],
+	[{ state: "drafted" }, ["Publish"]],
+	[{ state: "ready-for-merge" }, ["Un-publish"]],
+] as [Partial<WorkItem>, string[]][])(
+	"the menu of %o offers %o",
+	async (changes, offered) => {
+		showInPane(changes);
+		const items = (await openMenu()).getAllByRole("menuitem");
+		expect(items.map((i) => i.textContent)).toEqual(offered);
+	},
+);
+
+test.each([
+	{ owner: "other" },
+	{ agentActive: true },
+	{ pending: true },
+	{ state: "done" },
+] as Partial<WorkItem>[])("a work item with %o has no menu", (changes) => {
+	showInPane({ state: "drafted", ...changes });
+	expect(trigger()).toBeNull();
+});
+
+test("a seed gets its tag by keyboard with no confirm, and the bag keeps the focus", async () => {
+	const bag = showInBag({ state: "needs-info" });
+	const menu = await openMenu();
+	const tag = menu.getByRole("menuitem", { name: "Ready-for-agent" });
+	await waitFor(() => expect(tag).toHaveFocus());
+	fireEvent.keyDown(tag, { key: "Enter" });
+
+	await waitFor(() => expect(moves()).toEqual(["ready-for-agent"]));
+	await waitFor(() => expect(trigger()).toHaveFocus());
+	act(() => brings(item({ state: "ready-for-agent", pending: true })));
+	expect(bag).toHaveFocus();
+	const group = screen.getByRole("region", { name: "Ready-for-agent" });
+	expect(group).toHaveTextContent("Writing to tracker…");
+	expect(within(group).queryByRole("button", { name: /#7/ })).toBeNull();
+});
+
+test.each([
+	[
+		{ state: "drafted" },
+		"Publish",
+		"Publish #7?",
+		/Reviewers are notified, and that cannot be taken back/,
+		"publish",
+	],
+	[
+		{ state: "ready-for-merge" },
+		"Un-publish",
+		"Un-publish #7?",
+		/back to a draft/,
+		"unpublish",
+	],
+	[
+		{ state: "working", assignees: ["me"] },
+		"Send back to the bag",
+		"Send #7 back to the bag?",
+		/^(?!.*other assignees).*You are unassigned/,
+		"send-back",
+	],
+	[
+		{ state: "working", assignees: ["me", "ann"] },
+		"Send back to the bag",
+		"Send #7 back to the bag?",
+		/other assignees keep it/,
+		"send-back",
+	],
+] as [Partial<WorkItem>, string, string, RegExp, string][])(
+	"%o asks for a confirm before %s",
+	async (changes, name, title, says, action) => {
+		showInPane(changes);
+		await choose(name);
+		const ask = await screen.findByRole("dialog", { name: title });
+		expect(ask).toHaveTextContent(says);
+		fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByRole("dialog", { name: title })).toBeNull();
+		await waitFor(() => expect(trigger()).toHaveFocus());
+		expect(moves()).toEqual([]);
+
+		await choose(name);
+		const again = await screen.findByRole("dialog", { name: title });
+		fireEvent.click(within(again).getByRole("button", { name }));
+		await waitFor(() => expect(moves()).toEqual([action]));
+		expect(screen.queryByRole("dialog", { name: title })).toBeNull();
+	},
+);
+
+test("a failed move shows its error in the pane, also after the item went and came back", async () => {
+	answer.mockImplementation(() =>
+		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
+	);
+	const working = item({ state: "working", owner: "mine", assignees: ["me"] });
+	showInPane(working);
+	await choose("Send back to the bag");
+	const ask = await screen.findByRole("dialog", { name: /^Send #7/ });
+	fireEvent.click(within(ask).getByRole("button", { name: /^Send back/ }));
+	act(() => brings({ ...working, state: "new", pending: true }));
+	expect(screen.getByText("new · writing to tracker…")).toBeVisible();
+	act(() => brings(working));
+	expect(await screen.findByRole("alert")).toHaveTextContent("gh: HTTP 502");
+	expect(trigger()).toBeVisible();
+});
+
+test("a failed move of a seed shows in the bag, and on the farm once the bag is closed", async () => {
+	answer.mockImplementation(() =>
+		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
+	);
+	const bag = showInBag({ state: "new" });
+	await choose("Ready-for-human");
+	const says = "Move failed. #7: gh: HTTP 502";
+	expect(await within(bag).findByRole("alert")).toHaveTextContent(says);
+	fireEvent.click(within(bag).getByRole("button", { name: "Close the bag" }));
+	expect(screen.getByRole("alert")).toHaveTextContent(says);
+});
+
+test("while tracker writes are off the menu says so and moves nothing", async () => {
+	showInPane({ state: "drafted" });
+	act(() => useFarm.setState({ trackerWrites: false }));
+	await openMenu();
+	expect(screen.getByText(/^Tracker writes are off/)).toBeVisible();
+	const publish = screen.getByRole("menuitem", { name: "Publish" });
+	expect(publish).toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(publish);
+	expect(screen.queryByRole("dialog", { name: "Publish #7?" })).toBeNull();
+	expect(moves()).toEqual([]);
+});
