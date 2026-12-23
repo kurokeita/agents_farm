@@ -16,6 +16,7 @@ use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
 use crate::runs::{self, Halt};
+use crate::tracker_writes;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
@@ -152,6 +153,7 @@ impl AppState {
                 "farmhands": {"limit": FARMHAND_LIMIT, "busy": self.busy_farmhands()},
             },
             "inbox": self.inbox(),
+            "trackerWrites": tracker_writes::are_on(),
         })
         .to_string()
     }

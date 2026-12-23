@@ -1635,6 +1635,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 
 - The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
 - Any value but `on` is off, so a typo never writes to a tracker.
+- The host checks the switch every second. It logs the setting at startup and on every change, and sends a fresh snapshot, whose `trackerWrites` says whether they are on. The top bar shows "Tracker writes off" while they are off.
 - While tracker writes are off, the host skips the claim, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment in the outcome's summary.
 - An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
 

@@ -137,6 +137,7 @@ async fn main() {
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
     let state = AppState::new(db, data_dir, config.poll_interval, config.grace);
+    tokio::spawn(tracker_writes::watch(state.changes.clone()));
     let app = Router::new()
         .route(
             "/api/events",

@@ -41,6 +41,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setPanel(next);
 	};
 	const inbox = useFarm((s) => s.inbox);
+	const trackerWrites = useFarm((s) => s.trackerWrites);
 	useEffect(() => {
 		document.title =
 			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
@@ -96,6 +97,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				>
 					+
 				</Button>
+				{!trackerWrites && (
+					<span className="chip warn" role="status">
+						Tracker writes off
+					</span>
+				)}
 			</header>
 			<main ref={main} className="farm">
 				{!live && (

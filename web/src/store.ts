@@ -98,6 +98,7 @@ export type Snapshot = {
 	};
 	/** The oldest first. */
 	inbox: InboxEntry[];
+	trackerWrites: boolean;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -112,6 +113,7 @@ type FarmState = Snapshot & {
 export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
+	trackerWrites: true,
 	live: false,
 	path: location.pathname,
 	drafts: {},

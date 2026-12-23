@@ -174,9 +174,28 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
                 "farmhands": {"limit": 12, "busy": []},
             },
             "inbox": [],
+            "trackerWrites": true,
         })
     );
     assert_eq!(events[1].0, "heartbeat");
+}
+
+#[tokio::test]
+async fn an_open_stream_hears_when_tracker_writes_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let mut stream = EventStream::open(&host).await;
+
+    for (value, on) in [("off", false), ("on", true)] {
+        let line = format!("AGENTS_FARM_TRACKER_WRITES={value}\n");
+        std::fs::write(host.fakes.path().join(".env"), line).unwrap();
+        stream
+            .find(|name, data| {
+                let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
+                (snapshot.unwrap()["trackerWrites"] == on).then_some(())
+            })
+            .await;
+    }
 }
 
 #[tokio::test]

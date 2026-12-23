@@ -567,3 +567,12 @@ test("the toolbar's Source link opens the product's repository in a new tab", ()
 	);
 	expect(source).toHaveAttribute("target", "_blank");
 });
+
+test("the top bar says so while tracker writes are off", () => {
+	render(<App reconnect={() => {}} />);
+	expect(screen.queryByText("Tracker writes off")).toBeNull();
+	act(() => useFarm.setState({ trackerWrites: false }));
+	expect(screen.getByText("Tracker writes off")).toBeVisible();
+	act(() => useFarm.setState({ trackerWrites: true }));
+	expect(screen.queryByText("Tracker writes off")).toBeNull();
+});

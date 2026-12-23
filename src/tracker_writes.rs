@@ -1,4 +1,7 @@
 use std::io::{ErrorKind, Result};
+use std::time::Duration;
+
+use tokio::sync::broadcast;
 
 const NAME: &str = "AGENTS_FARM_TRACKER_WRITES";
 
@@ -6,6 +9,19 @@ const NAME: &str = "AGENTS_FARM_TRACKER_WRITES";
 pub fn are_on() -> bool {
     let file = std::env::var("AGENTS_FARM_ENV_FILE").map(std::fs::read_to_string);
     is_on(file.ok(), std::env::var(NAME).ok())
+}
+
+/// Tells the dev about each switch, in the log and on every open page.
+pub async fn watch(changes: broadcast::Sender<()>) {
+    let mut on = are_on();
+    loop {
+        eprintln!("tracker writes are {}", if on { "on" } else { "off" });
+        while are_on() == on {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        on = !on;
+        let _ = changes.send(());
+    }
 }
 
 /// The file's line wins over the environment. Any value but `on` is off, so a typo never writes to
