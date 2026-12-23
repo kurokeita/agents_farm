@@ -31,8 +31,10 @@ export type WorkItem = {
 	number: number;
 	title: string;
 	url: string;
-	/** Markdown as the tracker holds it, so never safe to show unsanitized. */
+	kind: string;
+	/** As the tracker holds it, so never safe to show unsanitized. */
 	body: string;
+	bodyFormat: "markdown" | "html";
 	labels: string[];
 	assignees: string[];
 	state:
