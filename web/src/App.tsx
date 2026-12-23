@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { useEffect, useRef, useState } from "react";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
+import { FarmhandsPane } from "./FarmhandsPane";
 import { InboxPanel } from "./Inbox";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
@@ -13,7 +14,7 @@ import {
 	workItemInPane,
 } from "./store";
 
-type Panel = "seeds" | "warehouse" | "inbox";
+type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
 
 const INBOX_PINNED = "inboxPinned";
 
@@ -204,6 +205,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						<span aria-hidden="true">🏚 </span>
 						{warehouseLabel}
 					</Button>
+					<Button
+						className="pixel-button"
+						onClick={() => openPanel("farmhands")}
+					>
+						<span aria-hidden="true">🧑‍🌾 </span>
+						Farmhands
+					</Button>
 					<a
 						className="source"
 						href="https://github.com/kurokeita/agents_farm"
@@ -216,7 +224,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			</main>
 			<SeedBag
 				key={active?.id}
-				projectId={active?.id}
+				project={active}
 				error={plantError}
 				onError={setPlantError}
 				focusItem={lastOpened}
@@ -232,6 +240,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				items={items}
 				onOpenItem={openItem}
 			/>
+			{shownPanel === "farmhands" && (
+				<FarmhandsPane onClose={() => setPanel(null)} />
+			)}
 			{active && inPane !== undefined && (
 				<DetailPane
 					key={`${active.id}/${inPane}`}

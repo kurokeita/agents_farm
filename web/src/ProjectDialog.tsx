@@ -2,11 +2,11 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { Select } from "@base-ui/react/select";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { PathField } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
+import { SelectField } from "./SelectField";
 import { navigate, type Project, request, upsertProject } from "./store";
 
 const TRACKERS = [
@@ -63,36 +63,29 @@ function TextField(props: {
 	);
 }
 
-type Variables = Project["environmentVariables"];
-
-function VariableRows(props: {
-	variables: Variables;
-	onChange: (variables: Variables) => void;
+function Rows<T>(props: {
+	legend: string;
+	noun: string;
+	rows: T[];
+	blank: T;
+	onChange: (rows: T[]) => void;
+	children: (row: T, place: number, onRow: (row: T) => void) => ReactNode;
 }) {
-	const { variables, onChange } = props;
+	const { noun, rows, onChange } = props;
 	return (
 		<fieldset className="field">
-			<legend>Environment variables</legend>
-			{variables.map((variable, index) => (
+			<legend>{props.legend}</legend>
+			{rows.map((row, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: the rows hold no state, and the focus stays in place
 				<div key={index} ref={passFocusOn} className="path-row">
-					{(["name", "value"] as const).map((part) => (
-						<Input
-							key={part}
-							className="pixel-input"
-							aria-label={`Variable ${index + 1} ${part}`}
-							placeholder={part}
-							value={variable[part]}
-							onValueChange={(text) =>
-								onChange(variables.with(index, { ...variable, [part]: text }))
-							}
-						/>
-					))}
+					{props.children(row, index + 1, (changed) =>
+						onChange(rows.with(index, changed)),
+					)}
 					<Button
 						type="button"
 						className="pixel-button"
-						aria-label={`Remove variable ${index + 1}`}
-						onClick={() => onChange(variables.filter((v) => v !== variable))}
+						aria-label={`Remove ${noun} ${index + 1}`}
+						onClick={() => onChange(rows.toSpliced(index, 1))}
 					>
 						×
 					</Button>
@@ -101,9 +94,9 @@ function VariableRows(props: {
 			<Button
 				type="button"
 				className="pixel-button"
-				onClick={() => onChange([...variables, { name: "", value: "" }])}
+				onClick={() => onChange([...rows, props.blank])}
 			>
-				Add variable
+				Add {noun}
 			</Button>
 		</fieldset>
 	);
@@ -121,7 +114,7 @@ function ProjectForm({
 }) {
 	const [savedId, setSavedId] = useState(project?.id);
 	const [name, setName] = useState(project?.name ?? "");
-	const [tracker, setTracker] = useState<string>(project?.tracker ?? "github");
+	const [tracker, setTracker] = useState(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");
 	const [clonePath, setClonePath] = useState(project?.clonePath ?? "");
 	const [gateCommands, setGateCommands] = useState(
@@ -133,9 +126,11 @@ function ProjectForm({
 	const [variables, setVariables] = useState(
 		project?.environmentVariables ?? [],
 	);
+	const [instructionFiles, setInstructionFiles] = useState(
+		project?.instructionFiles ?? [],
+	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
-	const trackerLabel = useId();
 
 	async function save(event: FormEvent) {
 		event.preventDefault();
@@ -158,6 +153,7 @@ function ProjectForm({
 				environmentVariables: variables.filter((v) =>
 					(v.name + v.value).trim(),
 				),
+				instructionFiles,
 			},
 		);
 		onSaving(false);
@@ -178,36 +174,12 @@ function ProjectForm({
 		<form className="project-form" onSubmit={save}>
 			<Dialog.Title>{project ? "Edit project" : "Add project"}</Dialog.Title>
 			<TextField label="Name" value={name} onChange={setName} />
-			<div className="field">
-				<span id={trackerLabel}>Tracker</span>
-				<Select.Root
-					items={TRACKERS}
-					value={tracker}
-					onValueChange={(v) => v && setTracker(v)}
-				>
-					<Select.Trigger
-						className="pixel-button"
-						aria-labelledby={trackerLabel}
-					>
-						<Select.Value />
-					</Select.Trigger>
-					<Select.Portal>
-						<Select.Positioner>
-							<Select.Popup className="pixel-popup">
-								{TRACKERS.map((t) => (
-									<Select.Item
-										key={t.value}
-										value={t.value}
-										className="pixel-option"
-									>
-										<Select.ItemText>{t.label}</Select.ItemText>
-									</Select.Item>
-								))}
-							</Select.Popup>
-						</Select.Positioner>
-					</Select.Portal>
-				</Select.Root>
-			</div>
+			<SelectField
+				label="Tracker"
+				options={TRACKERS}
+				value={tracker}
+				onChange={setTracker}
+			/>
 			<TextField
 				label="Tracker URL"
 				value={trackerUrl}
@@ -228,7 +200,43 @@ function ProjectForm({
 				value={branchNameTemplate}
 				onChange={setBranchNameTemplate}
 			/>
-			<VariableRows variables={variables} onChange={setVariables} />
+			<Rows
+				legend="Environment variables"
+				noun="variable"
+				rows={variables}
+				blank={{ name: "", value: "" }}
+				onChange={setVariables}
+			>
+				{(variable, place, onRow) =>
+					(["name", "value"] as const).map((part) => (
+						<Input
+							key={part}
+							className="pixel-input"
+							aria-label={`Variable ${place} ${part}`}
+							placeholder={part}
+							value={variable[part]}
+							onValueChange={(text) => onRow({ ...variable, [part]: text })}
+						/>
+					))
+				}
+			</Rows>
+			<Rows
+				legend="Instruction files (paths relative to the clone)"
+				noun="instruction file"
+				rows={instructionFiles}
+				blank=""
+				onChange={setInstructionFiles}
+			>
+				{(file, place, onRow) => (
+					<Input
+						className="pixel-input"
+						aria-label={`Instruction file ${place}`}
+						placeholder="docs/style.md"
+						value={file}
+						onValueChange={onRow}
+					/>
+				)}
+			</Rows>
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">

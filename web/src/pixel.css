@@ -338,7 +338,7 @@ textarea.pixel-input {
 	gap: 8px;
 }
 
-.path-row .pixel-input {
+.path-row > :is(.field, .pixel-input) {
 	flex: 1;
 }
 
@@ -393,8 +393,42 @@ textarea.pixel-input {
 	padding: 8px;
 }
 
-.plant-dialog {
+.run-settings {
+	display: grid;
+	gap: 12px;
 	width: min(444px, 94vw);
+}
+
+.run-settings > p {
+	margin: 0;
+}
+
+.tick {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	overflow-wrap: anywhere;
+}
+
+.tick-box {
+	display: grid;
+	flex-shrink: 0;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	line-height: 1;
+	background: #fffbe6;
+	border: 3px solid var(--ink);
+	cursor: pointer;
+}
+
+.tick-box[data-checked] {
+	background: var(--go);
+}
+
+.tick-box[data-disabled] {
+	cursor: default;
+	opacity: 0.4;
 }
 
 .plant-choice {
@@ -786,6 +820,7 @@ button.chip {
 .card-title:focus-visible,
 .run-toggle:focus-visible,
 .chip:focus-visible,
+.tick-box:focus-visible,
 :is(.card, .pane) a:focus-visible,
 .pane [role="tab"]:focus-visible,
 .pane [role="tabpanel"]:focus-visible,

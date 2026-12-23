@@ -1,0 +1,99 @@
+import { Button } from "@base-ui/react/button";
+import { Dialog } from "@base-ui/react/dialog";
+import { useState } from "react";
+import { RunSettingsFields, Tick } from "./RunSettingsFields";
+import { type RunSettings, type StartCommand, useFarm } from "./store";
+
+export function RunSettingsDialog({
+	number,
+	command: only,
+	instructionFiles,
+	onClose,
+	onStart,
+}: {
+	number: number;
+	/** Without one, the dev chooses between triage and work. */
+	command?: StartCommand;
+	instructionFiles: string[];
+	onClose: () => void;
+	onStart: (command: StartCommand, settings: RunSettings) => void;
+}) {
+	const defaults = useFarm((s) => s.runDefaults);
+	const [command, setCommand] = useState(only ?? "triage");
+	const [settings, setSettings] = useState<RunSettings>({
+		...defaults,
+		// shortcut: off in every project, until a project can name a browser skill.
+		browserChecks: false,
+		instructionFiles: [],
+	});
+	const change = (changes: Partial<RunSettings>) =>
+		setSettings({ ...settings, ...changes });
+	const ticked = settings.instructionFiles;
+	const choice = (of: StartCommand) => ({
+		className: `pixel-button ${command === of ? "go" : ""}`,
+		"aria-pressed": command === of,
+		onClick: () => setCommand(of),
+	});
+	const titles = {
+		triage: `Triage #${number}`,
+		work: `Start work on #${number}`,
+	};
+	return (
+		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+			<Dialog.Portal>
+				<Dialog.Backdrop className="dialog-backdrop" forceRender />
+				<Dialog.Popup className="dialog panel run-settings">
+					<Dialog.Title>
+						{only ? titles[only] : `Plant #${number}: triage or work?`}
+					</Dialog.Title>
+					{!only && (
+						<div className="plant-choice">
+							<Button {...choice("triage")}>
+								<span aria-hidden="true">🌱 </span>Run triage
+							</Button>
+							<Button {...choice("work")}>
+								<span aria-hidden="true">🌿 </span>Start work
+							</Button>
+						</div>
+					)}
+					<RunSettingsFields
+						settings={settings}
+						onChange={change}
+						triageOnly={command === "triage"}
+						noBrowserChecksBecause="This project has no browser skill."
+					/>
+					{instructionFiles.length > 0 && (
+						<fieldset className="field">
+							<legend>Instruction files</legend>
+							{instructionFiles.map((file) => (
+								<Tick
+									key={file}
+									label={file}
+									checked={ticked.includes(file)}
+									onChange={(tick) =>
+										change({
+											instructionFiles: instructionFiles.filter((f) =>
+												f === file ? tick : ticked.includes(f),
+											),
+										})
+									}
+								/>
+							))}
+						</fieldset>
+					)}
+					<div className="form-actions">
+						<Button className="pixel-button" onClick={onClose}>
+							Cancel
+						</Button>
+						<Button
+							className="pixel-button go"
+							onClick={() => onStart(command, settings)}
+						>
+							Start run
+						</Button>
+					</div>
+				</Dialog.Popup>
+			</Dialog.Portal>
+		</Dialog.Root>
+	);
+}

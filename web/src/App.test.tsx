@@ -8,7 +8,14 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { gadgets, item, jsonPost, widgets } from "./fixtures";
+import {
+	choose,
+	gadgets,
+	item,
+	runDefaults,
+	runSettings,
+	widgets,
+} from "./fixtures";
 import {
 	type Farmhands,
 	type NoticeEntry,
@@ -20,12 +27,14 @@ import {
 
 const farmhands: Farmhands = { limit: 12, busy: [] };
 const farm = () => useFarm.getState().farm;
+const focused = () => document.activeElement as HTMLElement;
 
 beforeEach(() => {
 	useFarm.setState({
 		live: true,
 		farm: { farmhands, polls: {}, projects: [] },
 		inbox: [],
+		runDefaults,
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -164,6 +173,8 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 	fireEvent.click(screen.getByRole("button", { name: "Add variable" }));
 	fill("Variable 1 name", "CI");
 	fill("Variable 1 value", "1");
+	fireEvent.click(screen.getByRole("button", { name: "Add instruction file" }));
+	fill("Instruction file 1", "docs/style.md");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -177,6 +188,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			qualityGateCommands: ["pnpm lint", "pnpm test"],
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
+			instructionFiles: ["docs/style.md"],
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
@@ -199,6 +211,7 @@ test("editing puts the changed settings to the project's own route", async () =>
 			{ name: "CI", value: "1" },
 			{ name: "LEVEL", value: "debug" },
 		],
+		instructionFiles: ["AGENTS.md", "docs/style.md"],
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	expect(
@@ -218,6 +231,12 @@ test("editing puts the changed settings to the project's own route", async () =>
 	removeLast.focus();
 	fireEvent.click(removeLast);
 	expect(screen.getByRole("dialog")).toHaveFocus();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Remove instruction file 1" }),
+	);
+	expect(screen.getByLabelText("Instruction file 1")).toHaveValue(
+		"docs/style.md",
+	);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -227,6 +246,7 @@ test("editing puts the changed settings to the project's own route", async () =>
 			qualityGateCommands: ["./gate.sh", "cargo test"],
 			branchNameTemplate: "{kind}/{slug}",
 			environmentVariables: [{ name: "LEVEL", value: "debug" }],
+			instructionFiles: ["docs/style.md"],
 		},
 	});
 });
@@ -486,19 +506,99 @@ function openSeedBag(...items: WorkItem[]) {
 	return within(screen.getByRole("dialog", { name: /^Seed bag/ }));
 }
 
-test("Plant on a Needs-info seed starts a triage run with no question", async () => {
+const startRun = () =>
+	fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+
+test("Plant on a Needs-info seed asks only for the settings a triage run uses", async () => {
 	const fetchMock = stubFetch(200, { run: 1 });
 	const bag = openSeedBag(workItem(2, "needs-info"));
 	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
 
+	const ask = within(screen.getByRole("dialog", { name: "Triage #2" }));
+	expect(ask.queryByRole("button", { name: "Start work" })).toBeNull();
+	const shown = ask.getAllByRole("combobox").map((c) => c.textContent);
+	expect(shown).toEqual(["opus", "unset"]);
+	expect(ask.queryByRole("checkbox")).toBeNull();
+	expect(fetchMock).not.toHaveBeenCalled();
+	startRun();
 	await waitFor(() =>
-		expect(fetchMock).toHaveBeenCalledWith(
-			"/api/projects/1/work-items/2/triage",
-			jsonPost,
-		),
+		expect(sentTo(fetchMock, "/api/projects/1/work-items/2/triage")).toEqual({
+			method: "POST",
+			body: runSettings,
+		}),
 	);
 	expect(bag.queryByRole("alert")).toBeNull();
 });
+
+test("the run settings start from the factory's defaults and send what the dev chose", async () => {
+	const fetchMock = stubFetch(200, { run: 1 });
+	useFarm.setState({
+		runDefaults: {
+			reviewerCount: 1,
+			browserChecks: true,
+			judging: { model: "fable", effort: "high" },
+			doing: { model: "opus", effort: null },
+		},
+	});
+	const bag = openSeedBag(workItem(4, "ready-for-agent"));
+	const instructionFiles = ["AGENTS.md", "docs/style.md"];
+	const projects = [{ ...widgets, instructionFiles }];
+	act(() => useFarm.setState({ farm: { ...farm(), projects } }));
+	const plant = bag.getByRole("button", { name: "Plant and start work #4" });
+	fireEvent.click(plant);
+
+	const ask = within(screen.getByRole("dialog", { name: "Start work on #4" }));
+	const shown = ask.getAllByRole("combobox").map((c) => c.textContent);
+	expect(shown).toEqual(["1", "fable", "high", "opus", "unset"]);
+	const browserChecks = ask.getByRole("checkbox", { name: "Browser checks" });
+	expect(browserChecks).not.toBeChecked();
+	expect(browserChecks).toHaveAttribute("aria-disabled", "true");
+	expect(browserChecks).toHaveAccessibleDescription(/browser skill/);
+	for (const file of instructionFiles)
+		expect(ask.getByRole("checkbox", { name: file })).not.toBeChecked();
+
+	await choose("Reviewers", "0");
+	await choose("Judging model", "haiku");
+	await choose("Judging effort", "unset");
+	await choose("Doing effort", "max");
+	fireEvent.click(ask.getByRole("checkbox", { name: "AGENTS.md" }));
+	fireEvent.click(ask.getByRole("checkbox", { name: "docs/style.md" }));
+	fireEvent.click(ask.getByRole("checkbox", { name: "AGENTS.md" }));
+	startRun();
+
+	await waitFor(() =>
+		expect(sentTo(fetchMock, "/api/projects/1/work-items/4/work").body).toEqual(
+			{
+				reviewerCount: 0,
+				browserChecks: false,
+				judging: { model: "haiku", effort: null },
+				doing: { model: "opus", effort: "max" },
+				instructionFiles: ["docs/style.md"],
+			},
+		),
+	);
+});
+
+test.each(["Cancel", "Escape"])(
+	"%s in the run settings starts nothing and gives the focus back",
+	async (way) => {
+		const fetchMock = stubFetch(200, { run: 1 });
+		const bag = openSeedBag(workItem(4, "ready-for-agent"));
+		const plant = bag.getByRole("button", { name: "Plant and start work #4" });
+		act(() => plant.focus());
+		fireEvent.click(plant);
+		const ask = screen.getByRole("dialog", { name: "Start work on #4" });
+		await waitFor(() => expect(ask).toContainElement(focused()));
+
+		if (way === "Escape") fireEvent.keyDown(focused(), { key: "Escape" });
+		else fireEvent.click(within(ask).getByRole("button", { name: way }));
+
+		expect(ask).not.toBeInTheDocument();
+		await waitFor(() => expect(plant).toHaveFocus());
+		expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toBeVisible();
+		expect(fetchMock).not.toHaveBeenCalled();
+	},
+);
 
 test.each([
 	["new", "triage"],
@@ -516,23 +616,22 @@ test.each([
 		const work = ask.getByRole("button", { name: "Start work" });
 		expect(triage).toHaveAttribute("aria-pressed", "true");
 		expect(work).toHaveAttribute("aria-pressed", "false");
+		expect(ask.queryByRole("combobox", { name: "Reviewers" })).toBeNull();
 		if (command === "work") {
 			fireEvent.click(work);
 			expect(triage).toHaveAttribute("aria-pressed", "false");
 			expect(work).toHaveAttribute("aria-pressed", "true");
+			expect(ask.getByRole("combobox", { name: "Reviewers" })).toBeVisible();
 		}
 		expect(fetchMock).not.toHaveBeenCalled();
-		fireEvent.click(ask.getByRole("button", { name: "Start run" }));
+		startRun();
 
-		await waitFor(() =>
-			expect(fetchMock.mock.calls).toEqual([
-				[`/api/projects/1/work-items/3/${command}`, jsonPost],
-			]),
-		);
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+		sentTo(fetchMock, `/api/projects/1/work-items/3/${command}`);
 	},
 );
 
-test("Plant on a Ready-for-agent seed starts work with no question and skips others' seeds", async () => {
+test("a planted seed leaves the focus with the seed bag, which skips others' seeds", async () => {
 	const fetchMock = stubFetch(200, { run: 1 });
 	const bag = openSeedBag(
 		workItem(4, "ready-for-agent"),
@@ -542,13 +641,10 @@ test("Plant on a Ready-for-agent seed starts work with no question and skips oth
 	const plant = bag.getByRole("button", { name: "Plant and start work #4" });
 	act(() => plant.focus());
 	fireEvent.click(plant);
+	startRun();
 
-	await waitFor(() =>
-		expect(fetchMock).toHaveBeenCalledWith(
-			"/api/projects/1/work-items/4/work",
-			jsonPost,
-		),
-	);
+	await waitFor(() => expect(plant).toHaveFocus());
+	expect(fetchMock).toHaveBeenCalledOnce();
 	const poll = farm().polls["1"];
 	const workItems = [{ ...workItem(4, "working"), pending: true }];
 	act(() =>
@@ -563,6 +659,7 @@ test("a Plant that fails shows the error in the seed bag", async () => {
 	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
 	const bag = openSeedBag(workItem(2, "needs-info"));
 	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	startRun();
 	expect(await bag.findByRole("alert")).toHaveTextContent(
 		"#2: HTTP 403: Must have triage rights",
 	);
@@ -572,6 +669,7 @@ test("a Plant that fails after the seed bag is closed shows the error on the far
 	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
 	const bag = openSeedBag(workItem(2, "needs-info"));
 	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	startRun();
 	fireEvent.click(bag.getByRole("button", { name: "Close the bag" }));
 
 	const banner = await screen.findByRole("alert");
@@ -653,6 +751,69 @@ test("the toolbar's Source link opens the product's repository in a new tab", ()
 		"https://github.com/kurokeita/agents_farm",
 	);
 	expect(source).toHaveAttribute("target", "_blank");
+});
+
+test("the Farmhands pane edits the factory's run defaults, and the next dialog has them", async () => {
+	const fetchMock = stubFetch(200, {});
+	polled([workItem(4, "ready-for-agent")]);
+	fireEvent.click(toolbarButton("Farmhands"));
+	const pane = screen.getByRole("dialog", { name: "Farmhands" });
+	const shown = within(pane).getAllByRole("combobox");
+	expect(shown.map((c) => c.textContent)).toEqual([
+		"3",
+		"opus",
+		"unset",
+		"sonnet",
+		"unset",
+	]);
+	const browserChecks = screen.getByRole("checkbox", {
+		name: "Browser checks",
+	});
+	expect(browserChecks).not.toBeChecked();
+
+	await choose("Reviewers", "1");
+	fireEvent.click(browserChecks);
+	await choose("Doing model", "fable");
+	await choose("Doing effort", "low");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	expect(sentTo(fetchMock, "/api/run-defaults")).toEqual({
+		method: "PUT",
+		body: {
+			reviewerCount: 1,
+			browserChecks: true,
+			judging: { model: "opus", effort: null },
+			doing: { model: "fable", effort: "low" },
+		},
+	});
+	fireEvent.click(toolbarButton("Seed bag · 1"));
+	fireEvent.click(screen.getByRole("button", { name: /^Plant and start/ }));
+	expect(screen.getByRole("combobox", { name: "Reviewers" })).toHaveTextContent(
+		"1",
+	);
+});
+
+test("a failed save keeps the Farmhands pane open, and Escape closes it and drops the changes", async () => {
+	stubFetch(500, { error: "not saved: disk full" });
+	polled([]);
+	const button = toolbarButton("Farmhands");
+	act(() => button.focus());
+	fireEvent.click(button);
+	const pane = screen.getByRole("dialog", { name: "Farmhands" });
+	await waitFor(() => expect(pane).toContainElement(focused()));
+	await choose("Reviewers", "5");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+
+	fireEvent.keyDown(focused(), { key: "Escape" });
+
+	await waitFor(() => expect(button).toHaveFocus());
+	expect(pane).not.toBeInTheDocument();
+	fireEvent.click(button);
+	expect(screen.getByRole("combobox", { name: "Reviewers" })).toHaveTextContent(
+		"3",
+	);
 });
 
 test("the top bar says so while tracker writes are off", () => {

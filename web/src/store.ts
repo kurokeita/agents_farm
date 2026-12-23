@@ -10,7 +10,24 @@ export type Project = {
 	qualityGateCommands: string[];
 	branchNameTemplate: string;
 	environmentVariables: { name: string; value: string }[];
+	/** Relative to the clone. */
+	instructionFiles: string[];
 };
+
+export type Group = {
+	model: "fable" | "opus" | "sonnet" | "haiku";
+	/** Null leaves it to the CLI. */
+	effort: "low" | "medium" | "high" | "xhigh" | "max" | null;
+};
+
+export type RunDefaults = {
+	reviewerCount: number;
+	browserChecks: boolean;
+	judging: Group;
+	doing: Group;
+};
+
+export type RunSettings = RunDefaults & { instructionFiles: string[] };
 
 export type Stage =
 	"triage" | "verify" | "implement" | "simplify" | "draft-pr" | "summary";
@@ -109,6 +126,7 @@ export type Snapshot = {
 	/** The oldest first. */
 	inbox: InboxEntry[];
 	trackerWrites: boolean;
+	runDefaults: RunDefaults;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -124,6 +142,12 @@ export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
 	trackerWrites: true,
+	runDefaults: {
+		reviewerCount: 3,
+		browserChecks: false,
+		judging: { model: "opus", effort: null },
+		doing: { model: "sonnet", effort: null },
+	},
 	live: false,
 	path: location.pathname,
 	drafts: {},
@@ -194,13 +218,16 @@ export async function request<T>(
 	}
 }
 
+export type StartCommand = "triage" | "work";
+
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: "triage" | "work" | "refresh",
+	command: StartCommand | "refresh",
+	settings?: RunSettings,
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
-	return (await request(url, "POST", {})).error;
+	return (await request(url, "POST", settings ?? {})).error;
 }
 
 export const commandRun = async (

@@ -140,7 +140,15 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await page.goto(host.base);
 	const seeds = page.locator(".toolbar").getByRole("button", { name: /Seed/ });
 	await expect(seeds).toHaveText(/1/);
-	expect(await post("/1/work-items/7/triage", {})).toBe(200);
+	const group = { model: "opus", effort: null };
+	const settings = {
+		reviewerCount: 0,
+		browserChecks: false,
+		judging: group,
+		doing: group,
+		instructionFiles: [],
+	};
+	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
 
 	const plot = page.getByRole("button", { name: /#7 Add a farewell/ });
 	await plot.click({ position: { x: 120, y: 20 } });

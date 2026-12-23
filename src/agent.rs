@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
 use crate::projects::Variable;
+use crate::run_settings::Group;
 use crate::stages::Stage;
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
@@ -129,6 +130,7 @@ fn outcome_schema() -> String {
 
 pub struct Spawn<'a> {
     pub stage: Stage,
+    pub group: Group,
     pub worktree: &'a Path,
     /// Holds the outcome file, which an agent that may write puts there itself.
     pub run_folder: &'a Path,
@@ -168,7 +170,10 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
             r#"{"outputStyle":"Explanatory","showThinkingSummaries":true}"#,
         ])
         .args(["--permission-mode", "auto"])
-        .args(["--model", of.stage.model()]);
+        .args(["--model", of.group.model.name()]);
+    if let Some(effort) = of.group.effort {
+        command.args(["--effort", effort.name()]);
+    }
     if read_only {
         command.args(["--json-schema", &outcome_schema()]);
     } else {

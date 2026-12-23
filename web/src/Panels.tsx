@@ -3,7 +3,14 @@ import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
-import { postCommand, type WorkItem } from "./store";
+import { RunSettingsDialog } from "./RunSettingsDialog";
+import {
+	type Project,
+	postCommand,
+	type RunSettings,
+	type StartCommand,
+	type WorkItem,
+} from "./store";
 
 const SEED_GROUPS = [
 	{ state: "new", label: "New", plant: "Plant…" },
@@ -16,7 +23,10 @@ const SEED_GROUPS = [
 	},
 ] as const;
 
-type StartCommand = "triage" | "work";
+const ONLY_COMMAND: Partial<Record<WorkItem["state"], StartCommand>> = {
+	"needs-info": "triage",
+	"ready-for-agent": "work",
+};
 
 export const isSeed = (item: WorkItem) =>
 	SEED_GROUPS.some((group) => group.state === item.state);
@@ -107,78 +117,30 @@ function Card({
 	);
 }
 
-function PlantDialog({
-	seed,
-	onClose,
-	onStart,
-}: {
-	seed: WorkItem;
-	onClose: () => void;
-	onStart: (command: StartCommand) => void;
-}) {
-	const [command, setCommand] = useState<StartCommand>("triage");
-	const choice = (of: StartCommand) => ({
-		className: `pixel-button ${command === of ? "go" : ""}`,
-		"aria-pressed": command === of,
-		onClick: () => setCommand(of),
-	});
-	return (
-		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
-			<Dialog.Portal>
-				<Dialog.Backdrop className="dialog-backdrop" forceRender />
-				<Dialog.Popup className="dialog plant-dialog">
-					<Dialog.Title>Plant #{seed.number}: triage or work?</Dialog.Title>
-					<div className="plant-choice">
-						<Button {...choice("triage")}>
-							<span aria-hidden="true">🌱 </span>Run triage
-						</Button>
-						<Button {...choice("work")}>
-							<span aria-hidden="true">🌿 </span>Start work
-						</Button>
-					</div>
-					<div className="form-actions">
-						<Button className="pixel-button" onClick={onClose}>
-							Cancel
-						</Button>
-						<Button
-							className="pixel-button go"
-							onClick={() => onStart(command)}
-						>
-							Start run
-						</Button>
-					</div>
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
-	);
-}
-
 export function SeedBag({
-	projectId,
+	project,
 	items,
 	onOpenItem,
 	error,
 	onError,
 	...props
 }: PanelProps & {
-	projectId: number | undefined;
+	project: Project | undefined;
 	/** Of the last Plant. The caller holds it, since a Plant can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
 
-	async function start(seed: WorkItem, command: StartCommand) {
+	async function start(
+		number: number,
+		command: StartCommand,
+		settings: RunSettings,
+	) {
 		setAsking(undefined);
 		onError(undefined);
-		const failure = await postCommand(projectId, seed.number, command);
-		if (failure) onError(`#${seed.number}: ${failure}`);
-	}
-
-	function plantSeed(seed: WorkItem) {
-		if (seed.state === "needs-info") start(seed, "triage");
-		else if (seed.state === "ready-for-agent") start(seed, "work");
-		else setAsking(seed);
+		const failure = await postCommand(project?.id, number, command, settings);
+		if (failure) onError(`#${number}: ${failure}`);
 	}
 
 	return (
@@ -207,7 +169,7 @@ export function SeedBag({
 											<Button
 												className="pixel-button go tiny"
 												aria-label={`${plant} #${seed.number}`}
-												onClick={() => plantSeed(seed)}
+												onClick={() => setAsking(seed)}
 											>
 												{plant}
 											</Button>
@@ -220,10 +182,14 @@ export function SeedBag({
 				})}
 			</div>
 			{asking && (
-				<PlantDialog
-					seed={asking}
+				<RunSettingsDialog
+					number={asking.number}
+					command={ONLY_COMMAND[asking.state]}
+					instructionFiles={project?.instructionFiles ?? []}
 					onClose={() => setAsking(undefined)}
-					onStart={(command) => start(asking, command)}
+					onStart={(command, settings) =>
+						start(asking.number, command, settings)
+					}
 				/>
 			)}
 		</Panel>
