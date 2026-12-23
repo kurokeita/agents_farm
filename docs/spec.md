@@ -902,6 +902,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`.
 - With priority now, running work moves to the background and the agent reads the message within seconds. On a CLI older than 2.1.286 the turn is interrupted instead and the message is read next.
 - With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Resume or a Retry stage on a paused run.
+- A worktree setup reads no feedback, also when a skill runs it: the feedback waits for the next agent of the run, and the box offers only send.
 - The host stores every message until an agent has read it. One that a live agent did not get to, because it was paused, crashed or was already ending, goes into the next prompt.
 - A finished or stopped run refuses feedback. What its agents never read stays visible in the detail pane.
 

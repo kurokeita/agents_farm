@@ -1388,7 +1388,10 @@ async fn run_agent(
         }
     };
     let drop_read_feedback = || {
-        if let Err(e) = state.drop_read_feedback(run.id) {
+        // A setup reads none: the feedback is for the agents that do the work.
+        if run.stage != Stage::Setup
+            && let Err(e) = state.drop_read_feedback(run.id)
+        {
             eprintln!("could not drop the read feedback of run {}: {e}", run.id);
         }
     };
@@ -1423,9 +1426,13 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         let writes = tracker_writes::are_on();
-        let (queued, feedback) = state
-            .listen_for_feedback(run.id)
-            .map_err(|e| format!("could not read the stored feedback: {e}"))?;
+        let (queued, feedback) = if run.stage == Stage::Setup {
+            (Vec::new(), mpsc::unbounded_channel().1)
+        } else {
+            state
+                .listen_for_feedback(run.id)
+                .map_err(|e| format!("could not read the stored feedback: {e}"))?
+        };
         let mut prompt = stages::with_feedback(prompt, &queued);
         if !run.stage.is_read_only() {
             prompt += &stages::outcome_request(run.stage, &files.report);

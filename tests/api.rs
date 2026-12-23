@@ -4134,6 +4134,31 @@ impl TriageFarm {
     }
 }
 
+#[tokio::test]
+async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
+    let stages = json!({"implement": {"until": "/never"}});
+    let farm = TriageFarm::with_setup("skill", "prepare", stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(3).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    scenario["claude"]["outcome"] = json!({"status": "done", "summary": "Resumed and built."});
+    farm.host.script(&scenario);
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "implement").await;
+    farm.until_unread(&["Use S3."]).await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+
+    let prompts = farm.prompts();
+    assert!(prompts[3].starts_with("/prepare "), "{}", prompts[3]);
+    assert!(!prompts[3].contains("Use S3."), "{}", prompts[3]);
+    assert!(prompts[4].contains("Use S3."), "{}", prompts[4]);
+}
+
 /// A setup script that waits while the worktree has a file named `hold`.
 fn held_setup() -> String {
     format!("{SETUP}; while test -f hold; do sleep 0.02; done; ! test -f broken")

@@ -809,6 +809,12 @@ test("feedback that no agent has read shows with what becomes of it", () => {
 	expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
 	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
 
+	pollBrings({ runs: { "7": [{ ...running, stage: "setup", feedback }] } });
+	expect(unread()).toHaveAccessibleName(
+		"Not read yet: it goes into the next prompt",
+	);
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+
 	pollBrings({ runs: { "7": [{ ...running, state: "finished", feedback }] } });
 	expect(
 		screen.getByRole("list", { name: "No agent read this" }),
