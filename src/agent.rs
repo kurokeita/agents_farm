@@ -67,17 +67,35 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
 ];
 
 /// Added while tracker writes are off. `gh api` goes as a whole: its writes have too many spellings.
-const TRACKER_WRITE_COMMANDS: [&str; 10] = [
+const TRACKER_WRITE_COMMANDS: [&str; 28] = [
+    "gh api *",
+    "gh issue artifact *",
     "gh issue comment *",
     "gh issue create *",
     "gh issue delete *",
+    "gh issue develop *",
     "gh issue edit *",
+    "gh issue lock *",
+    "gh issue new *",
+    "gh issue pin *",
     "gh issue reopen *",
+    "gh issue transfer *",
+    "gh issue unlock *",
+    "gh issue unpin *",
+    "gh label clone *",
     "gh label create *",
-    "gh label edit *",
     "gh label delete *",
+    "gh label edit *",
     "gh pr comment *",
-    "gh api *",
+    "gh pr create *",
+    "gh pr edit *",
+    "gh pr lock *",
+    "gh pr new *",
+    "gh pr reopen *",
+    "gh pr revert *",
+    "gh pr review *",
+    "gh pr unlock *",
+    "gh pr update-branch *",
 ];
 
 fn outcome_schema() -> String {

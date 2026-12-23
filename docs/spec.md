@@ -710,7 +710,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 6 | Resolve a review thread |
 | 7 | Publish a pull request |
 
-- While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request comment, and `gh api` as a whole. See Backend.
+- While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. See Backend.
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
 - The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. A triage run has no branch, so for it entry 4 denies every `git push`.
