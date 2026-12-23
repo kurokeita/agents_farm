@@ -13,6 +13,7 @@ export const widgets: Project = {
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
 	instructionFiles: [],
+	worktreeSetup: null,
 	areaPath: "",
 	iteration: "current",
 	team: "",

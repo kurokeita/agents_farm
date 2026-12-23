@@ -74,7 +74,11 @@ function StageChips({
 	shownStage: Stage | undefined;
 	onShow: (stage: Stage) => void;
 }) {
-	const stages: Stage[] = run.stage === "triage" ? ["triage"] : WORKING_STAGES;
+	const setUp = run.stages.some(({ stage }) => stage === "setup");
+	const working: Stage[] = setUp
+		? ["setup", ...WORKING_STAGES]
+		: WORKING_STAGES;
+	const stages: Stage[] = run.stage === "triage" ? ["triage"] : working;
 	return (
 		<div className="chips">
 			{stages.map((stage) => {
@@ -105,6 +109,18 @@ const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
 	stopped: [],
 	finished: [],
 };
+
+const isOver = (run: Run) =>
+	run.state === "stopped" || run.state === "finished";
+
+/** A run that is paused at its setup has Retry stage for it. */
+function canSetUpAgain(run: Run, runs: Run[]) {
+	const newestWithApp = runs.find((r) => r.port !== null);
+	const idle = isOver(run) || (run.state === "paused" && run.stage !== "setup");
+	return (
+		run === newestWithApp && idle && runs.every((r) => r === run || isOver(r))
+	);
+}
 
 function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
@@ -387,7 +403,11 @@ function PaneTabs({
 								</Button>
 								<RunActions
 									run={run.id}
-									actions={RUN_ACTIONS[run.state]}
+									actions={
+										canSetUpAgain(run, runs)
+											? [...RUN_ACTIONS[run.state], "setup"]
+											: RUN_ACTIONS[run.state]
+									}
 									interrupted={run.interrupted}
 									note={latest ? note : undefined}
 									onNote={latest ? setNote : undefined}
@@ -477,6 +497,7 @@ export function DetailPane({
 	const shown =
 		openRun?.stages.find((s) => s.stage === choice?.stage) ?? openRun;
 	const agent = shown?.agent;
+	const port = runs.find((r) => r.port !== null)?.port;
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -505,6 +526,18 @@ export function DetailPane({
 						)}
 						{item &&
 							` · ${item.kind} · owner ${item.assignees.join(", ") || "nobody"}`}
+						{port && (
+							<>
+								{" · "}
+								<a
+									href={`http://localhost:${port}`}
+									target="_blank"
+									rel="noopener"
+								>
+									app on port {port}
+								</a>
+							</>
+						)}
 					</small>
 					<Dialog.Title>{item?.title ?? `#${number}`}</Dialog.Title>
 					<div className="pane-actions">

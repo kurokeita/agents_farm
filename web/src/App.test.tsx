@@ -189,6 +189,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
+			worktreeSetup: { kind: "script", name: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
@@ -242,6 +243,36 @@ test("a fixed iteration path is shown, and any iteration needs none", async () =
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	await choose("Iteration", "Any iteration");
 	expect(screen.queryByLabelText("Iteration path")).toBeNull();
+});
+
+test("the worktree setup is a script or a skill, and the dialog says what it must do", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	showProjects("/projects/1", {
+		...widgets,
+		worktreeSetup: { kind: "skill", name: "start-app" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const entry = screen.getByLabelText("Setup script or skill");
+	expect(entry).toHaveValue("start-app");
+	expect(entry).not.toBeRequired();
+	const contract = [
+		/WORKTREE_PORT/,
+		/in the background/,
+		/output .* to a file/,
+		/without a restart/,
+		/run twice/,
+	];
+	for (const rule of contract) expect(entry).toHaveAccessibleDescription(rule);
+	const kind = screen.getByRole("combobox", { name: "Setup type" });
+	expect(kind).toHaveTextContent("Skill");
+	await choose("Setup type", "Script");
+	fill("Setup script or skill", "./scripts/setup.sh");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1")).toMatchObject({
+		body: { worktreeSetup: { kind: "script", name: "./scripts/setup.sh" } },
+	});
 });
 
 function sentTo(fetchMock: ReturnType<typeof stubFetch>, route: string) {

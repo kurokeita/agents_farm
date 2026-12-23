@@ -169,7 +169,11 @@ pub struct Spawn<'a> {
     pub resume: bool,
     pub tracker_writes: bool,
     pub environment: &'a [Variable],
+    /// `None` for a triage run.
+    pub port: Option<i64>,
 }
+
+pub const PORT_VARIABLE: &str = "WORKTREE_PORT";
 
 /// A read-only agent has Edit and Write denied, so its outcome comes back as structured output.
 pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
@@ -219,6 +223,7 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
         // Set when the factory itself was started from a Claude session.
         .env_remove("CLAUDECODE")
         .envs(of.environment.iter().map(|v| (&v.name, &v.value)))
+        .envs(of.port.map(|port| (PORT_VARIABLE, port.to_string())))
         .current_dir(of.worktree)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

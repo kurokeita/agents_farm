@@ -2,11 +2,11 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { PathField } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
-import { SelectField } from "./SelectField";
+import { PixelSelect, SelectField } from "./SelectField";
 import { navigate, type Project, request, upsertProject } from "./store";
 
 const TRACKERS = [
@@ -18,6 +18,11 @@ const ITERATIONS = [
 	{ value: "current", label: "The team's current iteration" },
 	{ value: "under", label: "A fixed iteration path" },
 	{ value: "any", label: "Any iteration" },
+] as const;
+
+const SETUP_KINDS = [
+	{ value: "script", label: "Script" },
+	{ value: "skill", label: "Skill" },
 ] as const;
 
 type Props = {
@@ -67,6 +72,47 @@ function TextField(props: {
 				onChange={(e) => props.onChange(e.target.value)}
 			/>
 		</Field.Root>
+	);
+}
+
+type Setup = NonNullable<Project["worktreeSetup"]>;
+
+function SetupRow({
+	setup,
+	onChange,
+}: {
+	setup: Setup;
+	onChange: (setup: Setup) => void;
+}) {
+	const contract = useId();
+	return (
+		<fieldset className="field">
+			<legend>Worktree setup (optional)</legend>
+			<div className="path-row">
+				<PixelSelect
+					aria-label="Setup type"
+					options={SETUP_KINDS}
+					value={setup.kind}
+					onChange={(kind) => onChange({ ...setup, kind })}
+				/>
+				<Input
+					className="pixel-input"
+					aria-label="Setup script or skill"
+					aria-describedby={contract}
+					placeholder={
+						setup.kind === "script" ? "./scripts/setup.sh" : "skill name"
+					}
+					value={setup.name}
+					onValueChange={(name) => onChange({ ...setup, name })}
+				/>
+			</div>
+			<small id={contract}>
+				Runs in each new worktree before Verify. It must start the app on the
+				port in WORKTREE_PORT, in the background and with its output sent to a
+				file. The app must pick up code changes without a restart. The setup
+				must be safe to run twice.
+			</small>
+		</fieldset>
 	);
 }
 
@@ -145,6 +191,9 @@ function ProjectForm({
 	const [instructionFiles, setInstructionFiles] = useState(
 		project?.instructionFiles ?? [],
 	);
+	const [worktreeSetup, setWorktreeSetup] = useState<Setup>(
+		project?.worktreeSetup ?? { kind: "script", name: "" },
+	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
 
@@ -176,6 +225,7 @@ function ProjectForm({
 					(v.name + v.value).trim(),
 				),
 				instructionFiles,
+				worktreeSetup,
 			},
 		);
 		onSaving(false);
@@ -289,6 +339,7 @@ function ProjectForm({
 					/>
 				)}
 			</Rows>
+			<SetupRow setup={worktreeSetup} onChange={setWorktreeSetup} />
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">

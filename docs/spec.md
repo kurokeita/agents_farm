@@ -121,7 +121,7 @@ Settled when the first GitHub project shipped:
 | - | - | - |
 | Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
 | Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
-| Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. | None: the host cuts a plain worktree |
+| Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is one shell command line, which the host runs with `sh -c` in the worktree. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
@@ -778,6 +778,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host does not read `capabilities`: nothing it sends depends on one.
 - A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
 - The host sets each variable of the project's environment variable list on every agent's process. See Projects.
+- The host sets `WORKTREE_PORT` to the worktree's port on every agent's process of a working run. It wins over a variable of that name in the project's list.
 - There is no CLI version pin and no CLI version check.
 
 **Unverified:** the control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification, so they can change between CLI versions.
@@ -903,6 +904,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`.
 - With priority now, running work moves to the background and the agent reads the message within seconds. On a CLI older than 2.1.286 the turn is interrupted instead and the message is read next.
 - With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Resume or a Retry stage on a paused run.
+- A worktree setup reads no feedback, also when a skill runs it: the feedback waits for the next agent of the run, and the box offers only send.
 - The host stores every message until an agent has read it. One that a live agent did not get to, because it was paused, crashed or was already ending, goes into the next prompt.
 - A finished or stopped run refuses feedback. What its agents never read stays visible in the detail pane.
 
@@ -1002,6 +1004,8 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - See Projects for the branch name template.
 - The host picks one free port when it cuts the worktree. See The port and the running app.
 - The agent of a setup skill or a teardown skill uses the doing group's model tier and effort.
+- Setup is a stage of its own, `setup`, before Verify. A run has it only when its worktree needs setup. It is not one of the ten working stages.
+- A setup skill's agent writes an outcome file, as every agent of a working stage that may write does. A failed, blocked or missing outcome means that setup failed. A setup script writes none: exit status 0 means that setup is done.
 - A working run then starts at Verify.
 
 ### Working stages
@@ -1107,6 +1111,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 - The host picks one free port when it cuts the worktree of a working run and stores it with the worktree, beside its path and branch. A later run on a kept worktree uses the same port. A triage worktree gets no port.
 - The host passes the port to setup, to every stage and to teardown. The port is the only thing the host hands to setup.
+- The host passes it as the environment variable `WORKTREE_PORT`, and an agent's prompt names the port too. A setup script gets nothing else: the project's environment variable list goes to agents only.
 - One port per worktree. An app that needs several ports derives the others inside its own setup.
 - Worktree setup, script or skill, starts the app. The host does not start the app, and the browser stages do not start it.
 - Setup starts the app in a mode that picks up code changes (watch or hot reload). The factory restarts nothing between stages.
@@ -1275,7 +1280,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - When a farmhand frees up, the oldest request starts first, across every farm.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
 - Every agent takes a farmhand: the stage agents of triage, working and rework runs, a Retry stage agent, which reuses the farmhand its paused run holds, and the agent of a setup or teardown skill.
-- A script takes no farmhand, because the host runs it with no agent.
+- A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
@@ -1363,22 +1368,30 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
 - See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
-- The host runs a setup script itself, with no agent.
+- The host runs a setup script itself, with no agent, before Verify.
 - For a setup skill, the host starts a short agent before Verify.
+- **Pause and Stop** end a setup script with SIGTERM to its process group. After the grace period the host kills what is left, by the kill rule in Agent runner. An app that the script has started goes with it, because it shares that group.
+- A setup that was paused offers Retry stage, not Resume, and starts from the beginning. It is safe to run twice.
 - See Pipeline for the port and the setup contract.
 - **Setup fails:** setup is treated as a stage. The run pauses with a Notice that carries the error, and the dev picks Retry stage or Stop.
 - The half-made worktree stays for inspection, and Retry stage runs setup again in it.
-- **Run setup again** is an action in the detail pane. It reruns the project's worktree setup, which restarts the app. The dev then uses Retry stage.
+- **Run setup again** is an action in the detail pane. It reruns the setup entry that the worktree started with, which restarts the app. The dev then uses Retry stage.
+- It is offered on the newest working run whose worktree has a setup entry, when the work item has no live agent: the run is paused, stopped or finished. A run that is paused at its setup has Retry stage for it.
+- The run keeps its state and its stage. While the setup runs, the run shows as running at `setup`, and Plant, Start work and Retry stage of the work item are refused.
+- A setup skill's agent uses the farmhand that a paused run holds. For a run that is over it takes a free one, and it is refused when none is free.
+- A setup that fails here raises its own Notice and changes nothing else. See Inbox.
+- Pause ends the setup. Stop ends it too, and also ends a paused run.
+- A factory restart in the middle of it leaves the run as it was.
 
 ### Worktree and branch reuse
 
 - **After Stop:** a new run on the same work item starts in the kept worktree on the kept branch.
 - Uncommitted changes stay for the agent to judge, as with Retry stage.
-- Setup does not run again.
-- An existing draft pull request stays the run's pull request.
+- Setup does not run again. The one exception is a setup that never finished: the new run runs it, with the entry the project has by then, so a wrong entry can be corrected.
+- An existing draft pull request stays the run's pull request. Draft PR pushes to it and opens no second one.
 - **Worktree gone** (deleted by hand, or torn down): the host cuts a new worktree on the existing branch, the local one or else the remote one, and runs the project's setup again.
-**Unverified:** that git refuses to check out one branch in two worktrees; this is git's documented behavior and was not tested.
-
+- **Another folder at its path**, one that git does not know as a worktree or that no stored run accounts for: the run start is refused and names the folder. The host removes nothing there, since it may hold work.
+- Git refuses to check out one branch in two worktrees, and the host never overrides that. When the branch is checked out elsewhere, the run start fails with git's own message, which names the other folder. A test holds this against real git.
 - With no such branch, the host cuts a fresh branch from main, as for a first run.
 - There is no "start clean" choice in the factory. The dev who wants one tears the worktree down first.
 - A rework run uses the same branch and worktree. See Rework.
@@ -1476,6 +1489,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A stage ends blocked, including a browser stage that finds nothing answering on the run's port | blocked | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
 | A stage's agent did not load a skill the stage's prompt names | missing skill | the name of the missing skill | Retry stage, Stop | the run is retried or stopped |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
+| Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request of a work item is merged and its factory worktree is not clean | teardown due | | Tear down | the worktree is gone |
 | A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
@@ -1557,8 +1571,7 @@ The SQLite file holds:
 - Each agent's session id and farmhand number.
 - The default run settings, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
-- The port the host picked for the worktree. See Pipeline.
-- For each work item, its factory worktree path and branch.
+- With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry.
 - Open inbox entries. See Inbox.
 - Raised teardown-due events.
@@ -1577,6 +1590,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Run files are plain files in the data folder.
 - Each run has one folder: `runs/<run id>`.
 - Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`, and `pullRequest` for Draft PR. An agent that may write files leaves its report in `agent-<agent id>.report.json`, with the same shape.
+- A setup script is stored as an agent with no session of its own: its process id and start time are in the same place, and it has the same files. What it prints goes to `agent-<agent id>.output.log`, and its stream log stays empty.
 - Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. A working run's is `work-<project id>-<owner>_<repo>-<work item number>`, on the run's new branch from there.
 - See Agent runner for what the host writes to the stream log.
 - The report file path that the host gives an agent points into the run's folder, outside the worktree.
@@ -1607,6 +1621,8 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
+- A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry.
+- Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
@@ -1864,6 +1880,7 @@ The farm is the v1 view of a project.
 - Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
+- Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
@@ -2004,7 +2021,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
@@ -2023,8 +2040,8 @@ The pane shows:
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button that opens the Fix dialog. See Rework.
 - **Tear down:** an action on any work item that has a factory worktree. See Run lifecycle.
-- **Run setup again:** an action that reruns the project's worktree setup. See Run lifecycle.
-- A link to the running app on the run's port, so the dev can open it.
+- **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
+- A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - Playback of the clip from the run files.
 - One action that deletes the transcripts of every finished run of the work item. See Backend.
 
@@ -2063,6 +2080,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Team | Azure DevOps projects with the team's current iteration |
 
 - The dialog has a Remove action. See Projects.
+- The setup entry says beside it what the setup must do. See The port and the running app.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
 
@@ -2199,7 +2217,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline |
 | A background process survives a terminal hangup. | Agent runner, Pipeline |
 | The CLI's own background task feature behaves like a shell `&` inside one Bash tool call. | Agent runner, Pipeline |
-| Git refuses to check out one branch in two worktrees. | Run lifecycle |
 
 ### Backend and frontend
 

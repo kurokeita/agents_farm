@@ -36,6 +36,7 @@ record({
 	claude: process.argv.slice(2),
 	cwd: process.cwd(),
 	nested: process.env.CLAUDECODE ?? null,
+	port: process.env.WORKTREE_PORT ?? null,
 	pid: process.pid,
 });
 

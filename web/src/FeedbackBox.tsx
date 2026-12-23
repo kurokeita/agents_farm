@@ -31,6 +31,9 @@ export function FeedbackBox({
 	const [error, setError] = useState<string>();
 	const unreadLabel = useId();
 	const blocked = busy || !draft.trim();
+	/** A setup reads no feedback, so it waits as on a paused run. */
+	const state =
+		run.state === "running" && run.stage === "setup" ? "paused" : run.state;
 
 	async function send(now: boolean) {
 		if (blocked) return;
@@ -50,7 +53,7 @@ export function FeedbackBox({
 		<div className="feedback">
 			{run.feedback.length > 0 && (
 				<>
-					<small id={unreadLabel}>{UNREAD[run.state]}</small>
+					<small id={unreadLabel}>{UNREAD[state]}</small>
 					<ul aria-labelledby={unreadLabel}>
 						{run.feedback.map((text, index) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: two messages can hold the same text
@@ -59,7 +62,7 @@ export function FeedbackBox({
 					</ul>
 				</>
 			)}
-			{run.state === "running" || run.state === "paused" ? (
+			{state === "running" || state === "paused" ? (
 				<form ref={passFocusOn} onSubmit={submit}>
 					<Field.Root className="field">
 						<Field.Label>Feedback</Field.Label>
@@ -78,7 +81,7 @@ export function FeedbackBox({
 						>
 							Send
 						</Button>
-						{run.state === "running" && (
+						{state === "running" && (
 							<span ref={passFocusOn}>
 								<Button
 									className="pixel-button tiny"

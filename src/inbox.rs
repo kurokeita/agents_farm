@@ -87,27 +87,28 @@ enum KindFields {
 }
 
 pub const RUN_FINISHED: &str = "run finished";
+pub const SETUP_FAILED: &str = "setup failed";
 
 /// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" | "missing skill" => &["retry", "stop"],
-        RUN_FINISHED => &["dismiss"],
+        RUN_FINISHED | SETUP_FAILED => &["dismiss"],
         _ => &[],
     }
 }
 
-/// Raises a Notice about a run that cannot go on, or that finished.
+/// Raises a Notice about a run that cannot go on or that finished, or about its worktree.
 pub fn insert_notice(
     db: &Connection,
     from: &Asker,
     reason: &str,
     body: &str,
 ) -> rusqlite::Result<()> {
-    let title = if reason == RUN_FINISHED {
-        "Run finished".into()
-    } else {
-        format!("Run paused: {} {reason}", from.stage)
+    let title = match reason {
+        RUN_FINISHED => "Run finished".into(),
+        SETUP_FAILED => "Worktree setup failed".into(),
+        _ => format!("Run paused: {} {reason}", from.stage),
     };
     db.execute(
         &format!(
@@ -282,12 +283,12 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason = ?2";
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3)";
     let deleted = state
         .db
         .lock()
         .unwrap()
-        .execute(delete, params![id, RUN_FINISHED])
+        .execute(delete, params![id, RUN_FINISHED, SETUP_FAILED])
         .map_err(not_stored)?;
     if deleted == 0 {
         let message = "This entry cannot be dismissed, or is closed";

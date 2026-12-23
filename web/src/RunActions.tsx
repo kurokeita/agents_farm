@@ -9,6 +9,7 @@ const LABELS: Record<RunCommand, string> = {
 	pause: "Pause",
 	retry: "Retry stage",
 	stop: "Stop",
+	setup: "Run setup again",
 };
 
 export function RunActions({
