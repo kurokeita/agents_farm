@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::projects::{AppState, Failure};
 use crate::runs::not_stored;
@@ -15,7 +16,7 @@ pub const TABLE: &str = "
         prefix TEXT NOT NULL
     );";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabTitle {
     tab_title_prefix: String,
@@ -31,20 +32,15 @@ impl AppState {
 
 pub async fn save_prefix(
     State(state): State<Arc<AppState>>,
-    Json(mut title): Json<TabTitle>,
-) -> Result<Json<TabTitle>, Failure> {
+    Json(title): Json<TabTitle>,
+) -> Result<Json<Value>, Failure> {
     let prefix = match title.tab_title_prefix.trim() {
         "" => DEFAULT_PREFIX,
         prefix => prefix,
     };
-    title.tab_title_prefix = prefix.into();
     let sql = "INSERT OR REPLACE INTO tab_title_prefix (id, prefix) VALUES (1, ?1)";
-    let saved = state
-        .db
-        .lock()
-        .unwrap()
-        .execute(sql, [&title.tab_title_prefix]);
+    let saved = state.db.lock().unwrap().execute(sql, [prefix]);
     saved.map_err(not_stored)?;
     let _ = state.changes.send(());
-    Ok(Json(title))
+    Ok(Json(json!({"tabTitlePrefix": prefix})))
 }
