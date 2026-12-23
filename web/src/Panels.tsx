@@ -147,16 +147,22 @@ export function SeedBag({
 	projectId,
 	items,
 	onOpenItem,
+	error,
+	onError,
 	...props
-}: PanelProps & { projectId: number | undefined }) {
-	const [error, setError] = useState<string>();
+}: PanelProps & {
+	projectId: number | undefined;
+	/** Of the last Plant. The caller holds it, since a Plant can fail after the bag is closed. */
+	error: string | undefined;
+	onError: (error: string | undefined) => void;
+}) {
 	const [asking, setAsking] = useState<WorkItem>();
 
 	async function triage(seed: WorkItem) {
 		setAsking(undefined);
-		setError(undefined);
+		onError(undefined);
 		const failure = await postCommand(projectId, seed.number, "triage");
-		if (failure) setError(`#${seed.number}: ${failure}`);
+		if (failure) onError(`#${seed.number}: ${failure}`);
 	}
 
 	return (

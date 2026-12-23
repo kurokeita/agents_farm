@@ -26,6 +26,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
+	const [plantError, setPlantError] = useState<string>();
+	// The seed bag shows the error itself, and one banner fits on the farm.
+	const plantFailed =
+		live && plantError !== undefined && shownPanel !== "seeds";
 	/** The number of the card, or the id of the inbox entry, that opened the detail pane. */
 	const [lastOpened, setLastOpened] = useState<number>();
 	const openItem = (number: number) => {
@@ -97,7 +101,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						</Button>
 					</div>
 				)}
-				{live && poll && poll.status !== "ok" && (
+				{plantFailed && (
+					<div className="banner" role="alert">
+						Plant failed. {plantError}
+						<Button
+							className="pixel-button"
+							onClick={() => setPlantError(undefined)}
+						>
+							Dismiss
+						</Button>
+					</div>
+				)}
+				{live && !plantFailed && poll && poll.status !== "ok" && (
 					<div className="banner" role="status">
 						{poll.status === "failed"
 							? "Tracker data is stale: the last poll failed."
@@ -162,6 +177,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
+				error={plantError}
+				onError={setPlantError}
 				focusItem={lastOpened}
 				open={shownPanel === "seeds"}
 				onClose={() => setPanel(null)}

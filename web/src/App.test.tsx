@@ -472,6 +472,18 @@ test("a Plant that fails shows the error in the seed bag", async () => {
 	);
 });
 
+test("a Plant that fails after the seed bag is closed shows the error on the farm", async () => {
+	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	fireEvent.click(bag.getByRole("button", { name: "Close the bag" }));
+
+	const banner = await screen.findByRole("alert");
+	expect(banner).toHaveTextContent("#2: HTTP 403: Must have triage rights");
+	fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+	expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("the warehouse lists Done work items, newest first, linked to the tracker", () => {
 	polled([
 		workItem(3, "done"),
