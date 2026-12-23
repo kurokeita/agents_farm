@@ -107,9 +107,20 @@ export const saveDraft = (entry: number, draft: Draft) =>
 	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
 
 export function navigate(path: string) {
+	if (path === useFarm.getState().path) return;
 	history.pushState(null, "", path);
 	useFarm.setState({ path });
 }
+
+// The address names the open project, so a reload or a copied link opens the same one.
+useFarm.subscribe((state) => {
+	const active = activeProject(state);
+	if (active && route(state.path).project !== active.id) {
+		const path = `/projects/${active.id}`;
+		history.replaceState(null, "", path);
+		useFarm.setState({ path });
+	}
+});
 
 export function upsertProject(project: Project) {
 	useFarm.setState((s) => {

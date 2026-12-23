@@ -133,6 +133,15 @@ test("the plus opens an empty dialog to add a project", () => {
 	expect(screen.getByLabelText("Name")).toHaveValue("");
 });
 
+test.each(["/", "/projects/99"])(
+	"at %s the address comes to name the project that is shown",
+	(path) => {
+		showProjects(path, widgets, gadgets);
+		expect(location.pathname).toBe("/projects/1");
+		expect(useFarm.getState().path).toBe("/projects/1");
+	},
+);
+
 test("the gear opens the dialog filled with the active project", () => {
 	showProjects("/projects/2", widgets, gadgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
