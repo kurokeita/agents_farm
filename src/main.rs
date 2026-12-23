@@ -73,7 +73,7 @@ fn snapshot_event(state: &AppState) -> Event {
 }
 
 async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse {
-    let changes = BroadcastStream::new(state.subscribe()).map({
+    let changes = BroadcastStream::new(state.changes.subscribe()).map({
         let state = state.clone();
         move |_| snapshot_event(&state)
     });

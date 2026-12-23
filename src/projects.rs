@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -77,24 +77,32 @@ impl AppState {
         state
     }
 
-    pub fn tracker_url(&self, id: i64) -> Option<String> {
+    /// Every row of a query that only a bug can make fail. `read` must not use the database.
+    pub fn rows<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnMut(&Row) -> rusqlite::Result<T>,
+    ) -> Vec<T> {
         let db = self.db.lock().unwrap();
-        db.query_row(
-            "SELECT tracker_url FROM projects WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .ok()
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map(params, read)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
-    pub fn plots(&self, project_id: i64) -> rusqlite::Result<Plots> {
-        let db = self.db.lock().unwrap();
-        let mut stmt =
-            db.prepare("SELECT work_item FROM plots WHERE project_id = ?1 ORDER BY position")?;
-        let plots: Plots = stmt
-            .query_map([project_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(if plots.is_empty() { vec![None] } else { plots })
+    pub fn tracker_url(&self, id: i64) -> Option<String> {
+        self.project(id).map(|p| p.tracker_url)
+    }
+
+    pub fn plots(&self, project_id: i64) -> Plots {
+        let plots = self.rows(
+            "SELECT work_item FROM plots WHERE project_id = ?1 ORDER BY position",
+            [project_id],
+            |r| r.get(0),
+        );
+        if plots.is_empty() { vec![None] } else { plots }
     }
 
     pub fn save_plots(&self, project_id: i64, plots: &[Option<i64>]) -> rusqlite::Result<()> {
@@ -108,10 +116,6 @@ impl AppState {
             )?;
         }
         tx.commit()
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<()> {
-        self.changes.subscribe()
     }
 
     pub fn snapshot(&self) -> String {
@@ -136,64 +140,42 @@ impl AppState {
     }
 
     fn list(&self) -> Vec<Project> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare("SELECT id, name, tracker, tracker_url, clone_path, repo_url FROM projects ORDER BY id")
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok(Project {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                tracker: r.get(2)?,
-                tracker_url: r.get(3)?,
-                clone_path: r.get(4)?,
-                repo_url: r.get(5)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        self.rows(
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url FROM projects ORDER BY id",
+            [],
+            |r| {
+                Ok(Project {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    tracker: r.get(2)?,
+                    tracker_url: r.get(3)?,
+                    clone_path: r.get(4)?,
+                    repo_url: r.get(5)?,
+                })
+            },
+        )
     }
 
-    fn exists(&self, id: i64) -> bool {
+    /// With no id, SQLite gives the project a new one.
+    fn save(&self, id: Option<i64>, input: ProjectInput, repo_url: String) -> Project {
+        let name = input.name.trim().to_string();
+        let clone_path = input.clone_path.trim().to_string();
+        let (tracker, tracker_url) = (input.tracker, input.tracker_url);
         let db = self.db.lock().unwrap();
-        db.query_row("SELECT 1 FROM projects WHERE id = ?1", [id], |_| Ok(()))
-            .is_ok()
-    }
-
-    fn save(&self, id: Option<i64>, input: &ProjectInput, repo_url: &str) -> Project {
-        let db = self.db.lock().unwrap();
-        let mut project = Project {
-            id: id.unwrap_or_default(),
-            name: input.name.trim().into(),
-            tracker: input.tracker.clone(),
-            tracker_url: input.tracker_url.trim().into(),
-            clone_path: input.clone_path.trim().into(),
-            repo_url: repo_url.into(),
-        };
-        let Project {
+        db.execute(
+            "INSERT OR REPLACE INTO projects (id, name, tracker, tracker_url, clone_path, repo_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, tracker, tracker_url, clone_path, repo_url],
+        )
+        .unwrap();
+        Project {
+            id: db.last_insert_rowid(),
             name,
             tracker,
             tracker_url,
             clone_path,
             repo_url,
-            ..
-        } = &project;
-        if id.is_some() {
-            db.execute(
-                "UPDATE projects SET name = ?1, tracker = ?2, tracker_url = ?3, clone_path = ?4, repo_url = ?5 WHERE id = ?6",
-                params![name, tracker, tracker_url, clone_path, repo_url, project.id],
-            )
-            .unwrap();
-        } else {
-            db.execute(
-                "INSERT INTO projects (name, tracker, tracker_url, clone_path, repo_url) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![name, tracker, tracker_url, clone_path, repo_url],
-            )
-            .unwrap();
-            project.id = db.last_insert_rowid();
         }
-        project
     }
 }
 
@@ -347,7 +329,7 @@ async fn save(
 
     let warning = auth_check(&tracker_repo, &origin_repo).await;
     let old_tracker_url = id.and_then(|id| state.tracker_url(id));
-    let project = state.save(id, &input, &repo_url);
+    let project = state.save(id, input, repo_url);
     match old_tracker_url {
         None => poll::start(state, project.id, &project.tracker_url),
         Some(old) if old != project.tracker_url => {
@@ -371,7 +353,7 @@ pub async fn edit(
     UrlPath(id): UrlPath<i64>,
     Json(input): Json<ProjectInput>,
 ) -> Result<Json<Value>, Failure> {
-    if !state.exists(id) {
+    if state.project(id).is_none() {
         return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
     }
     save(&state, Some(id), input).await

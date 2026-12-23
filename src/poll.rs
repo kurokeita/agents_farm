@@ -60,7 +60,7 @@ impl PollResult {
 }
 
 fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
-    let planting = state.planting.lock().unwrap().clone();
+    let planting = state.planting.lock().unwrap();
     let runs = state.unfinished_runs(id);
     items
         .into_iter()
@@ -74,8 +74,7 @@ fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
 
 /// Polls one project until it is gone. The sleep follows the poll, so polls never overlap.
 pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
-    let plots = state.plots(id).expect("read plots");
-    let poll = PollResult::waiting(tracker_url, plots);
+    let poll = PollResult::waiting(tracker_url, state.plots(id));
     state.polls.lock().unwrap().insert(id, poll);
     let state = state.clone();
     tokio::spawn(async move {

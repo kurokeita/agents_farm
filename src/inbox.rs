@@ -63,33 +63,28 @@ pub struct Entry {
 
 impl AppState {
     pub fn inbox(&self) -> Vec<Entry> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
-                        title, body, options, multi_select
-                 FROM inbox ORDER BY id",
-            )
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok(Entry {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                project: r.get(2)?,
-                work_item: r.get(3)?,
-                run: r.get(4)?,
-                stage: r.get(5)?,
-                agent: r.get(6)?,
-                created_at: r.get(7)?,
-                title: r.get(8)?,
-                body: r.get(9)?,
-                options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
-                multi_select: r.get(11)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        self.rows(
+            "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
+                    title, body, options, multi_select
+             FROM inbox ORDER BY id",
+            [],
+            |r| {
+                Ok(Entry {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    project: r.get(2)?,
+                    work_item: r.get(3)?,
+                    run: r.get(4)?,
+                    stage: r.get(5)?,
+                    agent: r.get(6)?,
+                    created_at: r.get(7)?,
+                    title: r.get(8)?,
+                    body: r.get(9)?,
+                    options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                    multi_select: r.get(11)?,
+                })
+            },
+        )
     }
 
     /// Posts one entry per question. The receiver gets the input with all `answers` once the last

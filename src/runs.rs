@@ -86,22 +86,17 @@ fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
 
 impl AppState {
     pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
-        let planting = self.planting.lock().unwrap().clone();
-        self.busy_with(&planting)
+        self.busy_with(&self.planting.lock().unwrap())
     }
 
     fn busy_with(&self, planting: &BTreeMap<(i64, i64), i64>) -> Vec<BusyFarmhand> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
-                    OR EXISTS (SELECT 1 FROM inbox i WHERE i.agent_id = a.id)
-                 FROM agents a JOIN runs r ON r.id = a.run_id
-                 WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
-            )
-            .unwrap();
-        let mut busy: Vec<BusyFarmhand> = stmt
-            .query_map([], |r| {
+        let mut busy = self.rows(
+            "SELECT a.farmhand, r.project_id, r.work_item, r.state = 'paused'
+                OR EXISTS (SELECT 1 FROM inbox i WHERE i.agent_id = a.id)
+             FROM agents a JOIN runs r ON r.id = a.run_id
+             WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
+            [],
+            |r| {
                 Ok(BusyFarmhand {
                     farmhand: r.get(0)?,
                     project: r.get(1)?,
@@ -109,10 +104,8 @@ impl AppState {
                     waiting_on_dev: r.get(3)?,
                     planted: true,
                 })
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+            },
+        );
         for (&(project, work_item), &farmhand) in planting {
             if busy.iter().all(|b| b.farmhand != farmhand) {
                 busy.push(BusyFarmhand {
@@ -148,31 +141,24 @@ impl AppState {
     }
 
     pub fn unfinished_runs(&self, project_id: i64) -> BTreeSet<i64> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT work_item FROM runs
-                 WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')",
-            )
-            .unwrap();
-        stmt.query_map([project_id], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
+        self.rows(
+            "SELECT work_item FROM runs
+             WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished')",
+            [project_id],
+            |r| r.get(0),
+        )
+        .into_iter()
+        .collect()
     }
 
     /// Every run of the project by work item number, the newest first.
     pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
-        let db = self.db.lock().unwrap();
-        let mut stmt = db
-            .prepare(
-                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
-                 FROM runs r JOIN agents a ON a.run_id = r.id
-                 WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map([project_id], |r| {
+        let rows = self.rows(
+            "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id)
+             FROM runs r JOIN agents a ON a.run_id = r.id
+             WHERE r.project_id = ?1 GROUP BY r.id ORDER BY r.id DESC",
+            [project_id],
+            |r| {
                 let (id, agent) = (r.get(1)?, r.get(4)?);
                 let run = ListedRun {
                     id,
@@ -182,11 +168,10 @@ impl AppState {
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
                 };
                 Ok((r.get(0)?, run))
-            })
-            .unwrap();
+            },
+        );
         let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
-        for row in rows {
-            let (work_item, run) = row.unwrap();
+        for (work_item, run) in rows {
             runs.entry(work_item).or_default().push(run);
         }
         runs
