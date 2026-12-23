@@ -556,6 +556,9 @@ textarea.pixel-input {
 	gap: 10px;
 	align-items: flex-start;
 	width: min(360px, 100%);
+	padding-top: 0;
+	/* Keeps a focused control out from under the sticky header. */
+	scroll-padding-top: 60px;
 	border-right: 4px solid var(--ink);
 	border-left: 0;
 	box-shadow: 8px 0 0 rgb(0 0 0 / 20%);
@@ -625,8 +628,15 @@ textarea.pixel-input {
 	margin-left: auto;
 }
 
+/* It covers the pane's padding, so no entry shows around it. */
 .pane.inbox > .pane-actions {
-	width: 100%;
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	align-self: stretch;
+	margin: 0 -10px -10px;
+	padding: 10px;
+	background: inherit;
 }
 
 .chip {
