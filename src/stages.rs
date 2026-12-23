@@ -274,6 +274,23 @@ This is a retry. An agent before you began this stage, and the run paused. Some 
     )
 }
 
+/// Puts the feedback at the top, but after a slash command, which the CLI expands only at the start.
+pub fn with_feedback(prompt: &str, feedback: &[String]) -> String {
+    if feedback.is_empty() {
+        return prompt.into();
+    }
+    let feedback = format!(
+        "The dev's feedback, sent before you began:\n\n{}",
+        feedback.join("\n\n")
+    );
+    match prompt.split_once("\n\n") {
+        Some((command, rest)) if command.starts_with('/') => {
+            format!("{command}\n\n{feedback}\n\n{rest}")
+        }
+        _ => format!("{feedback}\n\n{prompt}"),
+    }
+}
+
 pub fn triage_prompt(number: i64, tracker: &str, issue_url: &str) -> String {
     format!(
         "/{TRIAGE_SKILL} Triage issue #{number} of {tracker} ({issue_url}), and only that issue.

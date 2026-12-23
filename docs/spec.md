@@ -807,16 +807,18 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host appends every stdout line verbatim to a per-agent stream log. See Backend for where the log lives and how long it stays.
 - The host also forwards a small normalized event to the farm view for each of these: message, tool call, tool result, question, stage boundary. See Backend for the channel.
 - Token-level streaming is on. The host forwards the token-level text of the message in progress too, so the Transcript tab shows a message as it is written.
-- The dev's own feedback is echoed into the same stream, so each agent has one ordered transcript.
+- The dev's own feedback is echoed into the same stream, at the place where the agent read it, so each agent has one ordered transcript. The echo keeps the `origin` that the host sent, which tells feedback from the host's own prompt. The transcript shows it as "You".
 - The host starts each agent with the setting `showThinkingSummaries`, and the transcript shows each thinking summary once it is complete. Thinking that arrives empty is not shown.
 
   **Unverified:** that the setting keeps working outside interactive sessions, the only ones its docs name. It did with CLI 2.1.355.
 
 ### Stage end
 
-- A `result` ends the stage only when no question is pending and the host sent no feedback or interrupt since the previous `result`. Otherwise the host waits for the next `result`.
+- A `result` ends the stage only when no question is pending and the agent has read every feedback message the host sent. Otherwise the host waits for the next `result`.
+- The echo of a message is the sign that the agent has read it. A count of messages against results does not work: a message read at a tool boundary gets no `result` of its own.
 - The host then closes stdin and the process exits.
-- Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits.
+- Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits. A command that priority now moved to the background still finishes, and gets a turn with a `result` of its own.
+- The last `result` with an outcome is the stage's. One without an outcome, such as the empty one of a canceled question, never replaces one that has it. An error counts only when it ends the stage. An outcome from before the agent got to unread feedback counts only once the turn for that feedback ends: a Pause or a crash in that turn drops it.
 
 **Unverified:** this was tested with one run on a small model. Other models were not tested, and a graceful CLI exit was not followed to the end: the CLI was still alive 4 seconds after stdin closed.
 
@@ -845,10 +847,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host writes each stage's prompt and sends it as the first user message on stdin.
 - A stage's slash command is the first text of its prompt, because the CLI documents expansion only there. The host's own text follows as the command's arguments.
 - The prompt carries the outcome file path and the previous stage's summary.
-- Queued feedback goes at the top of the host's own text. See Feedback.
-
-**Unverified:** whether a slash command still expands when host text, such as queued feedback or the outcome file path, comes before it in the prompt.
-
+- Queued feedback goes at the top of the host's own text, after the slash command. See Feedback. The command still expands then. This was tested once, on CLI 2.1.357.
 - See Pipeline for how the prompt invokes the stage's skill, and Commands and consent for the fixed lines every prompt carries.
 
 ### Parallel agents
@@ -883,6 +882,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A request whose questions the host cannot read gets a deny that tells the agent to ask again.
 - `AskUserQuestion` is not available in subagents, and a forked skill delivers its messages only after it finishes. This is why each stage is its own process. See Pipeline for how a stage invokes its skill.
 - The host answers a `can_use_tool` request for any tool other than `AskUserQuestion` with a deny and a reason the agent can read. See Commands and consent.
+- Feedback with priority now cancels an open question. The CLI answers with a `control_cancel_request`, the host closes the inbox entry, and the agent goes on with the message. Feedback without it waits: the agent reads it right after the answer.
 - An open question is lost if the factory dies, because the factory's death closes the agent's stdin and Claude Code cancels the prompt when its input ends. See Run lifecycle for the recovery.
 
 ### Feedback
@@ -892,24 +892,29 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - With a live agent, feedback is one user message line on stdin:
 
 ```json
-{"type":"user","message":{"role":"user","content":"<text>"},"parent_tool_use_id":null}
+{"type":"user","message":{"role":"user","content":"<text>"},"parent_tool_use_id":null,
+ "uuid":"<uuid chosen by the host>","origin":{"kind":"human"}}
 ```
 
-- The agent reads the message at the next tool boundary, in the same turn.
+- The agent reads the message at the next tool boundary, in the same turn. The CLI then echoes the line with the same `uuid`.
 - A message that arrives when the turn has no tool call left is not merged. The turn ends and the message runs as a new turn.
-- A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`, a `uuid` and `"origin":{"kind":"human"}`.
+- A separate interrupt action sends the feedback with priority now. The user message then also carries `"priority":"now"`.
 - With priority now, running work moves to the background and the agent reads the message within seconds. On a CLI older than 2.1.286 the turn is interrupted instead and the message is read next.
 - With no live agent, the host queues the feedback for the next stage's prompt. This includes the prompt of a Resume or a Retry stage on a paused run.
-- A finished run refuses feedback.
+- The host stores every message until an agent has read it. One that a live agent did not get to, because it was paused, crashed or was already ending, goes into the next prompt.
+- A finished or stopped run refuses feedback. What its agents never read stays visible in the detail pane.
+
+**Unverified:** `priority`, `uuid`, `origin` and the `cancel_queued` of an interrupt have no public specification. All four were tested on CLI 2.1.357. What an older CLI does with priority now was not.
 
 ### Stop sequence
 
 - On Stop the host sends the interrupt control request, so the turn ends cleanly instead of being cut off:
 
 ```json
-{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}
+{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt","cancel_queued":true}}
 ```
 
+- Without `cancel_queued` the CLI starts a new turn for feedback it has not read yet. This was tested on CLI 2.1.357. With it, the message stays stored for the next prompt.
 - The interrupted turn ends with an `error_during_execution` result.
 - The host then closes stdin.
 - The host kills the process only if it has not exited after a grace period of 10 seconds. An idle CLI exits about 2 seconds after the interrupt.
@@ -1029,7 +1034,6 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The prompt invokes the stage's skill inline, as a slash command, where the stage has one.
 - Forked skills are never used. A skill marked `context: fork` delivers all its events at the end and drops its intermediate text, so the transcript would not be live.
 - An inline slash skill streams its tool calls and text live in headless stream-json mode and receives its arguments. This was tested once on CLI 2.1.351 with a project skill.
-- **Unverified:** whether a slash command still expands when host text (queued feedback, the outcome file path) comes before it in the prompt.
 - A plugin-namespaced skill runs headless with arguments. This was tested on CLI 2.1.354 with `mattpocock-skills:triage`.
 - **Unverified:** whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command.
 - See Projects for the quality gate commands.
@@ -1453,7 +1457,7 @@ A Proposed reply adds:
 - There is no history list. A closed entry is gone from the inbox, and the transcript keeps the record.
 - The count is always what waits on the dev.
 - **Question:** closes on the answer, or when the question is canceled or lost.
-  - Stop and Pause cancel an open question.
+  - Stop, Pause and interrupt now cancel an open question.
   - A factory restart closes an open question as lost.
   - What the run does after a canceled or lost question: see Run lifecycle.
 - **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
@@ -1599,6 +1603,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
+- Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
@@ -2005,7 +2010,7 @@ The pane shows:
 - **Inbox tab:** the inbox entries of this work item. See Inbox.
 - **Transcript tab:** the transcript of each agent of the run. A Resume or a Retry stage adds to the transcript of its stage: a line says that the stage resumed or was retried, and what the agents before it did stays above. See Backend for a transcript opened late and a deleted transcript.
 - **Time since the agent's last event.**
-- A feedback box with two actions, send and interrupt now. See Agent runner.
+- **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. A paused run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
@@ -2170,7 +2175,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | - | - |
 | The control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification. | Agent runner |
 | Closing stdin never cuts a turn short, and a graceful CLI exit runs to its end. | Agent runner, Pipeline |
-| A slash command still expands when host text comes before it in the prompt. | Agent runner, Pipeline |
+| The `priority`, `uuid` and `origin` of a user message have no public specification, and a CLI older than 2.1.286 interrupts the turn on priority now. | Agent runner |
 | Whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command. | Pipeline |
 | A resumed agent reliably asks a typed question again. | Agent runner, Run lifecycle |
 | `--session-id` combined with `--resume`. | Agent runner |
