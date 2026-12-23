@@ -3377,6 +3377,30 @@ async fn a_setup_skill_runs_in_an_agent_whose_outcome_file_says_how_it_went() {
 }
 
 #[tokio::test]
+async fn a_setup_skill_paused_at_its_question_starts_from_the_beginning() {
+    let replays = tempfile::tempdir().unwrap();
+    let replay = replays.path().join("replay");
+    let input = json!({"questions": [question("Which?", false)]});
+    let ask = request("ask", "AskUserQuestion", &input);
+    std::fs::write(&replay, format!("{ask}\n{{\"type\":\"result\"}}")).unwrap();
+    let stages = json!({"setup": {"replay": replay, "asks": true, "stuck": true}});
+    let farm = TriageFarm::with_setup("skill", "prepare", stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.inbox_of(1).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.inbox_of(1).await;
+    let calls = farm.host.calls("claude");
+    assert_eq!(option_value(&calls[1], "--resume"), None);
+    let prompts = farm.prompts();
+    let last = prompts.last().unwrap();
+    assert!(last.starts_with("/prepare "), "{last}");
+}
+
+#[tokio::test]
 async fn a_worktree_setup_is_optional_and_a_skill_is_one_word() {
     let farm = TriageFarm::held(json!({})).await;
     assert_eq!(projects(&farm.host).await[0]["worktreeSetup"], Value::Null);

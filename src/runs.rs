@@ -583,6 +583,7 @@ impl AppState {
              FROM agents a WHERE id = ?1";
         let (resume, unread): (bool, Option<String>) =
             tx.query_row(sql, [run.agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let resume = resume && run.stage != Stage::Setup;
         let session_id = if resume {
             run.session_id.clone()
         } else {
