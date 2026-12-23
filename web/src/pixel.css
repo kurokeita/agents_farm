@@ -165,7 +165,7 @@ a {
 	border: 0;
 }
 
-button.place {
+button.place:enabled {
 	cursor: pointer;
 }
 
@@ -189,7 +189,6 @@ button.place {
 	left: 50%;
 	padding: 0 8px;
 	font-size: calc(var(--art) * 6);
-	line-height: 1.15;
 	transform: translateX(-50%);
 }
 
@@ -199,7 +198,6 @@ button.place {
 	left: 0;
 	padding: 2px 5px;
 	font-size: calc(var(--art) * 6.67);
-	line-height: 1.15;
 	border-bottom-width: calc(var(--art) * 2);
 }
 
@@ -257,7 +255,8 @@ button.place {
 	transform: translate(-50%, -50%);
 }
 
-.project-form {
+.project-form,
+.folder-list {
 	display: grid;
 	gap: 12px;
 }
@@ -319,11 +318,6 @@ button.place {
 
 .path-row .pixel-input {
 	flex: 1;
-}
-
-.folder-list {
-	display: grid;
-	gap: 12px;
 }
 
 .folder-list ul {
@@ -462,11 +456,6 @@ button.place {
 	box-shadow: 2px 2px 0 var(--ink);
 }
 
-button.place:disabled {
-	color: inherit;
-	cursor: default;
-}
-
 .pane-backdrop {
 	position: absolute;
 	inset: 0;
@@ -539,9 +528,6 @@ button.place:disabled {
 	flex-wrap: wrap;
 	gap: 6px;
 	align-items: center;
-	margin: 0;
-	padding: 0;
-	list-style: none;
 }
 
 .pane-actions .pixel-button {
