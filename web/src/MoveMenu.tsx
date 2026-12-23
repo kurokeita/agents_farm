@@ -74,20 +74,15 @@ function confirmOf(
 }
 
 export function MoveMenu({
-	projectId,
+	onAzure,
 	item,
 	onMove,
 }: {
-	projectId: number | undefined;
+	onAzure: boolean;
 	item: WorkItem;
 	onMove: (action: MoveAction) => void;
 }) {
 	const trackerWrites = useFarm((s) => s.trackerWrites);
-	const onAzure = useFarm((s) =>
-		s.farm.projects.some(
-			(p) => p.id === projectId && p.tracker === "azure_devops",
-		),
-	);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const [asking, setAsking] = useState<MoveAction>();
 	const moves = movesOf(item);

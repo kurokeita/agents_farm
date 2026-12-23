@@ -181,7 +181,7 @@ export function SeedBag({
 													{plant}
 												</Button>
 												<MoveMenu
-													projectId={project?.id}
+													onAzure={project?.tracker === "azure_devops"}
 													item={seed}
 													onMove={(action) => onMove(seed.number, action)}
 												/>

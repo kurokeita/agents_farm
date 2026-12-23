@@ -526,7 +526,7 @@ export function DetailPane({
 						/>
 						{item && (
 							<MoveMenu
-								projectId={project.id}
+								onAzure={project.tracker === "azure_devops"}
 								item={item}
 								onMove={(action) => onMove(number, action)}
 							/>
