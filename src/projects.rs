@@ -13,6 +13,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::branch;
+use crate::feedback::{self, Message};
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
@@ -21,7 +22,7 @@ use crate::tracker_writes;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting or asked, then db or freed_farmhands.
+// Lock order: polls, planting, asked or listeners, then db or freed_farmhands.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -39,6 +40,9 @@ pub struct AppState {
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
     /// Ends the live agent of a run, by run.
     pub halts: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Halt>>>,
+    /// Takes the dev's feedback to the live agent of a run, by run.
+    // shortcut: one agent per run, until a stage has several agents at once.
+    pub listeners: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Message>>>,
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,
@@ -53,6 +57,8 @@ impl AppState {
     ) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
+        db.execute_batch(feedback::TABLE)
+            .expect("create feedback table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -100,6 +106,7 @@ impl AppState {
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
+            listeners: Mutex::default(),
             poll_interval,
             grace,
         });

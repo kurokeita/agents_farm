@@ -17,6 +17,7 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod agent;
 mod branch;
+mod feedback;
 mod folders;
 mod inbox;
 mod plots;
@@ -163,6 +164,7 @@ async fn main() {
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))
         .route("/api/runs/{id}/retry", post(runs::retry))
+        .route("/api/runs/{id}/feedback", post(feedback::send))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))
