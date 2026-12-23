@@ -176,9 +176,69 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
             },
             "inbox": [],
             "trackerWrites": true,
+            "runDefaults": starting_defaults(),
         })
     );
     assert_eq!(events[1].0, "heartbeat");
+}
+
+fn starting_defaults() -> Value {
+    json!({
+        "reviewerCount": 3,
+        "browserChecks": false,
+        "judging": {"model": "opus", "effort": null},
+        "doing": {"model": "sonnet", "effort": null},
+    })
+}
+
+fn run_settings() -> Value {
+    let mut settings = starting_defaults();
+    settings["instructionFiles"] = json!([]);
+    settings
+}
+
+#[tokio::test]
+async fn the_run_defaults_are_one_set_for_the_factory_and_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let save = async |body: &Value| {
+        let sent = reqwest::Client::new()
+            .put(format!("{}/api/run-defaults", host.base))
+            .json(body);
+        sent.send().await.unwrap().status().as_u16()
+    };
+    let stored = async |host: &Host| snapshot_until(host, |_| true).await["runDefaults"].clone();
+    assert_eq!(stored(&host).await, starting_defaults());
+
+    for (field, refused) in [
+        ("reviewerCount", json!(6)),
+        ("reviewerCount", json!(-1)),
+        ("judging", json!({"model": "gpt", "effort": null})),
+        ("doing", json!({"model": "opus", "effort": "extreme"})),
+    ] {
+        let mut body = starting_defaults();
+        body[field] = refused;
+        let status = save(&body).await;
+        assert!((400..500).contains(&status), "{status} for {body}");
+    }
+    assert_eq!(stored(&host).await, starting_defaults());
+
+    let mut stream = EventStream::open(&host).await;
+    let changed = json!({
+        "reviewerCount": 0,
+        "browserChecks": true,
+        "judging": {"model": "fable", "effort": "max"},
+        "doing": {"model": "haiku", "effort": null},
+    });
+    assert_eq!(save(&changed).await, 200);
+    stream
+        .find(|name, data| {
+            let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
+            (snapshot.unwrap()["runDefaults"] == changed).then_some(())
+        })
+        .await;
+    drop(host);
+    assert_eq!(stored(&Host::start(dir.path())).await, changed);
 }
 
 #[tokio::test]
@@ -1070,8 +1130,12 @@ impl TriageFarm {
     }
 
     async fn plant(&self) -> (u16, Value) {
-        let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
-        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+        self.start_run("triage", &run_settings()).await
+    }
+
+    async fn start_run(&self, command: &str, settings: &Value) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/{command}");
+        send(reqwest::Method::POST, &self.host, &path, settings).await
     }
 
     /// Pause, Stop or Retry stage of the first run.
@@ -2386,8 +2450,7 @@ impl TriageFarm {
     }
 
     async fn work(&self) -> (u16, Value) {
-        let path = format!("/api/projects/1/work-items/{TRIAGED}/work");
-        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+        self.start_run("work", &run_settings()).await
     }
 
     /// Saving a project needs its github.com origin back for a moment.
@@ -2547,6 +2610,95 @@ async fn a_planted_work_item_goes_through_every_stage_to_a_draft_pull_request() 
     assert_eq!(dismiss().await.0, 200);
     farm.inbox_of(0).await;
     assert_eq!(dismiss().await.0, 409);
+}
+
+#[tokio::test]
+async fn every_stage_gets_the_settings_that_the_run_started_with() {
+    let farm = TriageFarm::held(json!({})).await;
+    let begin = farm.fake_file("begin");
+    let claude = json!({"verify": {"until": begin}});
+    farm.host.script(&TriageFarm::held_scenario(claude));
+    let offered = json!({"instructionFiles": ["AGENTS.md", "docs/style.md", "docs/api.md"]});
+    assert_eq!(farm.save_settings(offered).await.0, 200);
+    let settings = json!({
+        "reviewerCount": 5,
+        "browserChecks": false,
+        "judging": {"model": "fable", "effort": "xhigh"},
+        "doing": {"model": "haiku", "effort": null},
+        "instructionFiles": ["AGENTS.md", "docs/api.md"],
+    });
+
+    let (status, body) = farm.start_run("work", &settings).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(farm.save_settings(json!({})).await.0, 200);
+    let mut defaults = starting_defaults();
+    defaults["judging"] = json!({"model": "sonnet", "effort": "low"});
+    defaults["doing"] = json!({"model": "opus", "effort": "max"});
+    let path = "/api/run-defaults";
+    let (status, body) = send(reqwest::Method::PUT, &farm.host, path, &defaults).await;
+    assert_eq!(status, 200, "{body}");
+    std::fs::write(&begin, "").unwrap();
+    farm.until_run_is("finished").await;
+    let agents = farm.host.calls("claude");
+    let options: Vec<_> = agents
+        .iter()
+        .map(|a| (option_value(a, "--model"), option_value(a, "--effort")))
+        .collect();
+    let (judging, doing) = ((Some("fable"), Some("xhigh")), (Some("haiku"), None));
+    assert_eq!(options, [judging, doing, doing, doing, doing]);
+    for prompt in farm.prompts() {
+        assert!(
+            prompt.contains("\n- AGENTS.md\n- docs/api.md\n"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("docs/style.md"), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_after_a_restart_still_has_the_settings_of_its_run() {
+    let failed = json!({"structured_output": {"status": "failed", "summary": "No luck."}});
+    let mut farm = TriageFarm::claimed(json!({"result": failed})).await;
+    let offered = json!({"instructionFiles": ["AGENTS.md"]});
+    assert_eq!(farm.save_settings(offered).await.0, 200);
+    let mut settings = run_settings();
+    settings["judging"] = json!({"model": "haiku", "effort": "low"});
+    settings["instructionFiles"] = json!(["AGENTS.md"]);
+    assert_eq!(farm.start_run("triage", &settings).await.0, 200);
+    farm.until_paused().await;
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = triage_scenario(seed, &[], json!({"result": done()}));
+
+    farm.host = Host::start_with(farm.data.path(), scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let agent = &farm.host.calls("claude")[0];
+    assert_eq!(option_value(agent, "--model"), Some("haiku"));
+    assert_eq!(option_value(agent, "--effort"), Some("low"));
+    let prompt = &farm.prompts()[0];
+    assert!(prompt.starts_with("/mattpocock-skills:triage "), "{prompt}");
+    assert!(prompt.contains("\n- AGENTS.md\n"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_run_start_refuses_settings_that_cannot_be_and_writes_nothing() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let farm = TriageFarm::start(&triage_scenario(seed, &[CLAIM, UNREADY], json!({}))).await;
+    for (field, refused) in [
+        ("reviewerCount", json!(6)),
+        ("browserChecks", json!(true)),
+        ("instructionFiles", json!(["AGENTS.md"])),
+    ] {
+        let mut settings = run_settings();
+        settings[field] = refused;
+        let (status, body) = farm.start_run("work", &settings).await;
+        assert_eq!(status, 400, "{field}: {body}");
+    }
+    assert!(farm.host.tracker_writes().is_empty());
+    assert_eq!(farm.worktrees(), 0);
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
 }
 
 #[tokio::test]
@@ -3067,12 +3219,15 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     assert_eq!(saved["qualityGateCommands"], json!([]));
     assert_eq!(saved["branchNameTemplate"], "{kind}/{id}-{slug}");
     assert_eq!(saved["environmentVariables"], json!([]));
+    assert_eq!(saved["instructionFiles"], json!([]));
 
     for refused in [
         json!({"branchNameTemplate": "{kind}/{number}"}),
         json!({"branchNameTemplate": "{kind}..{id}"}),
         json!({"environmentVariables": [{"name": " ", "value": "x"}]}),
         json!({"environmentVariables": [{"name": "A=B", "value": "x"}]}),
+        json!({"instructionFiles": ["/etc/hosts"]}),
+        json!({"instructionFiles": ["docs/../../secrets.md"]}),
     ] {
         let (status, body) = farm.save_settings(refused.clone()).await;
         assert_eq!(status, 400, "{refused}: {body}");
@@ -3083,6 +3238,7 @@ async fn project_settings_are_checked_and_survive_a_restart() {
         "qualityGateCommands": [" pnpm lint ", "", "cargo test"],
         "branchNameTemplate": " {user}/{id} ",
         "environmentVariables": [{"name": " KEY ", "value": " as is "}],
+        "instructionFiles": [" docs/style.md ", "", "AGENTS.md", "docs/style.md"],
     });
     assert_eq!(farm.save_settings(settings).await.0, 200);
     drop(farm.host);
@@ -3096,6 +3252,10 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     assert_eq!(
         saved["environmentVariables"],
         json!([{"name": "KEY", "value": " as is "}])
+    );
+    assert_eq!(
+        saved["instructionFiles"],
+        json!(["docs/style.md", "AGENTS.md"])
     );
 }
 
@@ -3877,8 +4037,8 @@ async fn no_run_or_move_starts_on_an_azure_devops_work_item() {
     poll_until(&farm.host, |p| p["status"] == "ok").await;
 
     for (command, body) in [
-        ("triage", json!({})),
-        ("work", json!({})),
+        ("triage", run_settings()),
+        ("work", run_settings()),
         ("move", json!({"action": "ready-for-agent"})),
     ] {
         let path = format!("/api/projects/1/work-items/1/{command}");

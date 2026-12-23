@@ -5,9 +5,6 @@ use std::path::Path;
 use crate::stream::Outcome;
 use crate::work_items::State;
 
-const JUDGING_MODEL: &str = "opus";
-const DOING_MODEL: &str = "sonnet";
-
 const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,11 +53,9 @@ impl Stage {
         }
     }
 
-    pub fn model(self) -> &'static str {
-        match self {
-            Stage::Triage | Stage::Verify => JUDGING_MODEL,
-            _ => DOING_MODEL,
-        }
+    /// In the judging group. Every other stage is in the doing group.
+    pub fn judges(self) -> bool {
+        matches!(self, Stage::Triage | Stage::Verify)
     }
 
     /// The one its prompt invokes, as the CLI's `init` event lists it.
@@ -227,6 +222,18 @@ Never do any of these, by any command:
 7. Publish a pull request, or turn a published one back into a draft.
 Also write no comment, review or reply on a pull request.
 "
+    )
+}
+
+pub fn instructions(files: &[String], clone_path: &str) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let files: String = files.iter().map(|f| format!("- {f}\n")).collect();
+    format!(
+        "
+Before anything else, read these instruction files of the project in full, and follow them where no rule above says otherwise. The paths are relative to your worktree. A file that git does not track is only in the clone, at {clone_path}:
+{files}"
     )
 }
 

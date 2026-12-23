@@ -783,7 +783,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 ### Model tier and effort
 
 - At spawn the host gives the process the model tier and the effort of the stage's group, as the run stores them. See Pipeline for the groups, the values offered and the defaults.
-- `--model` is the CLI's documented flag for the model.
+- `--model` is the CLI's documented flag for the model. The tier names are the CLI's own aliases, so the host passes them unchanged.
 - Every agent runs with the output style `Explanatory`, passed as `outputStyle` in `--settings`. It replaces the dev's own output style.
 - Effort is unset by default. With effort unset the host passes no effort, so the CLI decides.
 
@@ -1553,6 +1553,7 @@ The SQLite file holds:
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
 - Each agent's session id and farmhand number.
+- The default run settings, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - The port the host picked for the worktree. See Pipeline.
 - For each work item, its factory worktree path and branch.
@@ -1599,6 +1600,8 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
+- The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
+- Save in the Farmhands pane is `PUT /api/run-defaults`, with the same body without `instructionFiles`. The snapshot carries the defaults as `runDefaults`.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
@@ -1987,6 +1990,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 ### Run settings dialog
 
 - The dialog shows the run's reviewer count, browser checks on or off, and the model and effort for the judging group and for the doing group, as two rows. It also lists the project's instruction files. See Pipeline.
+- For a triage run the dialog shows only what triage uses: the judging group's model and effort, and the instruction files.
+- For a New or Ready-for-human seed the choice between triage and work sits at the top of the same dialog. Start work there reveals the other settings.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
 
 ### Detail pane
