@@ -3,8 +3,10 @@ import { existsSync, watch } from "node:fs";
 import { resolve } from "node:path";
 
 // The backend child inherits these. Variables already set in the shell are kept.
+const writesFromShell = "AGENTS_FARM_TRACKER_WRITES" in process.env;
 if (existsSync(".env")) process.loadEnvFile(".env");
-// The backend reads AGENTS_FARM_TRACKER_WRITES from this file again on every use.
+// The backend reads this one from the file on every use, so it must not inherit an old value.
+if (!writesFromShell) delete process.env.AGENTS_FARM_TRACKER_WRITES;
 process.env.AGENTS_FARM_ENV_FILE ??= resolve(".env");
 
 const SETTLE_MS = 500;

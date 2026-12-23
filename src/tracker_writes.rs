@@ -1,18 +1,22 @@
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Result};
 
 const NAME: &str = "AGENTS_FARM_TRACKER_WRITES";
 
-/// Read again on every call, so a change needs no restart. Any value but `on` is off, so a typo
-/// never writes to a tracker.
+/// Read again on every call, so a change needs no restart.
 pub fn are_on() -> bool {
-    let value = match std::env::var("AGENTS_FARM_ENV_FILE") {
-        Ok(file) => match std::fs::read_to_string(file) {
-            Ok(text) => last_value(&text),
-            Err(e) => return e.kind() == ErrorKind::NotFound,
-        },
-        Err(_) => std::env::var(NAME).ok(),
+    let file = std::env::var("AGENTS_FARM_ENV_FILE").map(std::fs::read_to_string);
+    is_on(file.ok(), std::env::var(NAME).ok())
+}
+
+/// The file's line wins over the environment. Any value but `on` is off, so a typo never writes to
+/// a tracker.
+fn is_on(file: Option<Result<String>>, environment: Option<String>) -> bool {
+    let line = match file {
+        Some(Ok(text)) => last_value(&text),
+        Some(Err(e)) if e.kind() != ErrorKind::NotFound => return false,
+        _ => None,
     };
-    value.is_none_or(|v| v == "on")
+    line.or(environment).is_none_or(|v| v == "on")
 }
 
 fn last_value(env_file: &str) -> Option<String> {
@@ -33,11 +37,24 @@ mod tests {
 
     #[test]
     fn the_last_line_of_the_env_file_wins() {
-        let read = |text| last_value(text);
-        assert_eq!(read("AGENTS_FARM_PORT=1\n"), None);
-        assert_eq!(read("# AGENTS_FARM_TRACKER_WRITES=off"), None);
+        assert_eq!(last_value("AGENTS_FARM_PORT=1\n"), None);
+        assert_eq!(last_value("# AGENTS_FARM_TRACKER_WRITES=off"), None);
         let twice =
             "AGENTS_FARM_TRACKER_WRITES=on\nexport AGENTS_FARM_TRACKER_WRITES = \"off\" # now";
-        assert_eq!(read(twice).as_deref(), Some("off"));
+        assert_eq!(last_value(twice).as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn the_environment_counts_when_the_file_does_not_say() {
+        let line = |value| Some(Ok(format!("{NAME}={value}")));
+        let missing = || Some(Err(ErrorKind::NotFound.into()));
+        let off = || Some("off".to_string());
+        assert!(is_on(None, None));
+        assert!(is_on(missing(), None));
+        assert!(!is_on(missing(), off()));
+        assert!(!is_on(Some(Ok("OTHER=1".into())), off()));
+        assert!(is_on(line("on"), off()));
+        assert!(!is_on(line("offf"), None));
+        assert!(!is_on(Some(Err(ErrorKind::PermissionDenied.into())), None));
     }
 }
