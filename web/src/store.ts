@@ -12,11 +12,14 @@ export type Project = {
 	environmentVariables: { name: string; value: string }[];
 };
 
+export type Stage =
+	"triage" | "verify" | "implement" | "simplify" | "draft-pr" | "summary";
+
 export type Run = {
 	id: number;
-	stage: string;
+	stage: Stage;
 	/** The stages the run has reached, in run order, each with its latest agent. */
-	stages: { stage: string; agent: number }[];
+	stages: { stage: Stage; agent: number }[];
 	state: "running" | "paused" | "stopped" | "finished";
 	agent: number;
 	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */

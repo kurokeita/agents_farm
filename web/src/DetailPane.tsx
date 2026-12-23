@@ -14,6 +14,7 @@ import {
 	postCommand,
 	type Run,
 	type RunCommand,
+	type Stage,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -47,7 +48,7 @@ const RUN_STATES = {
 	finished: { label: "✔ FINISHED", chip: "passed" },
 };
 
-const WORKING_STAGES = [
+const WORKING_STAGES: Stage[] = [
 	"verify",
 	"implement",
 	"simplify",
@@ -61,10 +62,10 @@ function StageChips({
 	onShow,
 }: {
 	run: Run;
-	shownStage: string | undefined;
-	onShow: (stage: string) => void;
+	shownStage: Stage | undefined;
+	onShow: (stage: Stage) => void;
 }) {
-	const stages = run.stage === "triage" ? ["triage"] : WORKING_STAGES;
+	const stages: Stage[] = run.stage === "triage" ? ["triage"] : WORKING_STAGES;
 	return (
 		<div className="chips">
 			{stages.map((stage) => {
@@ -288,7 +289,7 @@ function StageTranscript({ stage, agent }: ShownStage) {
 }
 
 /** Undefined follows the latest run, a null run is none open, and no stage follows the run. */
-type Choice = { run: number | null; stage?: string } | undefined;
+type Choice = { run: number | null; stage?: Stage } | undefined;
 
 function PaneTabs({
 	item,

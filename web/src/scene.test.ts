@@ -79,7 +79,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 });
 
 test("an unfinished run's stage sets the crop, and the sign still shows the state", () => {
-	const run = (stage: string, state: Run["state"]): Run => ({
+	const run = (stage: Run["stage"], state: Run["state"]): Run => ({
 		id: 3,
 		stage,
 		stages: [{ stage, agent: 5 }],
