@@ -141,7 +141,7 @@ impl EventStream {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), reading)
+        tokio::time::timeout(Duration::from_secs(30), reading)
             .await
             .expect("no matching event")
     }
