@@ -568,6 +568,13 @@ async fn cut_worktree(
     let head = format!("refs/agents_farm/{name}");
     let fetched = format!("+HEAD:{head}");
     git(clone_path, &["fetch", "--quiet", "origin", &fetched]).await?;
+    let branch_existed = match branch {
+        Some(branch) => {
+            let list = ["-C", clone_path, "branch", "--list", branch];
+            !run_command("git", &list).await?.is_empty()
+        }
+        None => false,
+    };
     // Forced, since git may still have the old worktree on record.
     let mut add = vec!["worktree", "add", "--force"];
     match branch {
@@ -577,7 +584,20 @@ async fn cut_worktree(
     add.extend([&*path, &head]);
     let added = git(clone_path, &add).await;
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
+    // A failed post-checkout hook leaves both behind. A branch from before may hold work.
+    if added.is_err() && !branch_existed {
+        undo_cut(clone_path, worktree, branch).await;
+    }
     added
+}
+
+async fn undo_cut(clone_path: &str, worktree: &Path, branch: Option<&str>) {
+    remove_worktree(clone_path, worktree).await;
+    if let Some(branch) = branch
+        && let Err(e) = git(clone_path, &["branch", "-D", branch]).await
+    {
+        eprintln!("could not delete the new branch {branch}: {e}");
+    }
 }
 
 async fn remove_worktree(clone_path: &str, worktree: &Path) {
@@ -708,12 +728,7 @@ async fn prepare_run(
             if untagged && let Err(e) = tracker.edit(number, &["--add-label", &ready_tags]).await {
                 eprintln!("could not put the ready tags back on #{number}: {e}");
             }
-            remove_worktree(&project.clone_path, &worktree).await;
-            if let Some(branch) = &branch
-                && let Err(e) = git(&project.clone_path, &["branch", "-D", branch]).await
-            {
-                eprintln!("could not delete the new branch {branch}: {e}");
-            }
+            undo_cut(&project.clone_path, &worktree, branch.as_deref()).await;
             Err(failed(e))
         }
     }

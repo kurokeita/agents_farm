@@ -2476,6 +2476,32 @@ async fn a_failed_write_at_a_working_run_s_start_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let farm = TriageFarm::held(json!({})).await;
+    let hook = farm.clone.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
+
+    assert_eq!(farm.work().await.0, 502);
+
+    assert_eq!(farm.worktrees(), 0);
+    assert!(!farm.has_branch(BRANCH));
+
+    std::fs::remove_file(&hook).unwrap();
+    git(farm.clone.path(), &["branch", BRANCH]);
+    assert_eq!(farm.work().await.0, 502);
+    assert!(
+        farm.has_branch(BRANCH),
+        "a branch from before may hold work"
+    );
+
+    git(farm.clone.path(), &["branch", "-D", BRANCH]);
+    assert_eq!(farm.work().await.0, 200);
+}
+
+#[tokio::test]
 async fn start_work_takes_up_a_work_item_that_has_no_agent() {
     let held = facts(&["bug"], &["kurokeita"]);
     let claude = working(json!({"verify": {"until": "/never"}}));
