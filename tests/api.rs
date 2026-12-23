@@ -2683,10 +2683,8 @@ async fn a_working_stage_without_its_skill_pauses_and_a_stage_with_no_skill_is_n
     for (place, skill) in [(1, "mattpocock-skills:implement"), (2, "simplify")] {
         let stage = STAGES[place];
         let farm = TriageFarm::held(json!({})).await;
-        let mut stages = json!({});
-        for no_skill in ["verify", "draft-pr", "summary"] {
-            stages[no_skill] = json!({"replay": farm.recording_with_skills(&[])});
-        }
+        let bare = json!({"replay": farm.recording_with_skills(&[])});
+        let stages = json!({"verify": bare, "draft-pr": bare, "summary": bare});
         let mut lacking = stages.clone();
         let others = ["mattpocock-skills:triage", "mattpocock-skills:other"];
         lacking[stage] = json!({"replay": farm.recording_with_skills(&others)});
