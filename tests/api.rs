@@ -1657,6 +1657,7 @@ async fn resume_and_retry_stage_are_refused_while_every_farmhand_is_busy() {
             busy_farmhands(&farm.host).await.as_array().unwrap().len(),
             12
         );
+        wait_for(|| farm.host.calls("claude").len() == 13).await;
         assert_eq!(farm.command_of(7, "pause", &json!({})).await.0, 200);
         assert_eq!(farm.command("retry", &json!({})).await.0, 200);
         assert_eq!(farmhands_by_item(&farm.host).await[&TRIAGED], 5);
