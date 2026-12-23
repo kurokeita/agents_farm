@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 struct Host {
     child: Child,
     base: String,
@@ -11,11 +13,11 @@ struct Host {
 
 impl Host {
     fn start(data_dir: &Path) -> Host {
-        Host::start_with(data_dir, serde_json::json!({}))
+        Host::start_with(data_dir, json!({}))
     }
 
     /// Starts the host with the fakes first on PATH, replaying `scenario`.
-    fn start_with(data_dir: &Path, scenario: serde_json::Value) -> Host {
+    fn start_with(data_dir: &Path, scenario: Value) -> Host {
         let fakes = tempfile::tempdir().unwrap();
         for fake in ["gh", "claude"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,18 +56,18 @@ impl Host {
     }
 
     /// The fake rereads its scenario on every call; a rename swaps it in whole.
-    fn script(&self, scenario: &serde_json::Value) {
+    fn script(&self, scenario: &Value) {
         let next = self.fakes.path().join("next.json");
         std::fs::write(&next, scenario.to_string()).unwrap();
         std::fs::rename(next, self.fakes.path().join("scenario.json")).unwrap();
     }
 
     /// What the fakes recorded under `key`: `gh` writes, `claude` spawns or its `stdin` lines.
-    fn calls(&self, key: &str) -> Vec<serde_json::Value> {
+    fn calls(&self, key: &str) -> Vec<Value> {
         std::fs::read_to_string(self.fakes.path().join("calls.jsonl"))
             .unwrap_or_default()
             .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|call| call.get(key).is_some())
             .collect()
     }
@@ -133,10 +135,10 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
     let events = read_events(&host.base, 2).await;
 
     assert_eq!(events[0].0, "snapshot");
-    let snapshot: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
+    let snapshot: Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(
         snapshot,
-        serde_json::json!({
+        json!({
             "farm": {
                 "projects": [],
                 "polls": {},
@@ -171,7 +173,7 @@ async fn unknown_api_path_is_404() {
     assert_eq!(res.status(), 404);
 }
 
-fn auth_scenario(tracker_exit: i32, repo_exit: i32) -> serde_json::Value {
+fn auth_scenario(tracker_exit: i32, repo_exit: i32) -> Value {
     let tracker_call = [
         "issue",
         "list",
@@ -184,7 +186,7 @@ fn auth_scenario(tracker_exit: i32, repo_exit: i32) -> serde_json::Value {
         "--json",
         "number",
     ];
-    serde_json::json!({"gh": [
+    json!({"gh": [
         {"args": tracker_call, "stdout": "[]",
          "stderr": if tracker_exit == 0 { "" } else { "HTTP 404: Not Found" }, "exit": tracker_exit},
         {"args": ["repo", "view", "acme/widgets", "--json", "nameWithOwner"], "stdout": "{}",
@@ -195,34 +197,21 @@ fn auth_scenario(tracker_exit: i32, repo_exit: i32) -> serde_json::Value {
 /// A throwaway clone whose `origin` is `origin_url`. `None` leaves the clone without an origin.
 fn clone_with_origin(origin_url: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    };
-    git(&["init", "-q"]);
+    git(dir.path(), &["init", "-q"]);
     if let Some(url) = origin_url {
-        git(&["remote", "add", "origin", url]);
+        git(dir.path(), &["remote", "add", "origin", url]);
     }
     dir
 }
 
-fn project_body(clone: &Path, tracker_url: &str) -> serde_json::Value {
-    serde_json::json!({
+fn project_body(clone: &Path, tracker_url: &str) -> Value {
+    json!({
         "name": "Widgets", "tracker": "github", "trackerUrl": tracker_url,
         "clonePath": clone.to_str().unwrap(),
     })
 }
 
-async fn send(
-    method: reqwest::Method,
-    host: &Host,
-    path: &str,
-    body: &serde_json::Value,
-) -> (u16, serde_json::Value) {
+async fn send(method: reqwest::Method, host: &Host, path: &str, body: &Value) -> (u16, Value) {
     let res = reqwest::Client::new()
         .request(method, format!("{}{path}", host.base))
         .json(body)
@@ -232,10 +221,19 @@ async fn send(
     (res.status().as_u16(), res.json().await.unwrap())
 }
 
-async fn projects(host: &Host) -> serde_json::Value {
-    let events = read_events(&host.base, 1).await;
-    let snapshot: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
-    snapshot["farm"]["projects"].clone()
+async fn add_project(host: &Host, clone: &Path, tracker_url: &str) -> (u16, Value) {
+    let body = project_body(clone, tracker_url);
+    send(reqwest::Method::POST, host, "/api/projects", &body).await
+}
+
+async fn edit_project(host: &Host, id: i64, clone: &Path, tracker_url: &str) -> (u16, Value) {
+    let path = format!("/api/projects/{id}");
+    let body = project_body(clone, tracker_url);
+    send(reqwest::Method::PUT, host, &path, &body).await
+}
+
+async fn projects(host: &Host) -> Value {
+    snapshot_until(host, |_| true).await["farm"]["projects"].clone()
 }
 
 #[tokio::test]
@@ -246,25 +244,19 @@ async fn add_project_reads_origin_passes_auth_and_survives_restart() {
     );
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
 
-    let (status, body) = send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    let (status, body) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
 
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["warning"], serde_json::Value::Null);
+    assert_eq!(body["warning"], Value::Null);
     let saved = &body["project"];
     assert_eq!(saved["name"], "Widgets");
     assert_eq!(saved["tracker"], "github");
     assert_eq!(saved["repoUrl"], "git@github.com:acme/widgets.git");
-    assert_eq!(projects(&host).await, serde_json::json!([saved]));
+    assert_eq!(projects(&host).await, json!([saved]));
     drop(host);
 
     let restarted = Host::start(data.path());
-    assert_eq!(projects(&restarted).await, serde_json::json!([saved]));
+    assert_eq!(projects(&restarted).await, json!([saved]));
 }
 
 #[tokio::test]
@@ -276,13 +268,7 @@ async fn nothing_is_written_into_the_clone() {
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
     let before = std::fs::read_dir(clone.path()).unwrap().count();
 
-    send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), "https://github.com/acme/widgets/"),
-    )
-    .await;
+    add_project(&host, clone.path(), "https://github.com/acme/widgets/").await;
 
     assert_eq!(std::fs::read_dir(clone.path()).unwrap().count(), before);
 }
@@ -295,13 +281,7 @@ async fn edit_project_changes_the_saved_values() {
     );
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
     let url = "https://github.com/acme/widgets";
-    let (_, added) = send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), url),
-    )
-    .await;
+    let (_, added) = add_project(&host, clone.path(), url).await;
     let id = added["project"]["id"].as_i64().unwrap();
 
     let mut edit = project_body(clone.path(), url);
@@ -327,13 +307,8 @@ async fn edit_of_an_unknown_project_is_404() {
     let clone = clone_with_origin(Some("https://github.com/acme/widgets.git"));
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
 
-    let (status, _) = send(
-        reqwest::Method::PUT,
-        &host,
-        "/api/projects/99",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    let url = "https://github.com/acme/widgets";
+    let (status, _) = edit_project(&host, 99, clone.path(), url).await;
 
     assert_eq!(status, 404);
 }
@@ -350,13 +325,8 @@ async fn failed_auth_check_still_saves_and_warns() {
         );
         let host = Host::start_with(data.path(), scenario);
 
-        let (status, body) = send(
-            reqwest::Method::POST,
-            &host,
-            "/api/projects",
-            &project_body(clone.path(), "https://github.com/acme/widgets"),
-        )
-        .await;
+        let url = "https://github.com/acme/widgets";
+        let (status, body) = add_project(&host, clone.path(), url).await;
 
         assert_eq!(status, 200, "{body}");
         assert!(body["warning"].as_str().unwrap().contains(shown), "{body}");
@@ -372,20 +342,14 @@ async fn clone_on_the_other_host_is_refused_and_not_saved() {
     );
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
 
-    let (status, body) = send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    let (status, body) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
 
     assert_eq!(status, 400);
     assert!(body["error"].as_str().unwrap().contains("gitlab.com"));
-    assert_eq!(projects(&host).await, serde_json::json!([]));
+    assert_eq!(projects(&host).await, json!([]));
 }
 
-async fn folders(host: &Host, path: &str) -> (u16, serde_json::Value) {
+async fn folders(host: &Host, path: &str) -> (u16, Value) {
     let res = reqwest::Client::new()
         .get(format!("{}/api/folders", host.base))
         .query(&[("path", path)])
@@ -410,7 +374,7 @@ async fn folder_listing_shows_sorted_subfolders_and_the_parent() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["path"], path.to_str().unwrap());
     assert_eq!(body["parent"], path.parent().unwrap().to_str().unwrap());
-    assert_eq!(body["folders"], serde_json::json!(["alpha", "beta"]));
+    assert_eq!(body["folders"], json!(["alpha", "beta"]));
 }
 
 #[tokio::test]
@@ -423,7 +387,7 @@ async fn folder_listing_without_a_path_starts_at_home() {
         .unwrap();
 
     assert_eq!(res.status(), 200);
-    let body: serde_json::Value = res.json().await.unwrap();
+    let body: Value = res.json().await.unwrap();
     assert_eq!(body["path"], std::env::var("HOME").unwrap());
 }
 
@@ -449,17 +413,11 @@ async fn a_github_project_needs_a_github_tracker_url() {
     );
     let host = Host::start_with(data.path(), auth_scenario(0, 0));
 
-    let (status, body) = send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), "https://gitlab.com/acme/widgets"),
-    )
-    .await;
+    let (status, body) = add_project(&host, clone.path(), "https://gitlab.com/acme/widgets").await;
 
     assert_eq!(status, 400);
     assert!(body["error"].as_str().unwrap().contains("github.com"));
-    assert_eq!(projects(&host).await, serde_json::json!([]));
+    assert_eq!(projects(&host).await, json!([]));
 }
 
 #[tokio::test]
@@ -472,17 +430,11 @@ async fn clone_without_origin_or_not_a_clone_is_refused() {
     let missing = not_a_clone.path().join("missing");
 
     for path in [no_origin.path(), not_a_clone.path(), missing.as_path()] {
-        let (status, body) = send(
-            reqwest::Method::POST,
-            &host,
-            "/api/projects",
-            &project_body(path, url),
-        )
-        .await;
+        let (status, body) = add_project(&host, path, url).await;
         assert_eq!(status, 400, "{body}");
         assert!(body["error"].as_str().unwrap().contains("origin"), "{body}");
     }
-    assert_eq!(projects(&host).await, serde_json::json!([]));
+    assert_eq!(projects(&host).await, json!([]));
 }
 
 #[tokio::test]
@@ -496,7 +448,7 @@ async fn azure_devops_cannot_be_saved_yet() {
     let (status, _) = send(reqwest::Method::POST, &host, "/api/projects", &body).await;
 
     assert_eq!(status, 400);
-    assert_eq!(projects(&host).await, serde_json::json!([]));
+    assert_eq!(projects(&host).await, json!([]));
 }
 
 #[tokio::test]
@@ -511,13 +463,7 @@ async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
         .unwrap();
     stream.chunk().await.unwrap().expect("first snapshot");
 
-    send(
-        reqwest::Method::POST,
-        &host,
-        "/api/projects",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
 
     let mut seen = String::new();
     while !seen.contains(r#""name":"Widgets""#) {
@@ -534,10 +480,10 @@ const ISSUES_QUERY: &str = include_str!("../src/github_issues.graphql");
 // Recorded from this repository with a page size of 20, so the replay spans three pages.
 const RECORDED_ISSUES: &str = include_str!("../fakes/fixtures/github-issues-paged.json");
 
-fn poll_scenario(issues: &str, exit: i32) -> serde_json::Value {
+fn poll_scenario(issues: &str, exit: i32) -> Value {
     let repo = "kurokeita/agents_farm";
     let query = format!("query={ISSUES_QUERY}");
-    serde_json::json!({"gh": [
+    json!({"gh": [
         {"args": ["api", "graphql", "--paginate", "--slurp", "-f", "owner=kurokeita",
                   "-f", "name=agents_farm", "-f", "operationName=Issues", "-f", query],
          "stdout": if exit == 0 { issues } else { "" },
@@ -548,8 +494,8 @@ fn poll_scenario(issues: &str, exit: i32) -> serde_json::Value {
     ]})
 }
 
-async fn poll_until(host: &Host, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-    let first_poll = |snapshot: &serde_json::Value| {
+async fn poll_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
+    let first_poll = |snapshot: &Value| {
         let polls = snapshot["farm"]["polls"].as_object()?;
         polls.values().next().cloned()
     };
@@ -557,10 +503,7 @@ async fn poll_until(host: &Host, done: impl Fn(&serde_json::Value) -> bool) -> s
     first_poll(&snapshot).unwrap()
 }
 
-async fn snapshot_until(
-    host: &Host,
-    done: impl Fn(&serde_json::Value) -> bool,
-) -> serde_json::Value {
+async fn snapshot_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
     let mut res = reqwest::get(format!("{}/api/events", host.base))
         .await
         .unwrap();
@@ -578,7 +521,7 @@ async fn snapshot_until(
             let Some(data) = block.strip_prefix("event: snapshot\ndata: ") else {
                 continue;
             };
-            let snapshot: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
+            let snapshot: Value = serde_json::from_str(data.trim()).unwrap();
             if done(&snapshot) {
                 return snapshot;
             }
@@ -586,7 +529,7 @@ async fn snapshot_until(
     }
 }
 
-fn item(poll: &serde_json::Value, number: u64) -> Option<&serde_json::Value> {
+fn item(poll: &Value, number: u64) -> Option<&Value> {
     poll["workItems"]
         .as_array()?
         .iter()
@@ -595,13 +538,8 @@ fn item(poll: &serde_json::Value, number: u64) -> Option<&serde_json::Value> {
 
 async fn add_this_repo(host: &Host) -> tempfile::TempDir {
     let clone = clone_with_origin(Some("https://github.com/kurokeita/agents_farm.git"));
-    let (status, body) = send(
-        reqwest::Method::POST,
-        host,
-        "/api/projects",
-        &project_body(clone.path(), "https://github.com/kurokeita/agents_farm"),
-    )
-    .await;
+    let url = "https://github.com/kurokeita/agents_farm";
+    let (status, body) = add_project(host, clone.path(), url).await;
     assert_eq!(status, 200, "{body}");
     clone
 }
@@ -630,23 +568,11 @@ async fn a_poll_derives_work_items_and_follows_changes_between_polls() {
     assert_eq!(item(&poll, 45).unwrap()["state"], "ready-for-human");
     assert_eq!(item(&poll, 2).unwrap()["owner"], "mine");
 
-    let mut changed: serde_json::Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
-    for page in changed.as_array_mut().unwrap() {
-        for issue in page["data"]["repository"]["issues"]["nodes"]
-            .as_array_mut()
-            .unwrap()
-        {
-            match issue["number"].as_u64() {
-                Some(38) => issue["assignees"]["nodes"] = serde_json::json!([{"login": "someone"}]),
-                Some(39) => {
-                    issue["state"] = "CLOSED".into();
-                    issue["stateReason"] = "NOT_PLANNED".into();
-                }
-                _ => {}
-            }
-        }
-    }
-    host.script(&poll_scenario(&changed.to_string(), 0));
+    let changed = issues_with(&[
+        (38, json!({"assignees": {"nodes": [{"login": "someone"}]}})),
+        (39, json!({"state": "CLOSED", "stateReason": "NOT_PLANNED"})),
+    ]);
+    host.script(&poll_scenario(&changed, 0));
 
     let poll = poll_until(&host, |p| item(p, 39).is_none()).await;
     let ticket = item(&poll, 38).unwrap();
@@ -690,7 +616,7 @@ async fn a_failed_first_poll_is_failed_not_waiting() {
     let _clone = add_this_repo(&host).await;
 
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
-    assert_eq!(poll["workItems"], serde_json::Value::Null);
+    assert_eq!(poll["workItems"], Value::Null);
 }
 
 #[tokio::test]
@@ -700,18 +626,13 @@ async fn a_new_tracker_url_drops_the_old_work_items() {
     let clone = add_this_repo(&host).await;
     poll_until(&host, |p| p["status"] == "ok").await;
 
-    let (status, body) = send(
-        reqwest::Method::PUT,
-        &host,
-        "/api/projects/1",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    let url = "https://github.com/acme/widgets";
+    let (status, body) = edit_project(&host, 1, clone.path(), url).await;
     assert_eq!(status, 200, "{body}");
 
     // acme/widgets has no scripted poll, so its polls fail and nothing refills the items.
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
-    assert_eq!(poll["workItems"], serde_json::Value::Null);
+    assert_eq!(poll["workItems"], Value::Null);
 }
 
 #[tokio::test]
@@ -728,8 +649,8 @@ async fn after_a_restart_the_first_poll_fills_the_work_items() {
 }
 
 /// The recorded issues with some fields of some issues replaced.
-fn issues_with(changes: &[(u64, serde_json::Value)]) -> String {
-    let mut pages: serde_json::Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
+fn issues_with(changes: &[(u64, Value)]) -> String {
+    let mut pages: Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
     for page in pages.as_array_mut().unwrap() {
         for issue in page["data"]["repository"]["issues"]["nodes"]
             .as_array_mut()
@@ -745,16 +666,9 @@ fn issues_with(changes: &[(u64, serde_json::Value)]) -> String {
     pages.to_string()
 }
 
-fn working(login: &str) -> serde_json::Value {
-    serde_json::json!({"labels": {"nodes": []}, "assignees": {"nodes": [{"login": login}]}})
-}
-
-fn drafted(assignees: &[&str]) -> serde_json::Value {
-    let logins: Vec<_> = assignees
-        .iter()
-        .map(|l| serde_json::json!({"login": l}))
-        .collect();
-    serde_json::json!({
+fn drafted(assignees: &[&str]) -> Value {
+    let logins: Vec<_> = assignees.iter().map(|l| json!({"login": l})).collect();
+    json!({
         "assignees": {"nodes": logins},
         "closedByPullRequestsReferences": {"nodes": [{"number": 90, "isDraft": true, "state": "OPEN"}]},
     })
@@ -764,74 +678,61 @@ fn drafted(assignees: &[&str]) -> serde_json::Value {
 async fn work_items_in_progress_get_plots_that_keep_their_place_across_a_restart() {
     let data = tempfile::tempdir().unwrap();
     let mut changes = vec![
-        (41, working("kurokeita")),
+        (41, facts(&[], &["kurokeita"])),
         (39, drafted(&[])),
         (40, drafted(&["someone"])),
-        (42, working("someone")),
+        (42, facts(&[], &["someone"])),
     ];
     let host = Host::start_with(data.path(), poll_scenario(&issues_with(&changes), 0));
     let _clone = add_this_repo(&host).await;
     let poll = poll_until(&host, |p| p["status"] == "ok").await;
-    assert_eq!(poll["plots"], serde_json::json!([39, 41]));
+    assert_eq!(poll["plots"], json!([39, 41]));
 
-    changes.push((39, serde_json::json!({"state": "CLOSED"})));
+    changes.push((39, json!({"state": "CLOSED"})));
     host.script(&poll_scenario(&issues_with(&changes), 0));
-    poll_until(&host, |p| p["plots"] == serde_json::json!([null, 41])).await;
+    poll_until(&host, |p| p["plots"] == json!([null, 41])).await;
     drop(host);
 
     let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 1));
     let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
-    assert_eq!(poll["plots"], serde_json::json!([null, 41]));
-    assert_eq!(poll["workItems"], serde_json::Value::Null);
+    assert_eq!(poll["plots"], json!([null, 41]));
+    assert_eq!(poll["workItems"], Value::Null);
 }
 
 #[tokio::test]
 async fn another_spelling_of_the_same_tracker_url_keeps_the_plots() {
     let data = tempfile::tempdir().unwrap();
-    let issues = issues_with(&[(41, working("kurokeita"))]);
+    let issues = issues_with(&[(41, facts(&[], &["kurokeita"]))]);
     let host = Host::start_with(data.path(), poll_scenario(&issues, 0));
     let clone = add_this_repo(&host).await;
-    poll_until(&host, |p| p["plots"] == serde_json::json!([41])).await;
+    poll_until(&host, |p| p["plots"] == json!([41])).await;
 
     host.script(&poll_scenario(&issues, 1));
-    let (status, body) = send(
-        reqwest::Method::PUT,
-        &host,
-        "/api/projects/1",
-        &project_body(
-            clone.path(),
-            "https://github.com/kurokeita/agents_farm.git/",
-        ),
-    )
-    .await;
+    let url = "https://github.com/kurokeita/agents_farm.git/";
+    let (status, body) = edit_project(&host, 1, clone.path(), url).await;
     assert_eq!(status, 200, "{body}");
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
-    assert_eq!(poll["plots"], serde_json::json!([41]));
+    assert_eq!(poll["plots"], json!([41]));
 }
 
 #[tokio::test]
 async fn a_new_tracker_url_clears_the_plots_for_good() {
     let data = tempfile::tempdir().unwrap();
-    let issues = issues_with(&[(41, working("kurokeita"))]);
+    let issues = issues_with(&[(41, facts(&[], &["kurokeita"]))]);
     let host = Host::start_with(data.path(), poll_scenario(&issues, 0));
     let clone = add_this_repo(&host).await;
-    poll_until(&host, |p| p["plots"] == serde_json::json!([41])).await;
+    poll_until(&host, |p| p["plots"] == json!([41])).await;
 
-    let (status, body) = send(
-        reqwest::Method::PUT,
-        &host,
-        "/api/projects/1",
-        &project_body(clone.path(), "https://github.com/acme/widgets"),
-    )
-    .await;
+    let url = "https://github.com/acme/widgets";
+    let (status, body) = edit_project(&host, 1, clone.path(), url).await;
     assert_eq!(status, 200, "{body}");
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
-    assert_eq!(poll["plots"], serde_json::json!([null]));
+    assert_eq!(poll["plots"], json!([null]));
     drop(host);
 
     let restarted = Host::start_with(data.path(), poll_scenario(&issues, 1));
     let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
-    assert_eq!(poll["plots"], serde_json::json!([null]));
+    assert_eq!(poll["plots"], json!([null]));
 }
 
 const TRIAGED: u64 = 41;
@@ -842,14 +743,11 @@ const CLAUDE_RECORDING: &str = concat!(
     "/fakes/fixtures/claude-triage.jsonl"
 );
 
-fn facts(labels: &[&str], assignees: &[&str]) -> serde_json::Value {
+fn facts(labels: &[&str], assignees: &[&str]) -> Value {
     let named = |key: &str, values: &[&str]| -> Vec<_> {
-        values
-            .iter()
-            .map(|v| serde_json::json!({ key: v }))
-            .collect()
+        values.iter().map(|v| json!({ key: v })).collect()
     };
-    serde_json::json!({
+    json!({
         "labels": {"nodes": named("name", labels)},
         "assignees": {"nodes": named("login", assignees)},
     })
@@ -857,13 +755,9 @@ fn facts(labels: &[&str], assignees: &[&str]) -> serde_json::Value {
 
 /// The tracker with work item 41 as `facts` says, and a `claude` that replays the recording and
 /// asks nothing, unless `claude` says otherwise. A `gh issue edit` whose change is not in `writes` fails.
-fn triage_scenario(
-    facts: serde_json::Value,
-    writes: &[&str],
-    claude: serde_json::Value,
-) -> serde_json::Value {
+fn triage_scenario(facts: Value, writes: &[&str], claude: Value) -> Value {
     let issues = issues_with(&[(TRIAGED, facts)]);
-    let pages: serde_json::Value = serde_json::from_str(&issues).unwrap();
+    let pages: Value = serde_json::from_str(&issues).unwrap();
     let issue = pages
         .as_array()
         .unwrap()
@@ -875,11 +769,11 @@ fn triage_scenario(
         })
         .find(|issue| issue["number"] == TRIAGED)
         .unwrap();
-    let one = serde_json::json!({"data": {
+    let one = json!({"data": {
         "viewer": {"login": "kurokeita"}, "repository": {"issue": issue}}});
     let mut scenario = poll_scenario(&issues, 0);
     let gh = scenario["gh"].as_array_mut().unwrap();
-    gh.push(serde_json::json!({
+    gh.push(json!({
         "args": ["api", "graphql", "-F", format!("number={TRIAGED}"), "-f", "owner=kurokeita",
                  "-f", "name=agents_farm", "-f", "operationName=OneIssue",
                  "-f", format!("query={ISSUES_QUERY}")],
@@ -889,9 +783,9 @@ fn triage_scenario(
         let number = TRIAGED.to_string();
         let mut args = vec!["issue", "edit", &number, "--repo", "kurokeita/agents_farm"];
         args.extend(write.split(' '));
-        gh.push(serde_json::json!({ "args": args }));
+        gh.push(json!({ "args": args }));
     }
-    scenario["claude"] = serde_json::json!({"replay": CLAUDE_RECORDING, "asks": false});
+    scenario["claude"] = json!({"replay": CLAUDE_RECORDING, "asks": false});
     scenario["claude"]
         .as_object_mut()
         .unwrap()
@@ -899,8 +793,8 @@ fn triage_scenario(
     scenario
 }
 
-fn done() -> serde_json::Value {
-    serde_json::json!({"structured_output": {"status": "done", "summary": "Tagged and briefed."}})
+fn done() -> Value {
+    json!({"structured_output": {"status": "done", "summary": "Tagged and briefed."}})
 }
 
 fn git(folder: &Path, args: &[&str]) -> String {
@@ -925,7 +819,7 @@ async fn wait_for(done: impl Fn() -> bool) {
         .expect("waited too long");
 }
 
-async fn read_to_stage_end(stream: &mut reqwest::Response) -> String {
+async fn read_to_stage_end(stream: &mut reqwest::Response) -> Vec<Value> {
     let mut seen = String::new();
     let reading = async {
         while !(seen.contains("\"stage-end\"") && seen.ends_with("\n\n")) {
@@ -936,13 +830,14 @@ async fn read_to_stage_end(stream: &mut reqwest::Response) -> String {
     tokio::time::timeout(Duration::from_secs(10), reading)
         .await
         .expect("the stage never ended");
-    seen
+    seen.split("\n\n")
+        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
 }
 
-async fn busy_farmhands(host: &Host) -> serde_json::Value {
-    let (_, snapshot) = read_events(&host.base, 1).await.remove(0);
-    let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
-    snapshot["farm"]["farmhands"]["busy"].clone()
+async fn busy_farmhands(host: &Host) -> Value {
+    snapshot_until(host, |_| true).await["farm"]["farmhands"]["busy"].clone()
 }
 
 struct TriageFarm {
@@ -953,7 +848,7 @@ struct TriageFarm {
 }
 
 impl TriageFarm {
-    async fn start(scenario: &serde_json::Value) -> TriageFarm {
+    async fn start(scenario: &Value) -> TriageFarm {
         let data = tempfile::tempdir().unwrap();
         let host = Host::start_with(data.path(), scenario.clone());
         let clone = add_this_repo(&host).await;
@@ -983,18 +878,12 @@ impl TriageFarm {
         }
     }
 
-    async fn plant(&self) -> (u16, serde_json::Value) {
+    async fn plant(&self) -> (u16, Value) {
         let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
-        send(
-            reqwest::Method::POST,
-            &self.host,
-            &path,
-            &serde_json::json!({}),
-        )
-        .await
+        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
     }
 
-    async fn until(&self, state: &str, active: bool) -> serde_json::Value {
+    async fn until(&self, state: &str, active: bool) -> Value {
         poll_until(&self.host, |poll| {
             item(poll, TRIAGED).is_some_and(|w| {
                 w["state"] == state && w["agentActive"] == active && w["pending"] == false
@@ -1003,8 +892,17 @@ impl TriageFarm {
         .await
     }
 
-    fn farmhand(waiting_on_dev: bool) -> serde_json::Value {
-        serde_json::json!([{"farmhand": 0, "project": 1, "workItem": TRIAGED,
+    /// With no question open, a farmhand that waits on the dev has a paused run.
+    async fn until_paused(&self) {
+        snapshot_until(&self.host, |s| {
+            s["farm"]["farmhands"]["busy"] == TriageFarm::farmhand(true)
+        })
+        .await;
+        self.until("triaging", true).await;
+    }
+
+    fn farmhand(waiting_on_dev: bool) -> Value {
+        json!([{"farmhand": 0, "project": 1, "workItem": TRIAGED,
             "waitingOnDev": waiting_on_dev, "planted": true}])
     }
 
@@ -1020,12 +918,12 @@ impl TriageFarm {
     }
 
     /// A farm whose planted agent writes `lines` and then ends done.
-    async fn asked(lines: &[serde_json::Value]) -> TriageFarm {
+    async fn asked(lines: &[Value]) -> TriageFarm {
         let scenario =
             |claude| triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
-        let farm = TriageFarm::start(&scenario(serde_json::json!({}))).await;
+        let farm = TriageFarm::start(&scenario(json!({}))).await;
         let replay = farm.host.fakes.path().join("replay");
-        let result = serde_json::json!({"type": "result", "subtype": "success"});
+        let result = json!({"type": "result", "subtype": "success"});
         let lines: Vec<_> = lines
             .iter()
             .chain([&result])
@@ -1033,60 +931,56 @@ impl TriageFarm {
             .collect();
         std::fs::write(&replay, lines.join("\n")).unwrap();
         farm.host.script(&scenario(
-            serde_json::json!({"replay": replay, "asks": true, "result": done()}),
+            json!({"replay": replay, "asks": true, "result": done()}),
         ));
         assert_eq!(farm.plant().await.0, 200);
         farm
     }
 
-    async fn inbox_of(&self, count: usize) -> Vec<serde_json::Value> {
-        let has_count = |s: &serde_json::Value| s["inbox"].as_array().unwrap().len() == count;
+    async fn inbox_of(&self, count: usize) -> Vec<Value> {
+        let has_count = |s: &Value| s["inbox"].as_array().unwrap().len() == count;
         let snapshot = snapshot_until(&self.host, has_count).await;
         snapshot["inbox"].as_array().unwrap().clone()
     }
 
-    async fn answer(&self, entry: &serde_json::Value, answers: &[&str]) -> u16 {
+    async fn answer(&self, entry: &Value, answers: &[&str]) -> u16 {
         answer(&self.host, entry, answers).await
     }
 
-    fn control_responses(&self) -> Vec<serde_json::Value> {
+    fn control_responses(&self) -> Vec<Value> {
         let stdin = self.host.calls("stdin");
         stdin[1..].iter().map(|c| c["stdin"].clone()).collect()
     }
 }
 
-async fn answer(host: &Host, entry: &serde_json::Value, answers: &[&str]) -> u16 {
+async fn answer(host: &Host, entry: &Value, answers: &[&str]) -> u16 {
     let path = format!("/api/inbox/{}/answer", entry["id"]);
-    let body = serde_json::json!({ "answers": answers });
+    let body = json!({ "answers": answers });
     send(reqwest::Method::POST, host, &path, &body).await.0
 }
 
-fn request(id: &str, tool: &str, input: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({"type": "control_request", "request_id": id,
+fn request(id: &str, tool: &str, input: &Value) -> Value {
+    json!({"type": "control_request", "request_id": id,
         "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}})
 }
 
-fn question(text: &str, multi_select: bool) -> serde_json::Value {
-    let option = |label| serde_json::json!({"label": label, "description": ""});
-    serde_json::json!({"question": text, "header": "Pick", "multiSelect": multi_select,
+fn question(text: &str, multi_select: bool) -> Value {
+    let option = |label| json!({"label": label, "description": ""});
+    json!({"question": text, "header": "Pick", "multiSelect": multi_select,
         "options": [option("One"), option("Two")]})
 }
 
-fn allowed(
-    request: &str,
-    input: &serde_json::Value,
-    answers: serde_json::Value,
-) -> serde_json::Value {
+fn allowed(request: &str, input: &Value, answers: Value) -> Value {
     let mut updated = input.clone();
     updated["answers"] = answers;
-    serde_json::json!({"type": "control_response", "response": {
+    json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": request,
         "response": {"behavior": "allow", "updatedInput": updated}}})
 }
 
 #[tokio::test]
 async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
-    let claude = serde_json::json!({"asks": true, "result": done()});
+    let claude = json!({"asks": true, "result": done()});
     let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
     let farm = TriageFarm::start(&scenario).await;
     farm.plant().await;
@@ -1097,7 +991,7 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
     assert!(entry["createdAt"].as_u64().unwrap() > 1_700_000_000_000);
     assert_eq!(
         *entry,
-        serde_json::json!({
+        json!({
             "id": entry["id"], "createdAt": entry["createdAt"],
             "kind": "question", "project": 1, "workItem": TRIAGED,
             "run": 1, "stage": "triage", "agent": 1,
@@ -1123,7 +1017,7 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
 
     farm.inbox_of(0).await;
     farm.until("needs-info", false).await;
-    let asked = serde_json::json!({"questions": [{
+    let asked = json!({"questions": [{
         "question": "Should the farewell say Bye or Goodbye?", "header": "Farewell",
         "options": entry["options"], "multiSelect": false}]});
     assert_eq!(
@@ -1131,7 +1025,7 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
         [allowed(
             "f742aa99-304e-449a-8e10-7bdad5473fc4",
             &asked,
-            serde_json::json!({"Should the farewell say Bye or Goodbye?": "Bye"})
+            json!({"Should the farewell say Bye or Goodbye?": "Bye"})
         )]
     );
     assert_eq!(farm.answer(entry, &["Bye"]).await, 404, "it closed");
@@ -1139,7 +1033,7 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
 
 #[tokio::test]
 async fn every_question_of_a_request_is_an_entry_and_one_response_answers_them_all() {
-    let input = serde_json::json!({"questions": [
+    let input = json!({"questions": [
         question("Which?", false), question("Which ones?", true), question("Why?", false)]});
     let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
 
@@ -1161,21 +1055,17 @@ async fn every_question_of_a_request_is_an_entry_and_one_response_answers_them_a
     assert_eq!(farm.answer(&entries[0], &["Two"]).await, 200);
 
     farm.until("needs-info", false).await;
-    let answers = serde_json::json!({
+    let answers = json!({
         "Which?": "Two", "Which ones?": "One, Two", "Why?": "Because I say so"});
     assert_eq!(farm.control_responses(), [allowed("ask", &input, answers)]);
 }
 
 #[tokio::test]
 async fn any_other_tool_and_an_unreadable_question_are_denied_and_the_run_goes_on() {
-    let command = serde_json::json!({"command": "rm -r build"});
+    let command = json!({"command": "rm -r build"});
     let farm = TriageFarm::asked(&[
         request("a", "Bash", &command),
-        request(
-            "b",
-            "AskUserQuestion",
-            &serde_json::json!({"questions": []}),
-        ),
+        request("b", "AskUserQuestion", &json!({"questions": []})),
     ])
     .await;
 
@@ -1197,8 +1087,8 @@ async fn any_other_tool_and_an_unreadable_question_are_denied_and_the_run_goes_o
 
 #[tokio::test]
 async fn a_result_does_not_end_the_stage_while_a_question_is_open() {
-    let input = serde_json::json!({"questions": [question("Which?", false)]});
-    let failed = serde_json::json!({"type": "result", "subtype": "error_during_execution"});
+    let input = json!({"questions": [question("Which?", false)]});
+    let failed = json!({"type": "result", "subtype": "error_during_execution"});
     let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input), failed]).await;
     let entries = farm.inbox_of(1).await;
     wait_for(|| {
@@ -1214,7 +1104,7 @@ async fn a_result_does_not_end_the_stage_while_a_question_is_open() {
 
 #[tokio::test]
 async fn a_question_closes_when_its_agent_dies() {
-    let input = serde_json::json!({"questions": [question("Which?", false)]});
+    let input = json!({"questions": [question("Which?", false)]});
     let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
     let entries = farm.inbox_of(1).await;
     let pid = farm.host.calls("claude")[0]["pid"].to_string();
@@ -1227,7 +1117,7 @@ async fn a_question_closes_when_its_agent_dies() {
 
 #[tokio::test]
 async fn an_open_question_is_stored_but_cannot_be_answered_after_a_restart() {
-    let input = serde_json::json!({"questions": [question("Which?", false)]});
+    let input = json!({"questions": [question("Which?", false)]});
     let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
     let entries = farm.inbox_of(1).await;
 
@@ -1235,7 +1125,7 @@ async fn an_open_question_is_stored_but_cannot_be_answered_after_a_restart() {
     let restarted = Host::start(farm.data.path());
 
     let snapshot = snapshot_until(&restarted, |_| true).await;
-    assert_eq!(snapshot["inbox"], serde_json::json!(entries));
+    assert_eq!(snapshot["inbox"], json!(entries));
     assert_eq!(answer(&restarted, &entries[0], &["One"]).await, 409);
 }
 
@@ -1251,7 +1141,7 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
     ] {
         let gate = tempfile::tempdir().unwrap();
         let until = gate.path().join("go");
-        let claude = serde_json::json!({"result": done(), "until": until});
+        let claude = json!({"result": done(), "until": until});
         let farm = TriageFarm::start(&triage_scenario(
             facts(&labels, &[]),
             &start_writes,
@@ -1270,7 +1160,7 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
 
         assert_eq!(status, 200, "{body}");
         let poll = farm.until("triaging", true).await;
-        assert_eq!(poll["plots"], serde_json::json!([TRIAGED]));
+        assert_eq!(poll["plots"], json!([TRIAGED]));
         assert_eq!(farm.host.tracker_writes(), start_writes);
         let (status, body) = farm.plant().await;
         assert_eq!(status, 409, "{body}");
@@ -1297,8 +1187,8 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
         std::fs::write(&until, "").unwrap();
         let poll = farm.until("ready-for-agent", false).await;
 
-        assert_eq!(poll["plots"], serde_json::json!([null]));
-        assert_eq!(busy_farmhands(&farm.host).await, serde_json::json!([]));
+        assert_eq!(poll["plots"], json!([null]));
+        assert_eq!(busy_farmhands(&farm.host).await, json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(!worktree.exists());
         assert_eq!(farm.host.tracker_writes(), start_writes, "the claim stays");
@@ -1308,17 +1198,13 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
 
 #[tokio::test]
 async fn the_agent_gets_the_spec_s_command_and_prompt() {
-    let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], serde_json::json!({}));
+    let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], json!({}));
     let farm = TriageFarm::start(&scenario).await;
     farm.plant().await;
     wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
 
     let spawn = &farm.host.calls("claude")[0];
-    assert_eq!(
-        spawn["nested"],
-        serde_json::Value::Null,
-        "CLAUDECODE is gone"
-    );
+    assert_eq!(spawn["nested"], Value::Null, "CLAUDECODE is gone");
     let args: Vec<&str> = spawn["claude"]
         .as_array()
         .unwrap()
@@ -1338,10 +1224,10 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
     assert_eq!(value("--output-format"), "stream-json");
     assert_eq!(value("--permission-prompt-tool"), "stdio");
     assert_eq!(value("--permission-mode"), "auto");
-    let settings: serde_json::Value = serde_json::from_str(value("--settings")).unwrap();
+    let settings: Value = serde_json::from_str(value("--settings")).unwrap();
     assert_eq!(
         settings,
-        serde_json::json!({"outputStyle": "Explanatory", "showThinkingSummaries": true})
+        json!({"outputStyle": "Explanatory", "showThinkingSummaries": true})
     );
     assert_eq!(value("--model"), "opus");
     assert_eq!(value("--session-id").len(), 36);
@@ -1381,7 +1267,7 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
     assert_eq!(log.lines().count(), recording.lines().count() - asked);
     assert_eq!(log.lines().next(), recording.lines().next());
     let outcome = std::fs::read_to_string(farm.run_file("agent-1.outcome.json")).unwrap();
-    let outcome: serde_json::Value = serde_json::from_str(&outcome).unwrap();
+    let outcome: Value = serde_json::from_str(&outcome).unwrap();
     assert_eq!(outcome["status"], "blocked");
     assert!(outcome["summary"].as_str().unwrap().starts_with("Dry run"));
 }
@@ -1396,16 +1282,16 @@ async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
         ),
     ] {
         let seed = facts(&["ready-for-human"], &[]);
-        let farm = TriageFarm::start(&triage_scenario(seed, &writes, serde_json::json!({}))).await;
+        let farm = TriageFarm::start(&triage_scenario(seed, &writes, json!({}))).await;
 
         let (status, body) = farm.plant().await;
 
         assert_eq!(status, 502, "{body}");
         assert!(body["error"].as_str().unwrap().contains("unscripted call"));
         let poll = farm.until("ready-for-human", false).await;
-        assert_eq!(poll["plots"], serde_json::json!([null]));
+        assert_eq!(poll["plots"], json!([null]));
         assert_eq!(farm.host.tracker_writes(), attempted);
-        assert_eq!(busy_farmhands(&farm.host).await, serde_json::json!([]));
+        assert_eq!(busy_farmhands(&farm.host).await, json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(farm.host.calls("claude").is_empty());
     }
@@ -1415,7 +1301,7 @@ async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
 async fn a_triage_with_no_ready_tag_releases_only_the_claim_the_run_made() {
     for (assignees, writes) in [(vec![], vec![CLAIM, RELEASE]), (vec!["kurokeita"], vec![])] {
         let seed = facts(&["needs-info"], &assignees);
-        let claude = serde_json::json!({"result": done()});
+        let claude = json!({"result": done()});
         let farm = TriageFarm::start(&triage_scenario(seed, &writes, claude)).await;
 
         let (status, body) = farm.plant().await;
@@ -1430,23 +1316,18 @@ async fn a_triage_with_no_ready_tag_releases_only_the_claim_the_run_made() {
 #[tokio::test]
 async fn a_stage_that_does_not_end_done_pauses_the_run() {
     for claude in [
-        serde_json::json!({}),
-        serde_json::json!({"result": {"structured_output": {"status": "failed", "summary": "x"}}}),
-        serde_json::json!({"result": {"structured_output": null}}),
-        serde_json::json!({"result": {"is_error": true}}),
-        serde_json::json!({"result": null, "exit": 1}),
+        json!({}),
+        json!({"result": {"structured_output": {"status": "failed", "summary": "x"}}}),
+        json!({"result": {"structured_output": null}}),
+        json!({"result": {"is_error": true}}),
+        json!({"result": null, "exit": 1}),
     ] {
         let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], claude.clone());
         let farm = TriageFarm::start(&scenario).await;
-        let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
-            .await
-            .unwrap();
 
         farm.plant().await;
 
-        read_to_stage_end(&mut stream).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        farm.until("triaging", true).await;
+        farm.until_paused().await;
         assert_eq!(
             farm.host.tracker_writes(),
             [CLAIM],
@@ -1467,7 +1348,7 @@ async fn a_stage_that_does_not_end_done_pauses_the_run() {
 
 #[tokio::test]
 async fn agent_events_reach_the_event_stream() {
-    let claude = serde_json::json!({"result": done()});
+    let claude = json!({"result": done()});
     let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
     let farm = TriageFarm::start(&scenario).await;
     let mut stream = reqwest::get(format!("{}/api/events", farm.host.base))
@@ -1476,12 +1357,7 @@ async fn agent_events_reach_the_event_stream() {
 
     farm.plant().await;
 
-    let events: Vec<serde_json::Value> = read_to_stage_end(&mut stream)
-        .await
-        .split("\n\n")
-        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
-        .filter_map(|data| serde_json::from_str(data).ok())
-        .collect();
+    let events = read_to_stage_end(&mut stream).await;
     assert_eq!(
         (
             &events[0]["project"],
@@ -1518,9 +1394,9 @@ async fn plant_refuses_what_triage_cannot_take() {
         facts(&["ready-for-agent"], &[]),
         facts(&[], &["someone"]),
         facts(&["needs-info"], &["someone"]),
-        serde_json::json!({"state": "CLOSED", "stateReason": "COMPLETED"}),
+        json!({"state": "CLOSED", "stateReason": "COMPLETED"}),
     ] {
-        let farm = TriageFarm::start(&triage_scenario(seed, &[], serde_json::json!({}))).await;
+        let farm = TriageFarm::start(&triage_scenario(seed, &[], json!({}))).await;
         let (status, body) = farm.plant().await;
         assert_eq!(status, 409, "{body}");
         assert!(farm.host.tracker_writes().is_empty());
@@ -1530,12 +1406,7 @@ async fn plant_refuses_what_triage_cannot_take() {
 
 #[tokio::test]
 async fn plant_refuses_a_request_another_site_can_send() {
-    let farm = TriageFarm::start(&triage_scenario(
-        facts(&[], &[]),
-        &[CLAIM],
-        serde_json::json!({}),
-    ))
-    .await;
+    let farm = TriageFarm::start(&triage_scenario(facts(&[], &[]), &[CLAIM], json!({}))).await;
     let path = format!("/api/projects/1/work-items/{TRIAGED}/triage");
     let res = reqwest::Client::new()
         .post(format!("{}{path}", farm.host.base))
@@ -1548,21 +1419,20 @@ async fn plant_refuses_a_request_another_site_can_send() {
 
 #[tokio::test]
 async fn a_claim_that_cannot_be_released_pauses_the_run() {
-    let claude = serde_json::json!({"result": done()});
+    let claude = json!({"result": done()});
     let farm = TriageFarm::start(&triage_scenario(facts(&[], &[]), &[CLAIM], claude)).await;
 
     assert_eq!(farm.plant().await.0, 200);
 
     wait_for(|| farm.host.tracker_writes() == [CLAIM, RELEASE]).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    farm.until("triaging", true).await;
+    farm.until_paused().await;
     assert_eq!(farm.worktrees(), 1);
 }
 
 #[tokio::test]
 async fn plant_replaces_a_leftover_worktree() {
     for registered in [true, false] {
-        let claude = serde_json::json!({"result": done()});
+        let claude = json!({"result": done()});
         let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
         let farm = TriageFarm::start(&scenario).await;
         let left = farm
@@ -1584,14 +1454,14 @@ async fn plant_replaces_a_leftover_worktree() {
     }
 }
 
-async fn transcript(host: &Host) -> (u16, serde_json::Value) {
+async fn transcript(host: &Host) -> (u16, Value) {
     let res = reqwest::get(format!("{}/api/agents/1/transcript", host.base))
         .await
         .unwrap();
     (res.status().as_u16(), res.json().await.unwrap())
 }
 
-fn lines_and_events(from: &[serde_json::Value]) -> Vec<(u64, serde_json::Value)> {
+fn lines_and_events(from: &[Value]) -> Vec<(u64, Value)> {
     from.iter()
         .filter(|e| e["event"]["type"] != "activity")
         .map(|e| (e["line"].as_u64().unwrap(), e["event"].clone()))
@@ -1600,7 +1470,7 @@ fn lines_and_events(from: &[serde_json::Value]) -> Vec<(u64, serde_json::Value)>
 
 #[tokio::test]
 async fn a_transcript_opened_late_holds_what_the_stream_carried() {
-    let claude = serde_json::json!({"result": done()});
+    let claude = json!({"result": done()});
     let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
     let farm = TriageFarm::start(&scenario).await;
     assert_eq!(transcript(&farm.host).await.0, 404);
@@ -1608,12 +1478,7 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
         .await
         .unwrap();
     farm.plant().await;
-    let live: Vec<serde_json::Value> = read_to_stage_end(&mut stream)
-        .await
-        .split("\n\n")
-        .filter_map(|block| block.strip_prefix("event: agent\ndata: "))
-        .map(|data| serde_json::from_str(data).unwrap())
-        .collect();
+    let live = read_to_stage_end(&mut stream).await;
 
     let (status, loaded) = transcript(&farm.host).await;
 
@@ -1628,12 +1493,12 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     assert_eq!(farm.plant().await.0, 200);
     farm.until("needs-info", false).await;
     let second = reqwest::get(format!("{}/api/agents/2/transcript", farm.host.base));
-    let second: serde_json::Value = second.await.unwrap().json().await.unwrap();
-    let run = |id: i64, last_event_at: &serde_json::Value| {
-        serde_json::json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
+    let second: Value = second.await.unwrap().json().await.unwrap();
+    let run = |id: i64, last_event_at: &Value| {
+        json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
             "lastEventAt": last_event_at})
     };
-    let runs = serde_json::json!({TRIAGED.to_string():
+    let runs = json!({TRIAGED.to_string():
         [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
     let poll = farm.until("needs-info", false).await;
     assert_eq!(poll["runs"], runs, "newest first");
@@ -1651,19 +1516,19 @@ async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_messa
     let folder = tempfile::tempdir().unwrap();
     let (replay, until) = (folder.path().join("replay"), folder.path().join("go"));
     let token = |text: &str| {
-        serde_json::json!({"type": "stream_event", "event": {
+        json!({"type": "stream_event", "event": {
             "type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
     };
     let lines = [
         token("Hel"),
         token("lo"),
-        serde_json::json!({"type": "assistant", "message": {"content": [
+        json!({"type": "assistant", "message": {"content": [
             {"type": "text", "text": "Hello"}]}}),
         token("Next"),
-        serde_json::json!({"type": "result", "subtype": "success"}),
+        json!({"type": "result", "subtype": "success"}),
     ];
     std::fs::write(&replay, lines.map(|l| l.to_string()).join("\n")).unwrap();
-    let claude = serde_json::json!({"replay": replay, "result": done(), "until": until});
+    let claude = json!({"replay": replay, "result": done(), "until": until});
     let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
     let farm = TriageFarm::start(&scenario).await;
     farm.plant().await;
@@ -1677,7 +1542,7 @@ async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_messa
 
     assert_eq!(
         loaded["events"],
-        serde_json::json!([
+        json!([
             {"line": 0, "event": {"type": "stage-start"}},
             {"line": 3, "event": {"type": "message", "role": "assistant", "text": "Hello"}},
             {"line": 4, "event": {"type": "text", "text": "Next"}},
@@ -1689,7 +1554,7 @@ async fn a_transcript_loaded_mid_message_keeps_only_the_tokens_of_the_open_messa
 
 #[tokio::test]
 async fn a_failed_stage_still_ends_in_its_transcript() {
-    let claude = serde_json::json!({"result": null, "exit": 1});
+    let claude = json!({"result": null, "exit": 1});
     let scenario = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], claude);
     let farm = TriageFarm::start(&scenario).await;
     farm.plant().await;
@@ -1706,7 +1571,7 @@ async fn a_failed_stage_still_ends_in_its_transcript() {
 async fn refresh_rereads_one_work_item_outside_the_polls() {
     let host_data = tempfile::tempdir().unwrap();
     let scenario = |facts, polls: i32| {
-        let mut scenario = triage_scenario(facts, &[], serde_json::json!({}));
+        let mut scenario = triage_scenario(facts, &[], json!({}));
         scenario["gh"][0]["exit"] = polls.into();
         scenario
     };
@@ -1723,7 +1588,7 @@ async fn refresh_rereads_one_work_item_outside_the_polls() {
     let refresh = |number: u64| {
         let path = format!("/api/projects/1/work-items/{number}/refresh");
         let host = &host;
-        async move { send(reqwest::Method::POST, host, &path, &serde_json::json!({})).await }
+        async move { send(reqwest::Method::POST, host, &path, &json!({})).await }
     };
     let (status, answer) = refresh(TRIAGED).await;
 
