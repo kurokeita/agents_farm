@@ -38,7 +38,8 @@ struct OneIssue {
 
 pub fn from_issue(json: &str) -> Result<Option<WorkItem>, serde_json::Error> {
     let page: Page<OneIssue> = serde_json::from_str(json)?;
-    Ok(derive(page.data.repository.issue, &page.data.viewer.login))
+    let me = &page.data.viewer.login;
+    Ok(page.data.repository.issue.work_item(me))
 }
 
 /// Parses the `--slurp` output of the poll query, an array of pages, into work items.
@@ -51,7 +52,7 @@ pub fn from_pages(json: &str) -> Result<Vec<WorkItem>, serde_json::Error> {
     Ok(pages
         .into_iter()
         .flat_map(|p| p.data.repository.issues.nodes)
-        .filter_map(|issue| derive(issue, &me))
+        .filter_map(|issue| issue.work_item(&me))
         .collect())
 }
 
@@ -70,11 +71,13 @@ struct Account {
     login: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 struct PullRequest {
     is_draft: bool,
     state: String,
+    /// Names the repository too, which need not be the tracker's.
+    url: String,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -91,7 +94,27 @@ pub enum State {
     Done,
 }
 
-const READY_TAGS: [&str; 2] = ["ready-for-agent", "ready-for-human"];
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    ReadyForAgent,
+    ReadyForHuman,
+    New,
+    Publish,
+    Unpublish,
+    SendBack,
+}
+
+pub const READY_FOR_AGENT: &str = "ready-for-agent";
+pub const READY_FOR_HUMAN: &str = "ready-for-human";
+const READY_TAGS: [&str; 2] = [READY_FOR_AGENT, READY_FOR_HUMAN];
+/// But for `wontfix`: a work item with that one is Hidden.
+const TRIAGE_TAGS: [&str; 4] = [
+    "needs-triage",
+    "needs-info",
+    READY_FOR_AGENT,
+    READY_FOR_HUMAN,
+];
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -107,20 +130,78 @@ pub struct WorkItem {
     pub number: i64,
     pub title: String,
     pub url: String,
+    kind: String,
     // shortcut: every snapshot carries every body; load it on its own once a project's snapshot is slow.
     body: String,
+    body_format: Format,
     labels: Vec<String>,
     assignees: Vec<String>,
     state: State,
     pub owner: Owner,
     agent_active: bool,
     pending: bool,
+    /// Of a GitHub work item only.
+    #[serde(skip)]
+    open_pull_requests: Vec<PullRequest>,
 }
 
 impl WorkItem {
+    pub fn has_label(&self, name: &str) -> bool {
+        self.labels.iter().any(|l| l == name)
+    }
+
     pub fn ready_tags(&self) -> Vec<&str> {
-        let is_set = |tag: &&str| self.labels.iter().any(|l| l == tag);
+        let is_set = |tag: &&str| self.has_label(tag);
         READY_TAGS.into_iter().filter(is_set).collect()
+    }
+
+    pub fn triage_tags_besides(&self, kept: &str) -> Vec<&str> {
+        let goes = |tag: &&str| *tag != kept && self.has_label(tag);
+        TRIAGE_TAGS.into_iter().filter(goes).collect()
+    }
+
+    /// The links of the drafts, or of the published ones.
+    pub fn open_pull_requests(&self, drafts: bool) -> impl Iterator<Item = &str> {
+        let wanted = self
+            .open_pull_requests
+            .iter()
+            .filter(move |pr| pr.is_draft == drafts);
+        wanted.map(|pr| pr.url.as_str())
+    }
+
+    /// Where a move takes the work item, from tracker facts alone. `None` when it does not apply.
+    pub fn target_of(&self, action: Action) -> Option<State> {
+        if self.owner == Owner::Other {
+            return None;
+        }
+        Some(match (action, self.state) {
+            (Action::ReadyForAgent, State::New | State::NeedsInfo | State::ReadyForHuman) => {
+                State::ReadyForAgent
+            }
+            (Action::ReadyForHuman, State::New | State::NeedsInfo | State::ReadyForAgent) => {
+                State::ReadyForHuman
+            }
+            (Action::New, State::ReadyForAgent | State::ReadyForHuman) => {
+                self.with_no_ready_tag(self.assignees.len())
+            }
+            (Action::Publish, State::Drafted) => State::ReadyForMerge,
+            (Action::Unpublish, State::ReadyForMerge) => State::Drafted,
+            (Action::SendBack, State::Working | State::NeedsInfo) if self.owner == Owner::Mine => {
+                self.with_no_ready_tag(self.assignees.len() - 1)
+            }
+            _ => return None,
+        })
+    }
+
+    fn with_no_ready_tag(&self, assignees: usize) -> State {
+        state_with_no_ready_tag(self.has_label("needs-info"), assignees > 0)
+    }
+
+    /// Shows a move whose tracker writes are still on their way. `None` before its target is known.
+    pub fn moving_to(mut self, target: Option<State>) -> WorkItem {
+        self.pending = true;
+        self.state = target.unwrap_or(self.state);
+        self
     }
 
     pub fn can_be_triaged(&self) -> bool {
@@ -141,11 +222,7 @@ impl WorkItem {
 
     /// The `{kind}` of a branch name. GitHub knows no kind but Issue, so the `bug` label decides.
     pub fn branch_kind(&self) -> &'static str {
-        if self.labels.iter().any(|l| l == "bug") {
-            "fix"
-        } else {
-            "feat"
-        }
+        if self.has_label("bug") { "fix" } else { "feat" }
     }
 
     /// Rows 4 and 5 of the rule list. Rows 0 to 3 are hard evidence and come first. `pending` and
@@ -180,63 +257,129 @@ pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
         .collect()
 }
 
-/// The rule list for GitHub, rows 0 to 3 and 6 to 10. `with_run` adds rows 4 and 5.
-/// `None` is Hidden: the work item appears nowhere.
-fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
-    let labels: Vec<String> = issue.labels.nodes.into_iter().map(|l| l.name).collect();
-    let assignees: Vec<String> = issue.assignees.nodes.into_iter().map(|a| a.login).collect();
-    let tagged = |tag: &str| labels.iter().any(|l| l == tag);
-    let closed = issue.state == "CLOSED";
-    let open_prs: Vec<&PullRequest> = issue
-        .closed_by_pull_requests_references
-        .nodes
-        .iter()
-        .filter(|pr| pr.state == "OPEN")
-        .collect();
-    let hidden = tagged("wontfix")
-        || (closed
-            && matches!(
-                issue.state_reason.as_deref(),
-                Some("NOT_PLANNED" | "DUPLICATE")
-            ));
-    if hidden {
-        return None;
-    }
-    let state = if closed {
-        State::Done
-    } else if open_prs.iter().any(|pr| pr.is_draft) {
-        State::Drafted
-    } else if !open_prs.is_empty() {
-        State::ReadyForMerge
-    } else if tagged("ready-for-human") {
-        State::ReadyForHuman
-    } else if tagged("ready-for-agent") {
-        State::ReadyForAgent
-    } else if tagged("needs-info") {
+/// Rows 8 to 10 of the rule list.
+fn state_with_no_ready_tag(needs_info: bool, in_progress: bool) -> State {
+    if needs_info {
         State::NeedsInfo
-    } else if !assignees.is_empty() {
+    } else if in_progress {
         State::Working
     } else {
         State::New
-    };
-    let owner = if assignees.iter().any(|a| a == me) {
-        Owner::Mine
-    } else if assignees.is_empty() {
-        Owner::Unassigned
+    }
+}
+
+/// Where the tracker says a work item is, spelled as Azure DevOps spells its state categories.
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+pub enum Category {
+    Proposed,
+    InProgress,
+    Resolved,
+    Completed,
+    Removed,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Markdown,
+    Html,
+}
+
+/// What a tracker says about one work item, in the terms of the rule list.
+pub struct Facts {
+    pub number: i64,
+    pub title: String,
+    pub url: String,
+    pub kind: String,
+    pub body: String,
+    pub body_format: Format,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub owner: Owner,
+    pub category: Category,
+    /// Whether it is a draft, for each open linked pull request.
+    pub open_drafts: Vec<bool>,
+}
+
+impl Issue {
+    fn work_item(self, me: &str) -> Option<WorkItem> {
+        let mut open_pull_requests = self.closed_by_pull_requests_references.nodes.clone();
+        open_pull_requests.retain(|pr| pr.state == "OPEN");
+        derive(self.facts(me)).map(|item| WorkItem {
+            open_pull_requests,
+            ..item
+        })
+    }
+
+    fn facts(self, me: &str) -> Facts {
+        let assignees: Vec<String> = self.assignees.nodes.into_iter().map(|a| a.login).collect();
+        let category = match (self.state.as_str(), self.state_reason.as_deref()) {
+            ("CLOSED", Some("NOT_PLANNED" | "DUPLICATE")) => Category::Removed,
+            ("CLOSED", _) => Category::Completed,
+            _ if assignees.is_empty() => Category::Proposed,
+            _ => Category::InProgress,
+        };
+        let owner = if assignees.iter().any(|a| a == me) {
+            Owner::Mine
+        } else if assignees.is_empty() {
+            Owner::Unassigned
+        } else {
+            Owner::Other
+        };
+        let pull_requests = self.closed_by_pull_requests_references.nodes.into_iter();
+        Facts {
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            kind: "Issue".into(),
+            body: self.body,
+            body_format: Format::Markdown,
+            labels: self.labels.nodes.into_iter().map(|l| l.name).collect(),
+            assignees,
+            owner,
+            category,
+            open_drafts: pull_requests
+                .filter(|pr| pr.state == "OPEN")
+                .map(|pr| pr.is_draft)
+                .collect(),
+        }
+    }
+}
+
+/// The rule list, rows 0 to 3 and 6 to 10. `with_run` adds rows 4 and 5.
+/// `None` is Hidden: the work item appears nowhere.
+pub fn derive(facts: Facts) -> Option<WorkItem> {
+    let tagged = |tag: &str| facts.labels.iter().any(|l| l == tag);
+    if tagged("wontfix") || facts.category == Category::Removed {
+        return None;
+    }
+    let state = if facts.category == Category::Completed {
+        State::Done
+    } else if facts.open_drafts.contains(&true) {
+        State::Drafted
+    } else if !facts.open_drafts.is_empty() {
+        State::ReadyForMerge
+    } else if tagged(READY_FOR_HUMAN) {
+        State::ReadyForHuman
+    } else if tagged(READY_FOR_AGENT) {
+        State::ReadyForAgent
     } else {
-        Owner::Other
+        state_with_no_ready_tag(tagged("needs-info"), facts.category != Category::Proposed)
     };
     Some(WorkItem {
-        number: issue.number,
-        title: issue.title,
-        url: issue.url,
-        body: issue.body,
+        number: facts.number,
+        title: facts.title,
+        url: facts.url,
+        kind: facts.kind,
+        body: facts.body,
+        body_format: facts.body_format,
         agent_active: false,
         pending: false,
-        labels,
-        assignees,
+        labels: facts.labels,
+        assignees: facts.assignees,
         state,
-        owner,
+        owner: facts.owner,
+        open_pull_requests: vec![],
     })
 }
 
@@ -258,7 +401,8 @@ mod tests {
             "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
             "assignees": {"nodes": assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
             "closedByPullRequestsReferences": {"nodes": prs.iter()
-                .map(|(draft, state)| json!({"isDraft": draft, "state": state}))
+                .map(|(draft, state)| json!({"isDraft": draft, "state": state,
+                    "url": "https://github.com/o/r/pull/8"}))
                 .collect::<Vec<_>>()},
         }))
         .unwrap()
@@ -269,7 +413,7 @@ mod tests {
     }
 
     fn state(issue: Issue) -> Option<State> {
-        derive(issue, "me").map(|w| w.state)
+        derive(issue.facts("me")).map(|w| w.state)
     }
 
     #[test]
@@ -317,7 +461,9 @@ mod tests {
     fn rows_4_and_5_a_run_beats_tags_and_assignees_but_not_hard_evidence() {
         for of_run in [State::Working, State::Triaging] {
             let with_run = |issue: Issue| {
-                let item = derive(issue, "me").unwrap().with_run(None, Some(of_run));
+                let item = derive(issue.facts("me"))
+                    .unwrap()
+                    .with_run(None, Some(of_run));
                 assert!(item.agent_active);
                 item.state
             };
@@ -335,8 +481,36 @@ mod tests {
     }
 
     #[test]
+    fn a_move_leads_where_the_rule_list_puts_what_is_left() {
+        let target = |labels: &[&str], assignees: &[&str], action| {
+            let item = open(labels, assignees, &[]).work_item("me").unwrap();
+            item.target_of(action)
+        };
+        let ready = "ready-for-agent";
+        assert_eq!(target(&[ready], &[], Action::New), Some(State::New));
+        assert_eq!(target(&[ready], &["me"], Action::New), Some(State::Working));
+        assert_eq!(
+            target(&[ready, "needs-info"], &[], Action::New),
+            Some(State::NeedsInfo)
+        );
+        assert_eq!(target(&[], &["me"], Action::SendBack), Some(State::New));
+        assert_eq!(
+            target(&["needs-info"], &["me"], Action::SendBack),
+            Some(State::NeedsInfo)
+        );
+        assert_eq!(
+            target(&[], &["me", "octocat"], Action::SendBack),
+            Some(State::Working)
+        );
+    }
+
+    #[test]
     fn a_bug_gets_a_fix_branch_and_anything_else_a_feat_branch() {
-        let kind = |labels| derive(open(labels, &[], &[]), "me").unwrap().branch_kind();
+        let kind = |labels| {
+            derive(open(labels, &[], &[]).facts("me"))
+                .unwrap()
+                .branch_kind()
+        };
         assert_eq!(kind(&["bug", "ready-for-agent"]), "fix");
         assert_eq!(kind(&["enhancement"]), "feat");
     }
@@ -444,7 +618,8 @@ mod tests {
 
     #[test]
     fn ownership_is_mine_unassigned_or_other() {
-        let owner = |assignees: &[&str]| derive(open(&[], assignees, &[]), "me").unwrap().owner;
+        let owner =
+            |assignees: &[&str]| derive(open(&[], assignees, &[]).facts("me")).unwrap().owner;
         assert_eq!(owner(&[]), Owner::Unassigned);
         assert_eq!(owner(&["someone"]), Owner::Other);
         assert_eq!(owner(&["someone", "me"]), Owner::Mine);

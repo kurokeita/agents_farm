@@ -121,7 +121,9 @@ export function plotViews(
 			return {
 				step: null,
 				title: `#${number}`,
-				state: "Waiting for the tracker",
+				state: item?.pending
+					? "Writing to tracker…"
+					: "Waiting for the tracker",
 				faded: false,
 				waitingOnDev,
 			};

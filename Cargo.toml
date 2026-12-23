@@ -6,6 +6,7 @@ license = "AGPL-3.0-only"
 
 [dependencies]
 axum = "0.8"
+percent-encoding = "2.3.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 serde = { version = "1.0.230", features = ["derive"] }

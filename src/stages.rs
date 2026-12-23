@@ -224,7 +224,7 @@ Never do any of these, by any command:
 4. {push_elsewhere}
 5. Delete a remote branch.
 6. Resolve a review thread.
-7. Publish a pull request.
+7. Publish a pull request, or turn a published one back into a draft.
 Also write no comment, review or reply on a pull request.
 "
     )

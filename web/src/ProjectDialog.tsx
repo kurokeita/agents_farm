@@ -14,6 +14,12 @@ const TRACKERS = [
 	{ value: "github", label: "GitHub" },
 ] as const;
 
+const ITERATIONS = [
+	{ value: "current", label: "The team's current iteration" },
+	{ value: "under", label: "A fixed iteration path" },
+	{ value: "any", label: "Any iteration" },
+] as const;
+
 type Props = {
 	open: boolean;
 	project?: Project;
@@ -49,17 +55,56 @@ function TextField(props: {
 	label: string;
 	value: string;
 	onChange: (value: string) => void;
+	optional?: boolean;
 }) {
 	return (
 		<Field.Root className="field">
 			<Field.Label>{props.label}</Field.Label>
 			<Field.Control
 				className="pixel-input"
-				required
+				required={!props.optional}
 				value={props.value}
 				onChange={(e) => props.onChange(e.target.value)}
 			/>
 		</Field.Root>
+	);
+}
+
+function SelectField<T extends string>(props: {
+	label: string;
+	options: readonly { value: T; label: string }[];
+	value: T;
+	onChange: (value: T) => void;
+}) {
+	const label = useId();
+	return (
+		<div className="field">
+			<span id={label}>{props.label}</span>
+			<Select.Root
+				items={props.options}
+				value={props.value}
+				onValueChange={(v) => v && props.onChange(v)}
+			>
+				<Select.Trigger className="pixel-button" aria-labelledby={label}>
+					<Select.Value />
+				</Select.Trigger>
+				<Select.Portal>
+					<Select.Positioner>
+						<Select.Popup className="pixel-popup">
+							{props.options.map((option) => (
+								<Select.Item
+									key={option.value}
+									value={option.value}
+									className="pixel-option"
+								>
+									<Select.ItemText>{option.label}</Select.ItemText>
+								</Select.Item>
+							))}
+						</Select.Popup>
+					</Select.Positioner>
+				</Select.Portal>
+			</Select.Root>
+		</div>
 	);
 }
 
@@ -121,8 +166,17 @@ function ProjectForm({
 }) {
 	const [savedId, setSavedId] = useState(project?.id);
 	const [name, setName] = useState(project?.name ?? "");
-	const [tracker, setTracker] = useState<string>(project?.tracker ?? "github");
+	const [tracker, setTracker] = useState(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");
+	const [areaPath, setAreaPath] = useState(project?.areaPath ?? "");
+	const saved = project?.iteration ?? "current";
+	const [iteration, setIteration] = useState(
+		typeof saved === "object" ? "under" : saved,
+	);
+	const [iterationPath, setIterationPath] = useState(
+		typeof saved === "object" ? saved.under : "",
+	);
+	const [team, setTeam] = useState(project?.team ?? "");
 	const [clonePath, setClonePath] = useState(project?.clonePath ?? "");
 	const [gateCommands, setGateCommands] = useState(
 		project?.qualityGateCommands.join("\n") ?? "",
@@ -135,7 +189,6 @@ function ProjectForm({
 	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
-	const trackerLabel = useId();
 
 	async function save(event: FormEvent) {
 		event.preventDefault();
@@ -152,6 +205,12 @@ function ProjectForm({
 				name,
 				tracker,
 				trackerUrl,
+				...(tracker === "azure_devops" && {
+					areaPath,
+					iteration:
+						iteration === "under" ? { under: iterationPath } : iteration,
+					team,
+				}),
 				clonePath,
 				qualityGateCommands: gateCommands.split("\n"),
 				branchNameTemplate,
@@ -178,41 +237,47 @@ function ProjectForm({
 		<form className="project-form" onSubmit={save}>
 			<Dialog.Title>{project ? "Edit project" : "Add project"}</Dialog.Title>
 			<TextField label="Name" value={name} onChange={setName} />
-			<div className="field">
-				<span id={trackerLabel}>Tracker</span>
-				<Select.Root
-					items={TRACKERS}
-					value={tracker}
-					onValueChange={(v) => v && setTracker(v)}
-				>
-					<Select.Trigger
-						className="pixel-button"
-						aria-labelledby={trackerLabel}
-					>
-						<Select.Value />
-					</Select.Trigger>
-					<Select.Portal>
-						<Select.Positioner>
-							<Select.Popup className="pixel-popup">
-								{TRACKERS.map((t) => (
-									<Select.Item
-										key={t.value}
-										value={t.value}
-										className="pixel-option"
-									>
-										<Select.ItemText>{t.label}</Select.ItemText>
-									</Select.Item>
-								))}
-							</Select.Popup>
-						</Select.Positioner>
-					</Select.Portal>
-				</Select.Root>
-			</div>
+			<SelectField
+				label="Tracker"
+				options={TRACKERS}
+				value={tracker}
+				onChange={setTracker}
+			/>
 			<TextField
 				label="Tracker URL"
 				value={trackerUrl}
 				onChange={setTrackerUrl}
 			/>
+			{tracker === "azure_devops" && (
+				<>
+					<TextField
+						label="Area path"
+						value={areaPath}
+						onChange={setAreaPath}
+					/>
+					<SelectField
+						label="Iteration"
+						options={ITERATIONS}
+						value={iteration}
+						onChange={setIteration}
+					/>
+					{iteration === "current" && (
+						<TextField
+							label="Team (empty for the default team)"
+							value={team}
+							onChange={setTeam}
+							optional
+						/>
+					)}
+					{iteration === "under" && (
+						<TextField
+							label="Iteration path"
+							value={iterationPath}
+							onChange={setIterationPath}
+						/>
+					)}
+				</>
+			)}
 			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
 			<Field.Root className="field">
 				<Field.Label>Quality gate commands (one per line)</Field.Label>

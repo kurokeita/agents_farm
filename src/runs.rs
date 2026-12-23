@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::agent::{self, Spawn};
 use crate::branch;
 use crate::inbox::{self, Asker, RUN_FINISHED};
-use crate::poll::{self, PollResult, Tracker};
+use crate::poll::{self, PollResult, Repo, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
     AppState, FARMHAND_LIMIT, Failure, Project, Settings, host_and_path, refuse, run_command,
@@ -65,7 +65,7 @@ pub const RUNS_BY_TRACKER: &str = "
 /// Narrows the runs of project `?1` to those of the Tracker URL it has now.
 const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
-const RELEASE: &[&str] = &["--remove-assignee", "@me"];
+pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
 
 /// A run start whose tracker writes are still on their way.
 #[derive(Clone, Copy)]
@@ -85,7 +85,7 @@ struct Run {
     branch: Option<String>,
     /// With the tracker and the settings that the run started with.
     project: Project,
-    tracker: Tracker,
+    tracker: Repo,
     number: i64,
     claimed: bool,
     worktree: PathBuf,
@@ -213,6 +213,15 @@ impl AppState {
             || self.unfinished_runs(project_id).contains_key(&number)
         {
             let message = format!("#{number} already has an unfinished run");
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
+        if self
+            .moving
+            .lock()
+            .unwrap()
+            .contains_key(&(project_id, number))
+        {
+            let message = format!("#{number} is being moved");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         let mut freed = self.freed_farmhands.lock().unwrap();
@@ -402,7 +411,7 @@ impl AppState {
         // A run from before these columns has neither.
         project.clone_path = clone_path.unwrap_or(project.clone_path);
         project.repo_url = repo_url.unwrap_or(project.repo_url);
-        let tracker = Tracker::of(&project.tracker_url).ok()?;
+        let tracker = Repo::of(&project.tracker_url)?;
         Some(Run {
             id,
             stage,
@@ -526,11 +535,11 @@ fn new_session_id(db: &Connection) -> rusqlite::Result<String> {
 fn worktree_of(
     state: &AppState,
     project: i64,
-    tracker: &Tracker,
+    tracker: &Repo,
     number: i64,
     stage: Stage,
 ) -> PathBuf {
-    let repo = tracker.repo().replace('/', "_");
+    let repo = tracker.path().replace('/', "_");
     let kind = if stage == Stage::Triage {
         "triage"
     } else {
@@ -636,6 +645,23 @@ pub async fn work(
     start_run(state, project_id, number, Stage::Verify).await
 }
 
+/// The tracker of a project that the factory can write to, or why it cannot do `what`.
+pub fn writable(project: &Project, what: &str) -> Result<Repo, Failure> {
+    match Tracker::of(project) {
+        Some(Tracker::GitHub(repo)) => Ok(repo),
+        Some(Tracker::AzureDevOps(_)) => {
+            let message = format!(
+                "The factory only reads Azure DevOps so far, so it cannot {what} this work item"
+            );
+            Err(refuse(StatusCode::CONFLICT, message))
+        }
+        None => {
+            let message = "unreadable tracker URL";
+            Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message))
+        }
+    }
+}
+
 async fn start_run(
     state: Arc<AppState>,
     project_id: i64,
@@ -645,8 +671,7 @@ async fn start_run(
     let project = state
         .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
-    let tracker = Tracker::of(&project.tracker_url)
-        .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let tracker = writable(&project, "start a run on")?;
     let planting = state.take_farmhand(project_id, number, stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let start = tokio::spawn(async move {
@@ -674,7 +699,7 @@ async fn start_run(
 async fn prepare_run(
     state: &AppState,
     project: Project,
-    tracker: Tracker,
+    tracker: Repo,
     number: i64,
     stage: Stage,
     planting: Planting,
@@ -766,7 +791,7 @@ async fn branch_name(project: &Project, item: &WorkItem) -> Result<String, Strin
 }
 
 fn stage_prompt(state: &AppState, run: &Run) -> String {
-    let (tracker, issue_url) = (run.tracker.repo(), run.issue_url());
+    let (tracker, issue_url) = (run.tracker.path(), run.issue_url());
     let Some(branch) = &run.branch else {
         return stages::triage_prompt(run.number, &tracker, &issue_url);
     };
@@ -916,17 +941,7 @@ async fn wind_up(state: &AppState, run: &Run, stopped: bool) -> Result<(), Strin
 
 /// Brings in what the run changed on the tracker, ahead of the next poll.
 async fn reread(state: &AppState, run: &Run) {
-    let number = run.number;
-    match run.tracker.read_issue(number).await {
-        Ok(item) => poll::replace(
-            state,
-            run.project.id,
-            &run.project.tracker_url,
-            number,
-            item,
-        ),
-        Err(e) => eprintln!("could not read #{number} after run {}: {e}", run.id),
-    }
+    poll::reread(state, run.project.id, &run.tracker, run.number).await;
 }
 
 async fn has_ready_tag(run: &Run) -> Result<bool, String> {

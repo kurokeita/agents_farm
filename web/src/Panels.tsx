@@ -3,7 +3,8 @@ import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
-import { postCommand, type WorkItem } from "./store";
+import { MoveMenu } from "./MoveMenu";
+import { type MoveAction, postCommand, type WorkItem } from "./store";
 
 const SEED_GROUPS = [
 	{ state: "new", label: "New", plant: "Plant…" },
@@ -159,12 +160,14 @@ export function SeedBag({
 	onOpenItem,
 	error,
 	onError,
+	onMove,
 	...props
 }: PanelProps & {
 	projectId: number | undefined;
-	/** Of the last Plant. The caller holds it, since a Plant can fail after the bag is closed. */
+	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
+	onMove: (number: number, action: MoveAction) => void;
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
 
@@ -172,7 +175,7 @@ export function SeedBag({
 		setAsking(undefined);
 		onError(undefined);
 		const failure = await postCommand(projectId, seed.number, command);
-		if (failure) onError(`#${seed.number}: ${failure}`);
+		if (failure) onError(`Plant failed. #${seed.number}: ${failure}`);
 	}
 
 	function plantSeed(seed: WorkItem) {
@@ -201,16 +204,24 @@ export function SeedBag({
 							<ul className="cards">
 								{seeds.map((seed) => (
 									<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
-										{seed.owner === "other" ? (
+										{seed.owner === "other" && (
 											<small>Not yours to plant</small>
-										) : (
-											<Button
-												className="pixel-button go tiny"
-												aria-label={`${plant} #${seed.number}`}
-												onClick={() => plantSeed(seed)}
-											>
-												{plant}
-											</Button>
+										)}
+										{seed.pending && <small>Writing to tracker…</small>}
+										{seed.owner !== "other" && !seed.pending && (
+											<span ref={passFocusOn} className="card-actions">
+												<Button
+													className="pixel-button go tiny"
+													aria-label={`${plant} #${seed.number}`}
+													onClick={() => plantSeed(seed)}
+												>
+													{plant}
+												</Button>
+												<MoveMenu
+													item={seed}
+													onMove={(action) => onMove(seed.number, action)}
+												/>
+											</span>
 										)}
 									</Card>
 								))}
