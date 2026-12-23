@@ -20,6 +20,7 @@ mod azure;
 mod branch;
 mod folders;
 mod inbox;
+mod moves;
 mod plots;
 mod poll;
 mod processes;
@@ -162,6 +163,10 @@ async fn main() {
         .route(
             "/api/projects/{id}/work-items/{number}/refresh",
             post(poll::refresh_one),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/move",
+            post(moves::make),
         )
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))

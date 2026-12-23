@@ -227,14 +227,22 @@ export async function request<T>(
 
 export type StartCommand = "triage" | "work";
 
+export type MoveAction =
+	| "ready-for-agent"
+	| "ready-for-human"
+	| "new"
+	| "publish"
+	| "unpublish"
+	| "send-back";
+
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: StartCommand | "refresh",
-	settings?: RunSettings,
+	command: StartCommand | "refresh" | "move",
+	data: RunSettings | { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
-	return (await request(url, "POST", settings ?? {})).error;
+	return (await request(url, "POST", data)).error;
 }
 
 export const commandRun = async (

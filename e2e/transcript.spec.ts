@@ -157,6 +157,21 @@ test("the run settings that Start work opens lie above the detail pane", async (
 	await expect(pane).toBeVisible();
 });
 
+test("the Move to menu and its confirm open above the detail pane", async ({
+	page,
+}) => {
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const trigger = page.getByRole("button", { name: "Move to… #7" });
+	await trigger.click();
+	await page.getByRole("menuitem", { name: "Send back to the bag" }).click();
+	const confirm = page.getByRole("dialog", {
+		name: "Send #7 back to the bag?",
+	});
+	await confirm.getByRole("button", { name: "Cancel" }).click();
+	await expect(confirm).toBeHidden();
+	await expect(trigger).toBeFocused();
+});
+
 test("the live transcript stays pinned to its end while the last message grows", async ({
 	page,
 }) => {

@@ -120,12 +120,18 @@ function openInbox(count: number) {
 	return screen.getByRole("dialog", { name: "Inbox" });
 }
 
-test("the tab title counts the open entries, and has no count at zero", () => {
+test("the tab title counts the open entries and names the project on screen", () => {
 	show([farewell, greeting]);
-	expect(document.title).toBe("(2) agents_farm");
+	expect(document.title).toBe("(2) Agents Farm ● Widgets");
 	act(() => useFarm.setState({ inbox: [] }));
-	expect(document.title).toBe("agents_farm");
+	expect(document.title).toBe("Agents Farm ● Widgets");
 	expect(openInbox(0)).toHaveTextContent("Nothing waits on you.");
+	act(() => useFarm.setState({ path: "/projects/2" }));
+	expect(document.title).toBe("Agents Farm ● Gadgets");
+	act(() =>
+		useFarm.setState(({ farm }) => ({ farm: { ...farm, projects: [] } })),
+	);
+	expect(document.title).toBe("Agents Farm");
 });
 
 test("the panel lists the questions of every project in the order they came", () => {

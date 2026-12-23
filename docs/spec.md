@@ -397,14 +397,11 @@ Side effects the factory must expect:
 - `gh issue edit N --add-assignee "@me"` assigns the dev, and `--remove-assignee "@me"` unassigns.
 - An issue holds up to 10 assignees. Adding one does not replace the others.
 - Labels are separate objects, added and removed one by one with `--add-label` and `--remove-label`.
-- `gh label create "<name>" --force` creates a label, or updates it when it exists.
+- `gh label create "<name>"` creates a label and fails when it exists. With `--force` it changes the color and description of an existing one, so the host never uses that.
+- Adding a label that the repo lacks fails. `gh issue edit` sends the added labels, the removed labels and the assignees as separate API calls at the same time, so with several flags it can half succeed. Both were read in the source of `gh` 2.108.0 on 2026-12-23. The host therefore gives each `gh issue edit` one flag.
 - The factory creates a triage label the repo lacks the first time a command sets it, then sets it. Nobody creates the labels ahead of time.
 - There is no atomic claim. GitHub has no compare-and-set for assignees or labels, and conditional requests are not supported for writes.
 - GitHub asks for at least one second between mutating requests.
-
-**Unverified:** whether adding a label that does not exist in the repo creates it or fails.
-
-**Unverified:** whether `gh issue edit` with several flags is one API call or several. If several, a failure can leave a half-applied write.
 
 ### GitHub: pull requests
 
@@ -427,8 +424,9 @@ Draft state:
 - `gh pr create --draft` opens a draft. `gh pr ready P` publishes it, and `gh pr ready P --undo` returns it to draft.
 - Draft pull requests depend on the plan: public repos on Free, public and private repos on Team and Enterprise Cloud.
 - A draft pull request cannot be merged.
+- `gh pr ready` takes the link of a pull request, which names its repository too. The poll reads that link with the state and the draft flag.
 
-**Unverified:** that a published pull request goes back to draft through the CLI; the command is read from help output and was not run.
+**Unverified:** that a published pull request goes back to draft through the CLI; the command is read from the source of `gh` and was not run.
 
 Review threads and the clip:
 
@@ -618,10 +616,13 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 | - | - | - |
 | Publish | Drafted | Publishes every draft pull request of the work item. The confirm exists because publishing notifies reviewers and that cannot be taken back. |
 | Un-publish | Ready-for-merge | Turns every open pull request of the work item back into a draft. |
-| Send back to the bag | A Working item, or a Needs-info item the tracker reports in progress, with no open pull request | Removes the ready tags. For an item the tracker reports in progress it also moves an Azure DevOps item to its first Proposed category state, or unassigns the item on GitHub. |
+| Send back to the bag | A Working item, or a Needs-info item the tracker reports in progress, with no open pull request | Removes the ready tags. For an item the tracker reports in progress it also moves an Azure DevOps item to its first Proposed category state, or unassigns the dev on GitHub. |
 
-- If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed.
-- A work item with an unfinished run refuses these actions, a paused or waiting run included.
+- The menu shows only the actions that apply to the work item. While tracker writes are off it shows them disabled and says why.
+- If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed. The host reads the work item again after a failure too, so one that was partly un-published shows as Drafted.
+- A work item with an unfinished run refuses these actions and the triage tag actions, a paused or waiting run included.
+- On GitHub, Send back to the bag unassigns only the dev. An item with other assignees stays with them, in progress, and is no longer the dev's to act on. The confirm says so.
+- A GitHub item that Send back applies to never has a ready tag, since a ready tag comes before the assignee in the rule list. Nothing is left to remove there.
 - An item with an open pull request is not sent back. The dev first closes the pull request on the tracker.
 - No agent ever publishes or un-publishes.
 - Sending an item back removes only the ready tags. An item that still carries `needs-info` then derives to Needs-info.
@@ -633,6 +634,8 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 ### Setting a triage tag
 
 - The Move to menu of a seed offers Ready-for-agent, Ready-for-human and New. The first two set that ready tag. New removes the ready tags. None of the three asks for a confirm.
+- It leaves out what would change nothing: the state the seed is in, and New for a seed with no ready tag.
+- A seed whose ready tags are removed derives from what is left: Needs-info when it still carries `needs-info`, or Working when it is assigned.
 - The farm has no drag and drop.
 - Setting a ready tag on a work item removes the other triage tags, `needs-info` included.
 - Setting a ready tag starts no run.
@@ -711,7 +714,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 | 4 | Push to a branch other than the run's own |
 | 5 | Delete a remote branch |
 | 6 | Resolve a review thread |
-| 7 | Publish a pull request |
+| 7 | Publish a pull request, or turn a published one back into a draft |
 
 - While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. See Backend.
 - Every stage prompt states the same rules.
@@ -1507,7 +1510,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 
 ### Tab title
 
-- The browser tab title shows the count of open entries, for example `(3) agents_farm`. With no open entry it is `agents_farm`.
+- The browser tab title is `Agents Farm ● <project name>`, with the project on screen. With no project it is `Agents Farm`.
+- The count of open entries goes in front, for example `(3) Agents Farm ● agents-farm`. With no open entry there is no count.
 
 ### Desktop notifications
 
@@ -1587,13 +1591,14 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - `activity` is a line with nothing to show, such as thinking that arrives empty. It keeps the time since the last event true.
 - `agent` events cover every project. The page keeps only those of the agent whose transcript is open.
 - A reader too slow for the stream gets a `missed` event. The page then loads the open transcript again, as it does after every reconnect.
-- A work item in the snapshot carries its `body`, `agentActive`, and `pending` while the writes of its Plant are on their way.
+- A work item in the snapshot carries its `body`, `agentActive`, and `pending` while the writes of its Plant or its move are on their way.
 
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
 - The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
 - Save in the Farmhands pane is `PUT /api/run-defaults`, with the same body without `instructionFiles`. The snapshot carries the defaults as `runDefaults`.
+- Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
@@ -2156,8 +2161,6 @@ Checked by hand on the scratch project on 2026-12-23, and still cases for the li
 
 | Fact | Relied on in |
 | - | - |
-| What happens when a label that does not exist is added. | Trackers |
-| Whether `gh issue edit` with several flags is one API call. | Trackers |
 | Which API (REST, GraphQL or Search) each `gh` subcommand uses. | Trackers |
 | How `gh api` reports a 304 response. | Trackers |
 | A published pull request goes back to a draft with `gh pr ready --undo`. | Trackers, Commands and consent |

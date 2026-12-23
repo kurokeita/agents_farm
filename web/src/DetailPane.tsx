@@ -9,10 +9,12 @@ import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
+import { MoveMenu } from "./MoveMenu";
 import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	type InboxEntry,
+	type MoveAction,
 	type Poll,
 	type Project,
 	postCommand,
@@ -433,12 +435,16 @@ export function DetailPane({
 	number,
 	poll,
 	container,
+	error,
+	onMove,
 	onClose,
 }: {
 	project: Project;
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
+	error: string | undefined;
+	onMove: (number: number, action: MoveAction) => void;
 	onClose: () => void;
 }) {
 	const item = poll?.workItems?.find((w) => w.number === number);
@@ -482,7 +488,12 @@ export function DetailPane({
 					</small>
 					<Dialog.Title>{item?.title ?? `#${number}`}</Dialog.Title>
 					<div className="pane-actions">
-						{item && <span className="chip go">{item.state}</span>}
+						{item && (
+							<span className="chip go">
+								{item.state}
+								{item.pending && " · writing to tracker…"}
+							</span>
+						)}
 						<StartWork
 							project={project}
 							number={number}
@@ -493,6 +504,13 @@ export function DetailPane({
 								item.owner !== "other"
 							}
 						/>
+						{item && (
+							<MoveMenu
+								item={item}
+								onMove={(action) => onMove(number, action)}
+							/>
+						)}
+						<FormError error={error} />
 						<CommandButton
 							label="Refresh"
 							send={() => postCommand(project.id, number, "refresh")}

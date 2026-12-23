@@ -72,11 +72,12 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "gh api *resolveReviewThread*",
         "az devops invoke *pullRequestThreads*",
     ],
-    // 7. Publish a pull request.
+    // 7. Publish a pull request, or turn one back into a draft.
     &[
         "gh pr ready *",
         "gh api *markPullRequestReadyForReview*",
-        "az repos pr update *--draft false*",
+        "gh api *convertPullRequestToDraft*",
+        "az repos pr update *--draft*",
     ],
 ];
 

@@ -67,7 +67,7 @@ pub const RUNS_BY_TRACKER: &str = "
 /// Narrows the runs of project `?1` to those of the Tracker URL it has now.
 const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WHERE id = ?1)";
 
-const RELEASE: &[&str] = &["--remove-assignee", "@me"];
+pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
 
 /// A run start whose tracker writes are still on their way.
 #[derive(Clone, Copy)]
@@ -221,6 +221,15 @@ impl AppState {
             || self.unfinished_runs(project_id).contains_key(&number)
         {
             let message = format!("#{number} already has an unfinished run");
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
+        if self
+            .moving
+            .lock()
+            .unwrap()
+            .contains_key(&(project_id, number))
+        {
+            let message = format!("#{number} is being moved");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         let mut freed = self.freed_farmhands.lock().unwrap();
@@ -646,6 +655,23 @@ pub async fn work(
     start_run(state, project_id, number, Start { stage, settings }).await
 }
 
+/// The tracker of a project that the factory can write to, or why it cannot do `what`.
+pub fn writable(project: &Project, what: &str) -> Result<Repo, Failure> {
+    match Tracker::of(project) {
+        Some(Tracker::GitHub(repo)) => Ok(repo),
+        Some(Tracker::AzureDevOps(_)) => {
+            let message = format!(
+                "The factory only reads Azure DevOps so far, so it cannot {what} this work item"
+            );
+            Err(refuse(StatusCode::CONFLICT, message))
+        }
+        None => {
+            let message = "unreadable tracker URL";
+            Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message))
+        }
+    }
+}
+
 async fn start_run(
     state: Arc<AppState>,
     project_id: i64,
@@ -655,18 +681,7 @@ async fn start_run(
     let project = state
         .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
-    let tracker = match Tracker::of(&project) {
-        Some(Tracker::GitHub(repo)) => repo,
-        Some(Tracker::AzureDevOps(_)) => {
-            let message = "The factory only reads Azure DevOps so far, so it cannot start a run on \
-                this work item";
-            return Err(refuse(StatusCode::CONFLICT, message));
-        }
-        None => {
-            let message = "unreadable tracker URL";
-            return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message));
-        }
-    };
+    let tracker = writable(&project, "start a run on")?;
     start.settings.check(&project.settings)?;
     let planting = state.take_farmhand(project_id, number, start.stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
@@ -938,17 +953,7 @@ async fn wind_up(state: &AppState, run: &Run, stopped: bool) -> Result<(), Strin
 
 /// Brings in what the run changed on the tracker, ahead of the next poll.
 async fn reread(state: &AppState, run: &Run) {
-    let number = run.number;
-    match run.tracker.read_issue(number).await {
-        Ok(item) => poll::replace(
-            state,
-            run.project.id,
-            &Tracker::GitHub(run.tracker.clone()),
-            number,
-            item,
-        ),
-        Err(e) => eprintln!("could not read #{number} after run {}: {e}", run.id),
-    }
+    poll::reread(state, run.project.id, &run.tracker, run.number).await;
 }
 
 async fn has_ready_tag(run: &Run) -> Result<bool, String> {

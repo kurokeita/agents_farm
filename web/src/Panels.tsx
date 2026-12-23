@@ -3,8 +3,10 @@ import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
+import { MoveMenu } from "./MoveMenu";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
+	type MoveAction,
 	type Project,
 	postCommand,
 	type RunSettings,
@@ -123,12 +125,14 @@ export function SeedBag({
 	onOpenItem,
 	error,
 	onError,
+	onMove,
 	...props
 }: PanelProps & {
 	project: Project | undefined;
-	/** Of the last Plant. The caller holds it, since a Plant can fail after the bag is closed. */
+	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
+	onMove: (number: number, action: MoveAction) => void;
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
 
@@ -140,7 +144,7 @@ export function SeedBag({
 		setAsking(undefined);
 		onError(undefined);
 		const failure = await postCommand(project?.id, number, command, settings);
-		if (failure) onError(`#${number}: ${failure}`);
+		if (failure) onError(`Plant failed. #${number}: ${failure}`);
 	}
 
 	return (
@@ -163,16 +167,24 @@ export function SeedBag({
 							<ul className="cards">
 								{seeds.map((seed) => (
 									<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
-										{seed.owner === "other" ? (
+										{seed.owner === "other" && (
 											<small>Not yours to plant</small>
-										) : (
-											<Button
-												className="pixel-button go tiny"
-												aria-label={`${plant} #${seed.number}`}
-												onClick={() => setAsking(seed)}
-											>
-												{plant}
-											</Button>
+										)}
+										{seed.pending && <small>Writing to tracker…</small>}
+										{seed.owner !== "other" && !seed.pending && (
+											<span ref={passFocusOn} className="card-actions">
+												<Button
+													className="pixel-button go tiny"
+													aria-label={`${plant} #${seed.number}`}
+													onClick={() => setAsking(seed)}
+												>
+													{plant}
+												</Button>
+												<MoveMenu
+													item={seed}
+													onMove={(action) => onMove(seed.number, action)}
+												/>
+											</span>
 										)}
 									</Card>
 								))}
