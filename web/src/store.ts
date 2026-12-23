@@ -10,12 +10,29 @@ export type Project = {
 	qualityGateCommands: string[];
 	branchNameTemplate: string;
 	environmentVariables: { name: string; value: string }[];
+	/** Relative to the clone. */
+	instructionFiles: string[];
 	/** This and the next two are of an Azure DevOps project only. */
 	areaPath: string;
 	iteration: "current" | "any" | { under: string };
 	/** Empty is the default team of the Azure DevOps project. */
 	team: string;
 };
+
+export type Group = {
+	model: "fable" | "opus" | "sonnet" | "haiku";
+	/** Null leaves it to the CLI. */
+	effort: "low" | "medium" | "high" | "xhigh" | "max" | null;
+};
+
+export type RunDefaults = {
+	reviewerCount: number;
+	browserChecks: boolean;
+	judging: Group;
+	doing: Group;
+};
+
+export type RunSettings = RunDefaults & { instructionFiles: string[] };
 
 export type Stage =
 	"triage" | "verify" | "implement" | "simplify" | "draft-pr" | "summary";
@@ -118,6 +135,7 @@ export type Snapshot = {
 	/** The oldest first. */
 	inbox: InboxEntry[];
 	trackerWrites: boolean;
+	runDefaults: RunDefaults;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -133,6 +151,12 @@ export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
 	trackerWrites: true,
+	runDefaults: {
+		reviewerCount: 3,
+		browserChecks: false,
+		judging: { model: "opus", effort: null },
+		doing: { model: "sonnet", effort: null },
+	},
 	live: false,
 	path: location.pathname,
 	drafts: {},
@@ -203,6 +227,8 @@ export async function request<T>(
 	}
 }
 
+export type StartCommand = "triage" | "work";
+
 export type MoveAction =
 	| "ready-for-agent"
 	| "ready-for-human"
@@ -214,8 +240,8 @@ export type MoveAction =
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: "triage" | "work" | "refresh" | "move",
-	data: { action?: MoveAction } = {},
+	command: StartCommand | "refresh" | "move",
+	data: RunSettings | { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
 	return (await request(url, "POST", data)).error;

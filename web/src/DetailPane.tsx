@@ -7,18 +7,23 @@ import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
 import { FeedbackBox } from "./FeedbackBox";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { MoveMenu } from "./MoveMenu";
 import { RunActions } from "./RunActions";
+import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	type InboxEntry,
 	type MoveAction,
 	type Poll,
+	type Project,
 	postCommand,
 	type Run,
 	type RunCommand,
+	type RunSettings,
 	type Stage,
+	type StartCommand,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -405,6 +410,46 @@ function PaneTabs({
 	);
 }
 
+function StartWork({
+	project,
+	number,
+	offered,
+}: {
+	project: Project;
+	number: number;
+	/** While false only the error of the last start shows, since a start takes its own offer away. */
+	offered: boolean;
+}) {
+	const [asking, setAsking] = useState(false);
+	const [error, setError] = useState<string>();
+	async function start(command: StartCommand, settings: RunSettings) {
+		setAsking(false);
+		setError(undefined);
+		setError(await postCommand(project.id, number, command, settings));
+	}
+	return (
+		<>
+			{offered && (
+				<span ref={passFocusOn}>
+					<Button className="pixel-button tiny" onClick={() => setAsking(true)}>
+						Start work
+					</Button>
+				</span>
+			)}
+			<FormError error={error} />
+			{asking && (
+				<RunSettingsDialog
+					number={number}
+					command="work"
+					instructionFiles={project.instructionFiles}
+					onClose={() => setAsking(false)}
+					onStart={start}
+				/>
+			)}
+		</>
+	);
+}
+
 export function DetailPane({
 	project,
 	number,
@@ -414,7 +459,7 @@ export function DetailPane({
 	onMove,
 	onClose,
 }: {
-	project: { id: number; name: string };
+	project: Project;
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
@@ -469,9 +514,9 @@ export function DetailPane({
 								{item.pending && " · writing to tracker…"}
 							</span>
 						)}
-						<CommandButton
-							label="Start work"
-							send={() => postCommand(project.id, number, "work")}
+						<StartWork
+							project={project}
+							number={number}
 							offered={
 								item?.state === "working" &&
 								!item.agentActive &&
