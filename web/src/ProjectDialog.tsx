@@ -14,6 +14,12 @@ const TRACKERS = [
 	{ value: "github", label: "GitHub" },
 ] as const;
 
+const ITERATIONS = [
+	{ value: "current", label: "The team's current iteration" },
+	{ value: "under", label: "A fixed iteration path" },
+	{ value: "any", label: "Any iteration" },
+] as const;
+
 type Props = {
 	open: boolean;
 	project?: Project;
@@ -49,13 +55,14 @@ function TextField(props: {
 	label: string;
 	value: string;
 	onChange: (value: string) => void;
+	optional?: boolean;
 }) {
 	return (
 		<Field.Root className="field">
 			<Field.Label>{props.label}</Field.Label>
 			<Field.Control
 				className="pixel-input"
-				required
+				required={!props.optional}
 				value={props.value}
 				onChange={(e) => props.onChange(e.target.value)}
 			/>
@@ -116,6 +123,15 @@ function ProjectForm({
 	const [name, setName] = useState(project?.name ?? "");
 	const [tracker, setTracker] = useState(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");
+	const [areaPath, setAreaPath] = useState(project?.areaPath ?? "");
+	const saved = project?.iteration ?? "current";
+	const [iteration, setIteration] = useState(
+		typeof saved === "object" ? "under" : saved,
+	);
+	const [iterationPath, setIterationPath] = useState(
+		typeof saved === "object" ? saved.under : "",
+	);
+	const [team, setTeam] = useState(project?.team ?? "");
 	const [clonePath, setClonePath] = useState(project?.clonePath ?? "");
 	const [gateCommands, setGateCommands] = useState(
 		project?.qualityGateCommands.join("\n") ?? "",
@@ -147,6 +163,12 @@ function ProjectForm({
 				name,
 				tracker,
 				trackerUrl,
+				...(tracker === "azure_devops" && {
+					areaPath,
+					iteration:
+						iteration === "under" ? { under: iterationPath } : iteration,
+					team,
+				}),
 				clonePath,
 				qualityGateCommands: gateCommands.split("\n"),
 				branchNameTemplate,
@@ -185,6 +207,36 @@ function ProjectForm({
 				value={trackerUrl}
 				onChange={setTrackerUrl}
 			/>
+			{tracker === "azure_devops" && (
+				<>
+					<TextField
+						label="Area path"
+						value={areaPath}
+						onChange={setAreaPath}
+					/>
+					<SelectField
+						label="Iteration"
+						options={ITERATIONS}
+						value={iteration}
+						onChange={setIteration}
+					/>
+					{iteration === "current" && (
+						<TextField
+							label="Team (empty for the default team)"
+							value={team}
+							onChange={setTeam}
+							optional
+						/>
+					)}
+					{iteration === "under" && (
+						<TextField
+							label="Iteration path"
+							value={iterationPath}
+							onChange={setIterationPath}
+						/>
+					)}
+				</>
+			)}
 			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
 			<Field.Root className="field">
 				<Field.Label>Quality gate commands (one per line)</Field.Label>

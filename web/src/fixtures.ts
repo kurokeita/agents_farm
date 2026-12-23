@@ -13,6 +13,9 @@ export const widgets: Project = {
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
 	instructionFiles: [],
+	areaPath: "",
+	iteration: "current",
+	team: "",
 };
 export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 
@@ -49,7 +52,9 @@ export function item({
 		number,
 		title: "Add a farewell",
 		url: `https://github.com/acme/widgets/issues/${number}`,
+		kind: "Issue",
 		body: "",
+		bodyFormat: "markdown",
 		labels: [],
 		assignees: [],
 		state: "new",

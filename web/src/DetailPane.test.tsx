@@ -190,6 +190,17 @@ test("an image is a placeholder that links to the work item", () => {
 	}
 });
 
+test("an HTML description is sanitized but not read as Markdown", () => {
+	const body =
+		'<div>Use **two** stars</div><img src="https://example.com/a.png" onerror="x()"><script>x()</script>';
+	show(item({ kind: "Bug", body, bodyFormat: "html" }));
+	const content = pane().querySelector(".item-content") as HTMLElement;
+	expect(within(content).getByText("Use **two** stars")).toBeVisible();
+	expect(content.querySelector("img, script, strong")).toBeNull();
+	expect(within(content).getByRole("link")).toHaveAttribute("href", url);
+	expect(pane()).toHaveTextContent("#7 · Bug · owner nobody");
+});
+
 test("Refresh asks for one reread and shows why one failed", async () => {
 	show(item());
 	loaded = () => Response.json({ error: "HTTP 401" }, { status: 502 });

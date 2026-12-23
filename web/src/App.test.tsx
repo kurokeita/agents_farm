@@ -194,6 +194,56 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 	expect(location.pathname).toBe("/projects/1");
 });
 
+const farmOnAzure: Project = {
+	...widgets,
+	tracker: "azure_devops",
+	trackerUrl: "https://dev.azure.com/acme/farm",
+	areaPath: "farm\\Barn",
+	iteration: { under: "farm\\Sprint 1" },
+};
+
+test("only an Azure DevOps project has an area path, an iteration and a team", async () => {
+	const fetchMock = stubFetch(200, { project: farmOnAzure, warning: null });
+	showProjects("/projects/2", gadgets);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(screen.queryByLabelText("Area path")).toBeNull();
+	expect(screen.queryByRole("combobox", { name: "Iteration" })).toBeNull();
+
+	await choose("Tracker", "Azure DevOps");
+	expect(screen.getByLabelText("Area path")).toBeRequired();
+	const team = "Team (empty for the default team)";
+	expect(screen.getByLabelText(team)).not.toBeRequired();
+	fill("Area path", "farm\\Barn");
+	fill(team, "Growers");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/2").body).toMatchObject({
+		tracker: "azure_devops",
+		areaPath: "farm\\Barn",
+		iteration: "current",
+		team: "Growers",
+	});
+});
+
+test("a fixed iteration path is shown, and any iteration needs none", async () => {
+	const fetchMock = stubFetch(200, { project: farmOnAzure, warning: null });
+	showProjects("/projects/1", farmOnAzure);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(screen.getByLabelText("Area path")).toHaveValue("farm\\Barn");
+	expect(screen.getByLabelText("Iteration path")).toHaveValue("farm\\Sprint 1");
+	fill("Iteration path", "farm\\Sprint 2");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1").body.iteration).toEqual({
+		under: "farm\\Sprint 2",
+	});
+
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	await choose("Iteration", "Any iteration");
+	expect(screen.queryByLabelText("Iteration path")).toBeNull();
+});
+
 function sentTo(fetchMock: ReturnType<typeof stubFetch>, route: string) {
 	const [, init] = fetchMock.mock.calls.find(
 		([url]) => url === route,

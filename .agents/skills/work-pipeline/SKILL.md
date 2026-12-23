@@ -1,6 +1,6 @@
 ---
 name: work-pipeline
-description: "The AFK delivery pipeline around /mattpocock-skills:implement for one agents_farm GitHub issue: verify the issue against latest main, ask every question up front, implement, /simplify, optional security scan, N parallel /code-review high rounds with one fix commit per finding, draft PR with gh, detailed summary. Load it only when the user's own message names /work-pipeline, typically as `/mattpocock-skills:implement <issue> /work-pipeline <flags>`; never start it on your own."
+description: "The AFK delivery pipeline around /mattpocock-skills:implement for one agents_farm GitHub issue: verify the issue against latest main, ask every question up front, implement, /simplify, optional security scan, N parallel /code-review high rounds with one fix commit per finding, draft PR with gh, detailed summary. Load it whenever the user asks to start implementing an issue, whether or not the message names /work-pipeline; typically `/mattpocock-skills:implement <issue> /work-pipeline <flags>`. Never start it when the user has not asked for implementation."
 argument-hint: "[--new-worktree] [--rounds <n>] [--security-scan]"
 ---
 
@@ -16,7 +16,7 @@ Arguments: `$ARGUMENTS`
 | `--rounds <n>` | `3` | Number of parallel review agents. `0` skips the stage. |
 | `--security-scan` | off | Turns on the security scan stage. |
 
-Read the parsed values back in one line. An optional stage whose flag is absent stays off: never ask whether to turn it on. Ask about an unknown argument in stage 0, never guess. The issue number comes from the `/mattpocock-skills:implement` line this skill rides on.
+Read the parsed values back in one line. An optional stage whose flag is absent stays off: never ask whether to turn it on. Ask about an unknown argument in stage 0, never guess. The issue number comes from the user's message, usually its `/mattpocock-skills:implement` line.
 
 ## Standing consent
 
@@ -47,7 +47,7 @@ Every commit goes through the `git-commit` skill, in Conventional Commits, with 
 
 ### 2. Implement
 
-Let `/mattpocock-skills:implement` do its work, with `/tdd` at the agreed seams. Settle each "Settle in this ticket" item and record it where `AGENTS.md` or the spec says. Skip implement's own closing `code-review` call: stage 5 replaces it. For UI work, compare with the prototype the issue names. Run `./gate.sh` before moving on.
+Let `/mattpocock-skills:implement` do its work, with `/tdd` at the agreed seams. Only the user can invoke that skill: when they did not, implement the issue yourself with `/tdd` at the same seams. Settle each "Settle in this ticket" item and record it where `AGENTS.md` or the spec says. Skip implement's own closing `code-review` call: stage 5 replaces it. For UI work, compare with the prototype the issue names. Run `./gate.sh` before moving on.
 
 ### 3. /simplify
 

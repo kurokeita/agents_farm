@@ -16,6 +16,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 mod agent;
+mod azure;
 mod branch;
 mod folders;
 mod inbox;

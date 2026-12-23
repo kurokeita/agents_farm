@@ -84,6 +84,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 | Clone path | The path to a clone the dev already has. The factory never clones. The factory reads the repo URL from the clone's `origin` remote. |
 | Area path | Azure DevOps only. Required. The scope includes the area path's children. |
 | Iteration | Azure DevOps only. One of three choices: the team's current iteration (default), a fixed iteration path with its children, or any iteration. |
+| Team | Azure DevOps only, and only with the team's current iteration. Optional. Empty means the default team of the Azure DevOps project. |
 
 - A GitHub project has no query filter. Its scope is every issue in the repo, open and closed.
 - A project polls every kind. There is no kind setting.
@@ -97,7 +98,13 @@ The project dialog adds and edits a project. See Farm view for its layout.
 - A login alone does not pass. The check proves access to that tracker scope and that repo.
 - A failed check does not block the save. The project is saved and the dialog shows the failure as a warning. The project's poll then raises its Notice. See Inbox.
 
-**Unverified:** the access-level read calls have not been run against a live project.
+Settled when the first Azure DevOps project shipped:
+
+- An Azure DevOps Tracker URL is the address of any page of the project, on `https://dev.azure.com/<organization>/<project>` or the older `https://<organization>.visualstudio.com/<project>`. The host saves it as `https://dev.azure.com/<organization>/<project>`, with a space as `%20`.
+- The `origin` can be an HTTPS or an SSH remote on either host. The host stores the repo as `https://dev.azure.com/<organization>/<project>/_git/<repo>`.
+- The two read calls are the poll's WIQL query with `$top=1` for the tracker scope, and `az repos show` for the repo.
+- Two projects can share a Tracker URL when neither area path is the other or lies under it. Iterations do not count, since they move. An overlap is refused, because each project could run an agent on the same work item.
+- A changed Tracker URL or area path clears the plots. A changed iteration or team keeps them. Another letter case is not a change, and the stored spelling stays.
 
 Settled when the first GitHub project shipped:
 
@@ -184,22 +191,22 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `az rest`, `gh api`).
 
-The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with one exception: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with two exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, and the Azure DevOps reads were checked on a scratch project on 2026-12-23. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
 
 ### What the factory reads and writes
 
 | Operation | Azure DevOps | GitHub |
 | --- | --- | --- |
-| List work items | `az boards query --wiql` | `gh issue list`, or the REST issues endpoint through `gh api` |
-| Read one work item | `az boards work-item show --id N --expand relations` | `gh issue view N --json ...` |
-| Read states | REST work item type states endpoint | Not needed: `open` or `closed`, plus `state_reason` |
+| List work items | `wiql`, then `workItemsBatch`, through `az devops invoke` | `gh issue list`, or the REST issues endpoint through `gh api` |
+| Read one work item | The same two calls, with the id in the query | `gh issue view N --json ...` |
+| Read states | `workItemTypes` through `az devops invoke` | Not needed: `open` or `closed`, plus `state_reason` |
 | Claim (assign to the dev) | `az boards work-item update --id N --assigned-to me` | `gh issue edit N --add-assignee "@me"` |
 | Release a claim | `az boards work-item update --id N --assigned-to ""` | `gh issue edit N --remove-assignee "@me"` |
 | Set state | `az boards work-item update --id N --state "<state name>"` | No state write besides open and closed, which the factory never writes |
 | Add a tag or label | `az boards work-item update --id N --fields "System.Tags=<tag>"` | `gh issue edit N --add-label "<label>"` |
 | Remove a tag or label | REST JSON Patch `replace` on `System.Tags` | `gh issue edit N --remove-label "<label>"` |
 | Find linked pull requests | `ArtifactLink` relations of the work item | `closedByPullRequestsReferences` of the issue, or `gh pr list --head <branch>` |
-| Read draft state | `az repos pr show --id P`, field `isDraft` | `gh pr view P --json isDraft,state,mergedAt` |
+| Read draft state | `az repos pr list --status active`, field `isDraft` | `gh pr view P --json isDraft,state,mergedAt` |
 | Publish a draft | `az repos pr update --id P --draft false` | `gh pr ready P` |
 | Return to draft | `az repos pr update --id P --draft true` | `gh pr ready P --undo` |
 | Open a linked draft pull request | `az repos pr create --draft true --work-items N` | `gh pr create --draft` with `Fixes #N` in the body |
@@ -211,12 +218,11 @@ Which of these writes the factory makes, when, and who makes them is decided els
 ### Azure DevOps: states and state categories
 
 - States are customizable per organization, so the factory never hard-codes a state name. It maps states by state category.
-- The factory reads the states of each kind at startup, with their categories.
-- The route is `GET {org}/{project}/_apis/wit/workitemtypes/{type}/states?api-version=7.1`, which returns `name`, `color` and `category` per state. The extension has no dedicated command for it.
+- The factory reads the states of every kind at each poll, with their categories. One call returns them all, so a changed process needs no restart.
+- The route is `GET {org}/{project}/_apis/wit/workitemtypes?api-version=7.1`, which returns each kind with the `name`, `color` and `category` of its states. The extension has no dedicated command for it.
+- A state that its kind does not list counts as Proposed, so the work item's other facts decide.
 - `GET {org}/{project}/_apis/wit/workitemtypes/{type}?api-version=7.1` returns the states plus a `transitions` map from each source state to its allowed target states.
-- The five categories are Proposed, In Progress, Resolved, Completed and Removed. The REST API spells them without spaces: `Proposed`, `InProgress`, `Resolved`, `Completed`.
-
-**Unverified:** the API spelling of the Removed category.
+- The five categories are Proposed, In Progress, Resolved, Completed and Removed. The REST API spells them without spaces: `Proposed`, `InProgress`, `Resolved`, `Completed`, `Removed`.
 
 Default states of the Scrum process, which a project may have changed:
 
@@ -225,8 +231,6 @@ Default states of the Scrum process, which a project may have changed:
 | Product Backlog Item | New, Approved | Committed | none | Done | Removed |
 | Bug | New, Approved | Committed | none | Done | Removed |
 | Task | To Do | In Progress | none | Done | Removed |
-
-**Unverified:** that Task has an In Progress state and that it sits in the In Progress category; the documentation shows the Task workflow only as an image.
 
 What an organization can change, and what follows for the factory:
 
@@ -258,9 +262,17 @@ What an organization can change, and what follows for the factory:
 - WIQL supports `IN`, `@Me`, `ORDER BY`, ISO 8601 date literals, and `CONTAINS` and `NOT CONTAINS` on tags, one clause per tag.
 - A tag that starts with `@` cannot be queried.
 
-**Unverified:** that `@project` fails in `az boards query --wiql`; this is inferred from the extension's code.
+- `@project` in `az boards query --wiql` exits 0 and returns nothing, so the wrong query looks like an empty project. It works in the `wiql` resource, whose route names the project.
+- `az boards query` prints nothing at all when no work item matches. The `wiql` resource returns an empty list.
+- `@CurrentIteration` takes its team from the route of the `wiql` resource. With no team in the route it is the project's default team.
 
-**Unverified:** how the server treats a `ChangedDate` literal that carries a time of day when `timePrecision` is not set.
+**Unverified:** whether the time of day in a `ChangedDate` literal counts when `timePrecision` is not set. The server accepts such a literal.
+
+The poll:
+
+- The host runs the `wiql` resource through `az devops invoke`, ordered by id and with `$top=5000`, and asks again for the ids after the last one until a page is not full. It then reads the fields and relations with `workItemsBatch`, 200 ids per call.
+- A second query adds `[System.AssignedTo] = @Me`. Its ids are the work items that are mine, so the host never needs the name of the account.
+- The query also names every work item that holds a plot. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot.
 
 Query limits:
 
@@ -276,12 +288,11 @@ Query limits:
 ### Azure DevOps: REST route
 
 - `az devops invoke` is a generic REST caller. Its `--api-version` defaults to 5.0, so every call passes the version.
-- `az rest` also reaches Azure DevOps URLs. It needs `--resource 499b84ac-1321-427f-aa17-267ca6975798`.
+- The area is `wit`. The resources are `wiql`, `workItemsBatch`, `workItemTypes` and `workItemTypeStates`.
+- `az rest` uses only the `az login` account. With a token stored by `az devops login` it fails with TF400813, so the factory never uses it.
 - A work item update through REST is a JSON Patch with content type `application/json-patch+json`.
 
-**Unverified:** the `--area` and `--resource` names that `az devops invoke` needs for the states, work item update and WIQL endpoints; looking them up needs a live call.
-
-**Unverified:** that `az rest` works against Azure DevOps with that resource id; the id is the one the extension requests a token for.
+**Unverified:** the `--resource` name that `az devops invoke` needs for a work item update.
 
 ### Azure DevOps: assignee, state and tag writes
 
@@ -312,6 +323,8 @@ Tags:
 - `az boards work-item update --description` sends no format operation, so Markdown written through the CLI lands in an HTML field. Writing Markdown needs the REST patch.
 - `az boards work-item update --discussion` writes a comment to `System.History`.
 - Long text fields hold up to 1 million characters.
+- A read returns `multilineFieldsFormat`, which names the fields that hold Markdown. A field it does not name is HTML.
+- A read returns the quotes of a Markdown field as `&quot;`. The host turns them back into quotes.
 
 **Unverified:** the `multilineFieldsFormat` patch, its one-way nature, and the format of comments; these come from a search summary of a blog post, not from a page read in full.
 
@@ -322,20 +335,16 @@ Tags:
 Links:
 
 - `az repos pr create --work-items N` links at creation. `az repos pr work-item add --id P --work-items N` links later.
-- The link is stored on the work item as an `ArtifactLink` relation with the URI `vstfs:///Git/PullRequestId/{projectId}/{repositoryId}/{pullRequestId}`.
+- The link is stored on the work item as an `ArtifactLink` relation with the name `Pull Request` and the URI `vstfs:///Git/PullRequestId/{projectId}%2f{repositoryId}%2f{pullRequestId}`. The separators arrive encoded.
 - The factory finds a work item's pull requests by reading its relations, keeping each `ArtifactLink` whose URL contains `/Git/PullRequestId/`, and taking the last URL segment as the pull request id.
 - `az repos pr work-item list --id P` reads the reverse direction.
 - `az repos pr list --source-branch <branch> --status all` finds pull requests by branch with no link.
-
-**Unverified:** the exact shape of a pull request relation in `az boards work-item show` output, and whether the separators in the URI arrive URL-encoded.
 
 Draft state and status:
 
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
-- `az repos pr list` has no draft filter, so draft state is read per pull request.
-
-**Unverified:** that `az repos pr show` prints `isDraft` as the REST API does.
+- Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
 
 **Unverified:** that a published pull request goes back to draft through the CLI; the command is read from help output and was not run.
 
@@ -493,12 +502,6 @@ One rule list covers every work item of every kind on both trackers. The rules a
 | 10 | New | Everything else, including tag `needs-triage` and no triage tag |
 
 There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, Triaging, Working, Drafted, Ready-for-merge and Done. Hidden is not a local state.
-
-**Unverified:** the API spelling of the Azure DevOps Removed category is not confirmed (row 0).
-
-**Unverified:** that `az repos pr show` prints the `isDraft` field, and the shape of pull request relations on an Azure DevOps work item, are not confirmed (rows 2 and 3).
-
-**Unverified:** that the Azure DevOps Task kind has an In Progress state in the In Progress category is not confirmed (row 9).
 
 ### Precedence
 
@@ -1475,7 +1478,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
-- **Unverified:** that the host can tell a login error from any other poll failure in the output of `az`, and that every login error of `gh` carries one of those two texts.
+- An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
+- **Unverified:** that every login error of `az` carries one of those four texts, and that every login error of `gh` carries one of those two texts.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
 - The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand.
 - A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
@@ -1597,7 +1601,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
 - Each request returns its own success or error.
-- The backend passes tracker content to the frontend untouched. See Frontend stack for rendering and sanitizing.
+- The backend passes tracker content to the frontend untouched, except the quotes of Azure DevOps Markdown. See Frontend stack for rendering and sanitizing.
 
 ### Polling
 
@@ -1777,7 +1781,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 ### Work item content
 
 - Tracker content arrives as Markdown or as HTML, and the frontend renders both.
-- The backend passes tracker content through untouched.
+- The backend passes tracker content through untouched and says which of the two it is. The one exception is `&quot;` in Azure DevOps Markdown, which it turns back into a quote.
 - There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
 - Comment bodies in threads go through the same path as the description.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
@@ -2044,6 +2048,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Worktree teardown, with a script or skill selector | every project |
 | Area path | Azure DevOps projects |
 | Iteration | Azure DevOps projects |
+| Team | Azure DevOps projects with the team's current iteration |
 
 - The dialog has a Remove action. See Projects.
 
@@ -2132,24 +2137,20 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 
 | Fact | Relied on in |
 | - | - |
-| The Task kind has an In Progress state in the In Progress category. | Trackers, Work items and local state |
-| The API spelling of the Removed state category. | Trackers, Work items and local state |
 | The error an API caller gets when a rule blocks a state transition. | Trackers, Commands and consent |
 | A work item can return from an In Progress state to a Proposed category state. | Trackers, Commands and consent |
-| The `az devops invoke` area and resource names for the states, work item update and WIQL endpoints, and `az rest` with the Azure DevOps resource id. | Trackers |
-| `@project` fails in `az boards query --wiql`. | Trackers |
-| How the server treats a `ChangedDate` literal with a time of day when `timePrecision` is not set. | Trackers |
+| The `az devops invoke` resource name for a work item update. | Trackers |
+| Whether the time of day in a `ChangedDate` literal counts when `timePrecision` is not set. | Trackers |
 | `--assigned-to me` assigns the signed-in user, and an empty string unassigns. | Trackers, Commands and consent |
 | Whether `add` on `System.Tags` merges with the existing tags, and so how a tag is removed. | Trackers, Commands and consent |
 | The `multilineFieldsFormat` patch for Markdown, its one-way nature, and the format of comments. | Trackers |
 | How work item comments report threading. | Trackers, Farm view |
-| The shape and encoding of a pull request relation in `az boards work-item show` output. | Trackers, Work items and local state |
-| `az repos pr show` prints `isDraft`. | Trackers, Work items and local state |
 | A published pull request goes back to a draft with `az repos pr update --draft true`. | Trackers, Commands and consent |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
 | The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
-| The access-level read calls of the setup auth check, on either tracker. | Projects |
+
+Checked by hand on the scratch project on 2026-12-23, and still cases for the live suite: the state categories of the Scrum kinds, `Removed` included; the `wiql`, `workItemsBatch` and `workItemTypes` resources; `@project`, `@CurrentIteration` and `@Me` in a query; the pull request relation; `isDraft`; `multilineFieldsFormat` on a read; the two calls of the setup auth check.
 
 ### GitHub
 
