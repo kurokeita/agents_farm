@@ -395,7 +395,7 @@ impl Repo {
     }
 
     /// `None` is Hidden.
-    pub async fn read_issue(&self, number: i64) -> Result<Option<WorkItem>, String> {
+    async fn read_issue(&self, number: i64) -> Result<Option<WorkItem>, String> {
         let number = format!("number={number}");
         let out = self.query("OneIssue", &["-F", &number]).await?;
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
