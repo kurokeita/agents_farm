@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { type RefObject, useState } from "react";
+import { CommandButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
@@ -9,6 +10,7 @@ import { RunActions } from "./RunActions";
 import {
 	answerQuestion,
 	type Draft,
+	dismissNotice,
 	type InboxEntry,
 	type QuestionEntry,
 	saveDraft,
@@ -135,7 +137,13 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
 			/>
 			{entry.kind === "question" && <Question entry={entry} />}
 			{entry.kind === "notice" && run !== null && (
-				<RunActions run={run} actions={entry.actions} />
+				<RunActions
+					run={run}
+					actions={entry.actions.filter((action) => action !== "dismiss")}
+				/>
+			)}
+			{entry.kind === "notice" && entry.actions.includes("dismiss") && (
+				<CommandButton label="Dismiss" send={() => dismissNotice(id)} />
 			)}
 		</li>
 	);

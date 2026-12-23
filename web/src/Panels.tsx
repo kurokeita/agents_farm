@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { postCommand, type WorkItem } from "./store";
 
 const SEED_GROUPS = [
@@ -15,7 +16,7 @@ const SEED_GROUPS = [
 	},
 ] as const;
 
-const NO_WORK_YET = "Working runs are not built yet";
+type StartCommand = "triage" | "work";
 
 export const isSeed = (item: WorkItem) =>
 	SEED_GROUPS.some((group) => group.state === item.state);
@@ -86,7 +87,7 @@ function Card({
 	children?: ReactNode;
 }) {
 	return (
-		<li className="card">
+		<li ref={passFocusOn} className="card">
 			<small>
 				{icon && <span aria-hidden="true">{icon} </span>}
 				<a href={item.url} target="_blank" rel="noreferrer">
@@ -113,8 +114,14 @@ function PlantDialog({
 }: {
 	seed: WorkItem;
 	onClose: () => void;
-	onStart: () => void;
+	onStart: (command: StartCommand) => void;
 }) {
+	const [command, setCommand] = useState<StartCommand>("triage");
+	const choice = (of: StartCommand) => ({
+		className: `pixel-button ${command === of ? "go" : ""}`,
+		"aria-pressed": command === of,
+		onClick: () => setCommand(of),
+	});
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal>
@@ -122,10 +129,10 @@ function PlantDialog({
 				<Dialog.Popup className="dialog plant-dialog">
 					<Dialog.Title>Plant #{seed.number}: triage or work?</Dialog.Title>
 					<div className="plant-choice">
-						<Button className="pixel-button go" aria-pressed="true">
+						<Button {...choice("triage")}>
 							<span aria-hidden="true">🌱 </span>Run triage
 						</Button>
-						<Button className="pixel-button" disabled title={NO_WORK_YET}>
+						<Button {...choice("work")}>
 							<span aria-hidden="true">🌿 </span>Start work
 						</Button>
 					</div>
@@ -133,7 +140,10 @@ function PlantDialog({
 						<Button className="pixel-button" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button className="pixel-button go" onClick={onStart}>
+						<Button
+							className="pixel-button go"
+							onClick={() => onStart(command)}
+						>
 							Start run
 						</Button>
 					</div>
@@ -158,11 +168,17 @@ export function SeedBag({
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
 
-	async function triage(seed: WorkItem) {
+	async function start(seed: WorkItem, command: StartCommand) {
 		setAsking(undefined);
 		onError(undefined);
-		const failure = await postCommand(projectId, seed.number, "triage");
+		const failure = await postCommand(projectId, seed.number, command);
 		if (failure) onError(`#${seed.number}: ${failure}`);
+	}
+
+	function plantSeed(seed: WorkItem) {
+		if (seed.state === "needs-info") start(seed, "triage");
+		else if (seed.state === "ready-for-agent") start(seed, "work");
+		else setAsking(seed);
 	}
 
 	return (
@@ -191,15 +207,7 @@ export function SeedBag({
 											<Button
 												className="pixel-button go tiny"
 												aria-label={`${plant} #${seed.number}`}
-												disabled={state === "ready-for-agent"}
-												title={
-													state === "ready-for-agent" ? NO_WORK_YET : undefined
-												}
-												onClick={() =>
-													state === "needs-info"
-														? triage(seed)
-														: setAsking(seed)
-												}
+												onClick={() => plantSeed(seed)}
 											>
 												{plant}
 											</Button>
@@ -215,7 +223,7 @@ export function SeedBag({
 				<PlantDialog
 					seed={asking}
 					onClose={() => setAsking(undefined)}
-					onStart={() => triage(asking)}
+					onStart={(command) => start(asking, command)}
 				/>
 			)}
 		</Panel>

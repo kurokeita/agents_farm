@@ -8,10 +8,13 @@
 // milliseconds after each line. It exits only once the host closes stdin, as the real CLI does.
 // An interrupt ends the turn with an error result and exits 1, as the real CLI does. "children"
 // starts two processes that outlive it: one in its process group, and one in a group of its own, as
-// a Bash tool call has. "stuck" ignores the interrupt and a closed stdin.
+// a Bash tool call has. "stuck" ignores the interrupt and a closed stdin. "run" is a shell command
+// that runs in the agent's folder just before the last line. "outcome" is written to the outcome
+// file that the prompt names. "stages" holds the same fields by stage name, and those of the stage
+// that the prompt names win; a resumed agent's prompt names none.
 // Every call, child and stdin line lands in calls.jsonl beside the scenario.
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { execSync, spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -49,7 +52,9 @@ const nextLine = async () => {
 	return JSON.parse(value);
 };
 
-await nextLine();
+const prompt = String((await nextLine()).message?.content);
+const stage = prompt.match(/You are the (\S+) agent of a factory run/)?.[1];
+Object.assign(scenario, scenario.stages?.[stage]);
 for (const detached of scenario.children ? [false, true] : []) {
 	const child = spawn("sleep", ["60"], { detached, stdio: "ignore" });
 	child.unref();
@@ -77,6 +82,9 @@ while (scenario.until && !existsSync(scenario.until)) {
 	if (process.stdin.readableEnded) process.exit(98);
 	await new Promise((resolve) => setTimeout(resolve, 20));
 }
+if (scenario.run) execSync(scenario.run, { stdio: ["ignore", "ignore", "inherit"] });
+const report = prompt.match(/Its path is `([^`]+)`/)?.[1];
+if (report && scenario.outcome) writeFileSync(report, JSON.stringify(scenario.outcome));
 if (scenario.result !== null) {
 	const result = { ...JSON.parse(last), ...scenario.result };
 	process.stdout.write(`${JSON.stringify(result)}\n`);

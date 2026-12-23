@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::projects::{AppState, Failure, bad_request, refuse};
+use crate::runs::not_stored;
 use crate::stream::Asking;
 
 // AUTOINCREMENT, so an answer sent late never lands on a newer entry that got the same id.
@@ -80,21 +81,29 @@ enum KindFields {
     },
 }
 
-/// The run commands a Notice offers as buttons.
+pub const RUN_FINISHED: &str = "run finished";
+
+/// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" => &["retry", "stop"],
+        RUN_FINISHED => &["dismiss"],
         _ => &[],
     }
 }
 
-/// Raises a Notice about a run that cannot go on.
+/// Raises a Notice about a run that cannot go on, or that finished.
 pub fn insert_notice(
     db: &Connection,
     from: &Asker,
     reason: &str,
     body: &str,
 ) -> rusqlite::Result<()> {
+    let title = if reason == RUN_FINISHED {
+        "Run finished".into()
+    } else {
+        format!("Run paused: {} {reason}", from.stage)
+    };
     db.execute(
         &format!(
             "INSERT INTO inbox (kind, project_id, work_item, run_id, stage, agent_id,
@@ -107,7 +116,7 @@ pub fn insert_notice(
             from.run,
             from.stage,
             from.agent,
-            format!("Run paused: {} {reason}", from.stage),
+            title,
             body,
             reason,
         ],
@@ -252,6 +261,27 @@ impl AppState {
         }
         Ok(())
     }
+}
+
+pub async fn dismiss(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<i64>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason = ?2";
+    let deleted = state
+        .db
+        .lock()
+        .unwrap()
+        .execute(delete, params![id, RUN_FINISHED])
+        .map_err(not_stored)?;
+    if deleted == 0 {
+        let message = "This entry cannot be dismissed, or is closed";
+        return Err(refuse(StatusCode::CONFLICT, message));
+    }
+    let _ = state.changes.send(());
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]

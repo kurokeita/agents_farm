@@ -107,10 +107,10 @@ function signText(item: WorkItem, label: string, waitingOnDev: boolean) {
 	return item.state === "working" ? `${label} · no agent` : label;
 }
 
-/** `itemsWaitingOnDev` holds work item numbers. */
+/** `itemsWaitingOnDev` holds work item numbers, and null for what is about no work item. */
 export function plotViews(
 	poll: Poll | undefined,
-	itemsWaitingOnDev: number[],
+	itemsWaitingOnDev: (number | null)[],
 ): PlotView[] {
 	return (poll?.plots ?? [null]).map((number) => {
 		if (number === null) return null;
@@ -126,8 +126,11 @@ export function plotViews(
 				waitingOnDev,
 			};
 		}
+		const run = poll?.runs[number]?.find(
+			(r) => r.state === "running" || r.state === "paused",
+		);
 		return {
-			step: growth.step,
+			step: run?.stage ?? growth.step,
 			title: `#${number} ${item.title}`,
 			state: signText(item, growth.label, waitingOnDev),
 			faded: item.pending,

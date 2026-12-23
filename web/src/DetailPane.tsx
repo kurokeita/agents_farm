@@ -4,7 +4,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { FormError } from "./FormError";
+import { CommandButton } from "./CommandButton";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { RunActions } from "./RunActions";
@@ -14,6 +14,7 @@ import {
 	postCommand,
 	type Run,
 	type RunCommand,
+	type Stage,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -44,21 +45,48 @@ const RUN_STATES = {
 	running: { label: "▶ RUNNING", chip: "go" },
 	paused: { label: "❚❚ PAUSED", chip: "warn" },
 	stopped: { label: "■ STOPPED", chip: "warn" },
-	finished: { label: "✔ FINISHED", chip: "" },
+	finished: { label: "✔ FINISHED", chip: "passed" },
 };
 
-function RunSummary({ run }: { run: Run }) {
-	const { label, chip } = RUN_STATES[run.state];
+const WORKING_STAGES: Stage[] = [
+	"verify",
+	"implement",
+	"simplify",
+	"draft-pr",
+	"summary",
+];
+
+function StageChips({
+	run,
+	shownStage,
+	onShow,
+}: {
+	run: Run;
+	shownStage: Stage | undefined;
+	onShow: (stage: Stage) => void;
+}) {
+	const stages: Stage[] = run.stage === "triage" ? ["triage"] : WORKING_STAGES;
 	return (
-		<>
-			<span className="chips">
-				<span className={`chip ${chip}`}>{run.stage}</span>
-			</span>
-			<b>
-				{label} at {run.stage}
-			</b>
-			<LastEvent run={run} />
-		</>
+		<div className="chips">
+			{stages.map((stage) => {
+				const current = stage === run.stage;
+				return run.stages.some((reached) => reached.stage === stage) ? (
+					<Button
+						key={stage}
+						className={`chip ${current ? RUN_STATES[run.state].chip : "passed"}`}
+						aria-current={current ? "step" : undefined}
+						aria-pressed={stage === shownStage}
+						onClick={() => onShow(stage)}
+					>
+						{stage}
+					</Button>
+				) : (
+					<span key={stage} className="chip">
+						{stage}
+					</span>
+				);
+			})}
+		</div>
 	);
 }
 
@@ -244,12 +272,13 @@ function TranscriptList({ stage }: { stage: string }) {
 	);
 }
 
-function RunTranscript({ run }: { run: Run }) {
+type ShownStage = Pick<Run, "stage" | "agent">;
+
+function StageTranscript({ stage, agent }: ShownStage) {
 	const status = useTranscript((s) =>
-		s.agent === run.agent ? s.status : "loading",
+		s.agent === agent ? s.status : "loading",
 	);
-	if (status === "ready")
-		return <TranscriptList key={run.agent} stage={run.stage} />;
+	if (status === "ready") return <TranscriptList key={agent} stage={stage} />;
 	return (
 		<p>
 			{status === "loading" && "Loading the transcript…"}
@@ -259,42 +288,23 @@ function RunTranscript({ run }: { run: Run }) {
 	);
 }
 
-function Refresh({ projectId, number }: { projectId: number; number: number }) {
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string>();
-	async function refresh() {
-		setBusy(true);
-		setError(undefined);
-		setError(await postCommand(projectId, number, "refresh"));
-		setBusy(false);
-	}
-	return (
-		<>
-			<Button
-				className="pixel-button tiny"
-				disabled={busy}
-				focusableWhenDisabled
-				onClick={refresh}
-			>
-				Refresh
-			</Button>
-			<FormError error={error} />
-		</>
-	);
-}
+/** Undefined follows the latest run, a null run is none open, and no stage follows the run. */
+type Choice = { run: number | null; stage?: Stage } | undefined;
 
 function PaneTabs({
 	item,
 	runs,
 	openRun,
-	onOpenRun,
+	shown,
+	onChoose,
 	inbox,
 	missing,
 }: {
 	item?: WorkItem;
 	runs: Run[];
 	openRun?: Run;
-	onOpenRun: (id: number | null) => void;
+	shown?: ShownStage;
+	onChoose: (choice: Choice) => void;
 	inbox: InboxEntry[];
 	missing: string;
 }) {
@@ -319,18 +329,31 @@ function PaneTabs({
 				{runs.map((run, index) => {
 					const open = run.id === openRun?.id;
 					const latest = index === 0;
+					const following = latest ? undefined : { run: run.id };
 					return (
 						<Fragment key={run.id}>
 							{/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields */}
 							<div className="run-bar" role="group" aria-label="Run">
+								<StageChips
+									run={run}
+									shownStage={open ? shown?.stage : undefined}
+									onShow={(stage) =>
+										onChoose(
+											stage === run.stage ? following : { run: run.id, stage },
+										)
+									}
+								/>
 								<Button
 									className="run-toggle"
 									aria-expanded={open}
-									onClick={() => onOpenRun(open ? null : run.id)}
+									onClick={() => onChoose({ run: open ? null : run.id })}
 								>
 									<span aria-hidden="true">{open ? "▾" : "▸"}</span>
 									<span>
-										<RunSummary run={run} />
+										<b>
+											{RUN_STATES[run.state].label} at {run.stage}
+										</b>
+										<LastEvent run={run} />
 									</span>
 								</Button>
 								<RunActions
@@ -341,7 +364,9 @@ function PaneTabs({
 									onNote={latest ? setNote : undefined}
 								/>
 							</div>
-							{open && <RunTranscript run={run} />}
+							{open && shown && (
+								<StageTranscript stage={shown.stage} agent={shown.agent} />
+							)}
 						</Fragment>
 					);
 				})}
@@ -371,11 +396,11 @@ export function DetailPane({
 	const inbox = useFarm((s) => s.inbox).filter(
 		(entry) => entry.project === project.id && entry.workItem === number,
 	);
-	/** Undefined follows the latest run, and null is none. */
-	const [chosen, setChosen] = useState<number | null>();
-	const openRun =
-		chosen === undefined ? runs[0] : runs.find((r) => r.id === chosen);
-	const agent = openRun?.agent;
+	const [choice, setChoice] = useState<Choice>();
+	const openRun = choice ? runs.find((r) => r.id === choice.run) : runs[0];
+	const shown =
+		openRun?.stages.find((s) => s.stage === choice?.stage) ?? openRun;
+	const agent = shown?.agent;
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -399,7 +424,20 @@ export function DetailPane({
 					<Dialog.Title>{item?.title ?? `#${number}`}</Dialog.Title>
 					<div className="pane-actions">
 						{item && <span className="chip go">{item.state}</span>}
-						<Refresh projectId={project.id} number={number} />
+						<CommandButton
+							label="Start work"
+							send={() => postCommand(project.id, number, "work")}
+							offered={
+								item?.state === "working" &&
+								!item.agentActive &&
+								!item.pending &&
+								item.owner !== "other"
+							}
+						/>
+						<CommandButton
+							label="Refresh"
+							send={() => postCommand(project.id, number, "refresh")}
+						/>
 						<Button className="pixel-button tiny" onClick={onClose}>
 							Close
 						</Button>
@@ -408,7 +446,8 @@ export function DetailPane({
 						item={item}
 						runs={runs}
 						openRun={openRun}
-						onOpenRun={setChosen}
+						shown={shown}
+						onChoose={setChoice}
 						inbox={inbox}
 						missing={
 							poll?.workItems

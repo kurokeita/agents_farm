@@ -9,9 +9,12 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
+use crate::projects::Variable;
+use crate::stages::Stage;
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
 /// One entry per action of the spec's deny list. Rules match command text: a guard rail, not a boundary.
+// A rule that ends in `:*` is a literal prefix to the CLI, so a colon in the middle takes `:**`.
 const DENIED_COMMANDS: [&[&str]; 7] = [
     // 1. Merge a pull request.
     &[
@@ -40,14 +43,24 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "git push * -f*",
         "git push * +*",
     ],
-    // 4. Push to a branch other than the run's own. A triage run has no branch, so it never pushes.
-    &["git push *", "git -C * push *"],
+    // 4. Push to a branch other than the run's own. See also `ANY_PUSH`.
+    &[
+        "git -C * push *",
+        "git push *:**",
+        "git push * main",
+        "git push * main *",
+        "git push * master",
+        "git push * master *",
+        "git push * refs/heads/*",
+        "git push *--all*",
+        "git push *--mirror*",
+        "git push *--tags*",
+    ],
     // 5. Delete a remote branch.
     &[
         "git push *--delete*",
         "git push -d *",
         "git push * -d *",
-        "git push * :*",
         "gh api *deleteRef*",
         "gh api *DELETE*git/refs*",
         "gh api *git/refs*DELETE*",
@@ -65,6 +78,9 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "az repos pr update *--draft false*",
     ],
 ];
+
+/// For an agent with no branch to push, and for every agent while tracker writes are off.
+const ANY_PUSH: &str = "git push *";
 
 /// Added while tracker writes are off. `gh api` goes as a whole: its writes have too many spellings.
 const TRACKER_WRITE_COMMANDS: [&str; 28] = [
@@ -111,26 +127,40 @@ fn outcome_schema() -> String {
     .to_string()
 }
 
-/// A read-only agent: Edit and Write are denied, and the outcome comes back as structured output.
-pub fn spawn_read_only(
-    worktree: &Path,
-    session_id: &str,
-    resume: bool,
-    model: &str,
-    tracker_writes: bool,
-) -> std::io::Result<Child> {
+pub struct Spawn<'a> {
+    pub stage: Stage,
+    pub worktree: &'a Path,
+    /// Holds the outcome file, which an agent that may write puts there itself.
+    pub run_folder: &'a Path,
+    pub session_id: &'a str,
+    pub resume: bool,
+    pub tracker_writes: bool,
+    pub environment: &'a [Variable],
+}
+
+/// A read-only agent has Edit and Write denied, so its outcome comes back as structured output.
+pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
+    let read_only = of.stage.is_read_only();
     let mut denied = DENIED_COMMANDS.concat();
-    if !tracker_writes {
+    if !of.tracker_writes {
         denied.extend(TRACKER_WRITE_COMMANDS);
     }
+    if read_only || !of.tracker_writes {
+        denied.push(ANY_PUSH);
+    }
     // Never both: what the CLI does with the two together is not tested.
-    let session = if resume { "--resume" } else { "--session-id" };
-    Command::new("claude")
+    let session = if of.resume {
+        "--resume"
+    } else {
+        "--session-id"
+    };
+    let mut command = Command::new("claude");
+    command
         .args(["-p", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--replay-user-messages"])
         .args(["--permission-prompt-tool", "stdio"])
-        .args([session, session_id])
+        .args([session, of.session_id])
         // Thinking arrives empty without the summaries, which the docs promise only for interactive
         // sessions. The style wins over the dev's own, so a terse one never thins out a transcript.
         .args([
@@ -138,13 +168,22 @@ pub fn spawn_read_only(
             r#"{"outputStyle":"Explanatory","showThinkingSummaries":true}"#,
         ])
         .args(["--permission-mode", "auto"])
-        .args(["--model", model])
-        .args(["--json-schema", &outcome_schema()])
-        .args(["--disallowedTools", "Edit", "Write"])
+        .args(["--model", of.stage.model()]);
+    if read_only {
+        command.args(["--json-schema", &outcome_schema()]);
+    } else {
+        command.arg("--add-dir").arg(of.run_folder);
+    }
+    command.arg("--disallowedTools");
+    if read_only {
+        command.args(["Edit", "Write"]);
+    }
+    command
         .args(denied.iter().map(|command| format!("Bash({command})")))
         // Set when the factory itself was started from a Claude session.
         .env_remove("CLAUDECODE")
-        .current_dir(worktree)
+        .envs(of.environment.iter().map(|v| (&v.name, &v.value)))
+        .current_dir(of.worktree)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
@@ -174,6 +213,7 @@ async fn respond(
 /// `ask` posts the questions of one request. What it returns gets the input with the answers.
 /// `halt` resolves when the dev wants the agent to end. An agent that is still alive `grace` later
 /// is left for the caller to kill, as is one that a host error leaves behind.
+/// `None` is a good end without structured output.
 pub async fn converse(
     child: &mut Child,
     prompt: &str,
@@ -182,7 +222,7 @@ pub async fn converse(
     mut ask: impl FnMut(Asking) -> Result<oneshot::Receiver<Value>, String>,
     halt: impl Future<Output = ()>,
     grace: Duration,
-) -> Result<Outcome, String> {
+) -> Result<Option<Outcome>, String> {
     let failed = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut stdin = child.stdin.take();
@@ -272,10 +312,7 @@ pub async fn converse(
     };
     match outcome {
         Some(outcome) => outcome,
-        None if deadline.is_some() => Ok(Outcome {
-            status: Status::Interrupted,
-            summary: "The dev interrupted the agent.".into(),
-        }),
+        None if deadline.is_some() => Ok(Some(Outcome::interrupted())),
         None => Err(format!("the agent ended with no result: {exit}")),
     }
 }

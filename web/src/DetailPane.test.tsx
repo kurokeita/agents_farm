@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { item, widgets } from "./fixtures";
+import { item, jsonPost, widgets } from "./fixtures";
 import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
@@ -17,10 +17,19 @@ const url = "https://github.com/acme/widgets/issues/7";
 const running: Run = {
 	id: 3,
 	stage: "triage",
+	stages: [{ stage: "triage", agent: 5 }],
 	state: "running",
 	agent: 5,
 	interrupted: false,
 	lastEventAt: null,
+};
+const working: Run = {
+	...running,
+	stage: "implement",
+	stages: [
+		{ stage: "verify", agent: 4 },
+		{ stage: "implement", agent: 5 },
+	],
 };
 const pausedByDev: Run = { ...running, state: "paused", interrupted: true };
 
@@ -213,6 +222,7 @@ test("every run has a header, and only the latest is open until another is click
 	const old: Run = {
 		id: 2,
 		stage: "implement",
+		stages: [{ stage: "implement", agent: 4 }],
 		state: "stopped",
 		agent: 4,
 		interrupted: false,
@@ -439,22 +449,141 @@ test("arrow keys move between the tabs", async () => {
 	await waitFor(() => expect(transcript).toHaveFocus());
 });
 
+const RUN_ACTION = /^(Pause|Stop|Resume|Retry stage)$/;
 const posted = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url.startsWith("/api/runs/"))
 		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
 
-const becomes = (state: Run["state"]) =>
+const pollBrings = (changes: Partial<Poll>) =>
 	act(() =>
 		useFarm.setState((s) => ({
 			farm: {
 				...s.farm,
-				polls: {
-					"1": { ...s.farm.polls["1"], runs: { "7": [{ ...running, state }] } },
-				},
+				polls: { "1": { ...s.farm.polls["1"], ...changes } },
 			},
 		})),
 	);
+const becomes = (state: Run["state"]) =>
+	pollBrings({ runs: { "7": [{ ...running, state }] } });
+
+test("a working run's bar has its five stages, and only those it reached are pressable", () => {
+	show(item({ state: "working" }), { run: { ...working, state: "paused" } });
+	openTranscriptTab();
+	const bar = screen.getByRole("group", { name: "Run" });
+	const chips = [...bar.querySelectorAll(".chip")];
+	expect(chips.map((chip) => [chip.textContent, chip.tagName])).toEqual([
+		["verify", "BUTTON"],
+		["implement", "BUTTON"],
+		["simplify", "SPAN"],
+		["draft-pr", "SPAN"],
+		["summary", "SPAN"],
+	]);
+	expect(chips[1]).toHaveClass("warn");
+	expect(chips[1]).toHaveAttribute("aria-current", "step");
+	expect(bar.querySelectorAll("[aria-current]")).toHaveLength(1);
+	expect(bar.querySelector("button button")).toBeNull();
+});
+
+test("a stage's chip shows its transcript until the current stage's chip follows the run again", async () => {
+	show(item({ state: "working" }), { run: working });
+	openTranscriptTab();
+	const log = () => screen.getByRole("log");
+	const chip = (name: string) => screen.getByRole("button", { name });
+	await waitFor(() => expect(log()).toHaveTextContent("implement started"));
+
+	fireEvent.click(chip("verify"));
+	await waitFor(() => expect(log()).toHaveTextContent("verify started"));
+	expect(fetchMock).toHaveBeenLastCalledWith(
+		"/api/agents/4/transcript",
+		undefined,
+	);
+	expect(chip("verify")).toHaveAttribute("aria-pressed", "true");
+	expect(chip("implement")).toHaveAttribute("aria-pressed", "false");
+
+	const simplify: Run = {
+		...working,
+		stage: "simplify",
+		stages: [...working.stages, { stage: "simplify", agent: 6 }],
+		agent: 6,
+	};
+	pollBrings({ runs: { "7": [simplify] } });
+	expect(log()).toHaveTextContent("verify started");
+
+	fireEvent.click(chip("simplify"));
+	await waitFor(() => expect(log()).toHaveTextContent("simplify started"));
+	pollBrings({
+		runs: {
+			"7": [
+				{
+					...simplify,
+					stage: "draft-pr",
+					stages: [...simplify.stages, { stage: "draft-pr", agent: 8 }],
+					agent: 8,
+				},
+			],
+		},
+	});
+	await waitFor(() => expect(log()).toHaveTextContent("draft-pr started"));
+	expect(chip("draft-pr")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a chip of a closed run opens it at that stage", async () => {
+	const old: Run = {
+		...working,
+		id: 2,
+		state: "stopped",
+		stages: [
+			{ stage: "verify", agent: 1 },
+			{ stage: "implement", agent: 2 },
+		],
+		agent: 2,
+	};
+	show(item(), { run: running, older: [old] });
+	openTranscriptTab();
+	const verify = screen.getByRole("button", { name: "verify" });
+	expect(verify).toHaveAttribute("aria-pressed", "false");
+	fireEvent.click(verify);
+	await waitFor(() =>
+		expect(screen.getByRole("log")).toHaveTextContent("verify started"),
+	);
+	expect(screen.getByRole("button", { name: /STOPPED/ })).toHaveAttribute(
+		"aria-expanded",
+		"true",
+	);
+});
+
+test("a Working item with no agent offers Start work, and a failed start shows why", async () => {
+	const idle = item({ state: "working", owner: "mine" });
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(idle);
+	const start = () => screen.queryByRole("button", { name: "Start work" });
+	act(() => start()?.focus());
+	fireEvent.click(start() as HTMLElement);
+	expect(fetchMock).toHaveBeenCalledWith(
+		"/api/projects/1/work-items/7/work",
+		jsonPost,
+	);
+	pollBrings({ workItems: [{ ...idle, pending: true }] });
+	expect(start()).toBeNull();
+	expect(pane()).toHaveFocus();
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	pollBrings({ workItems: [idle] });
+	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
+	expect(start()).toBeEnabled();
+});
+
+test.each([
+	{ agentActive: true },
+	{ owner: "other" },
+	{ state: "drafted" },
+] as const)("a work item with %o offers no Start work", (changes) => {
+	show(item({ state: "working", owner: "mine", ...changes }));
+	expect(screen.queryByRole("button", { name: "Start work" })).toBeNull();
+});
 
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
@@ -512,7 +641,7 @@ test("the transcript tab has each run's own actions, and a note for the latest o
 	expect(latest.getByRole("button", { name: "Stop" })).toBeVisible();
 	expect(older.getByRole("button", { name: "Resume" })).toBeVisible();
 	expect(older.queryByRole("textbox")).toBeNull();
-	expect(ended.getAllByRole("button")).toHaveLength(1);
+	expect(ended.queryByRole("button", { name: RUN_ACTION })).toBeNull();
 
 	fireEvent.change(latest.getByRole("textbox"), {
 		target: { value: "Go on." },
@@ -540,7 +669,7 @@ test("a run that ended offers no run action", () => {
 		show(item(), { run: { ...running, state } });
 		openTranscriptTab();
 		const bar = within(screen.getByRole("group", { name: "Run" }));
-		expect(bar.getByRole("button")).toHaveAttribute("aria-expanded");
+		expect(bar.queryByRole("button", { name: RUN_ACTION })).toBeNull();
 		cleanup();
 	}
 });

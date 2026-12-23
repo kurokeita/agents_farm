@@ -105,7 +105,7 @@ pub enum Owner {
 #[serde(rename_all = "camelCase")]
 pub struct WorkItem {
     pub number: i64,
-    title: String,
+    pub title: String,
     pub url: String,
     // shortcut: every snapshot carries every body; load it on its own once a project's snapshot is slow.
     body: String,
@@ -131,16 +131,36 @@ impl WorkItem {
             )
     }
 
-    /// Row 5 of the rule list. Rows 0 to 3 are hard evidence and come first.
-    pub fn with_triage_run(mut self, pending: bool, active: bool) -> WorkItem {
-        self.pending = pending;
-        self.agent_active = active;
+    pub fn can_be_worked_on(&self) -> bool {
+        self.owner != Owner::Other
+            && matches!(
+                self.state,
+                State::New | State::ReadyForHuman | State::ReadyForAgent | State::Working
+            )
+    }
+
+    /// The `{kind}` of a branch name. GitHub knows no kind but Issue, so the `bug` label decides.
+    pub fn branch_kind(&self) -> &'static str {
+        if self.labels.iter().any(|l| l == "bug") {
+            "fix"
+        } else {
+            "feat"
+        }
+    }
+
+    /// Rows 4 and 5 of the rule list. Rows 0 to 3 are hard evidence and come first. `pending` and
+    /// `active` are the state that a run start still on its way, and an unfinished run, give.
+    pub fn with_run(mut self, pending: Option<State>, active: Option<State>) -> WorkItem {
+        self.pending = pending.is_some();
+        self.agent_active = active.is_some();
         let outranked = matches!(
             self.state,
             State::Done | State::ReadyForMerge | State::Drafted
         );
-        if (pending || active) && !outranked {
-            self.state = State::Triaging;
+        if let Some(state) = active.or(pending)
+            && !outranked
+        {
+            self.state = state;
         }
         self
     }
@@ -160,7 +180,7 @@ pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
         .collect()
 }
 
-/// The rule list for GitHub, rows 0 to 3 and 6 to 10. `with_triage_run` adds row 5.
+/// The rule list for GitHub, rows 0 to 3 and 6 to 10. `with_run` adds rows 4 and 5.
 /// `None` is Hidden: the work item appears nowhere.
 fn derive(issue: Issue, me: &str) -> Option<WorkItem> {
     let labels: Vec<String> = issue.labels.nodes.into_iter().map(|l| l.name).collect();
@@ -294,22 +314,31 @@ mod tests {
     }
 
     #[test]
-    fn row_5_a_triage_run_beats_tags_and_assignees_but_not_hard_evidence() {
-        let with_run = |issue: Issue| {
-            let item = derive(issue, "me").unwrap().with_triage_run(false, true);
-            assert!(item.agent_active);
-            item.state
-        };
-        for issue in [
-            open(&[], &[], &[]),
-            open(&["needs-info"], &["me"], &[]),
-            open(&["ready-for-human"], &[], &[]),
-            open(&[], &["me"], &[]),
-        ] {
-            assert_eq!(with_run(issue), State::Triaging);
+    fn rows_4_and_5_a_run_beats_tags_and_assignees_but_not_hard_evidence() {
+        for of_run in [State::Working, State::Triaging] {
+            let with_run = |issue: Issue| {
+                let item = derive(issue, "me").unwrap().with_run(None, Some(of_run));
+                assert!(item.agent_active);
+                item.state
+            };
+            for issue in [
+                open(&[], &[], &[]),
+                open(&["needs-info"], &["me"], &[]),
+                open(&["ready-for-human"], &[], &[]),
+                open(&[], &["me"], &[]),
+            ] {
+                assert_eq!(with_run(issue), of_run);
+            }
+            assert_eq!(with_run(open(&[], &[], &[(true, "OPEN")])), State::Drafted);
+            assert_eq!(with_run(issue("CLOSED", None, &[], &[], &[])), State::Done);
         }
-        assert_eq!(with_run(open(&[], &[], &[(true, "OPEN")])), State::Drafted);
-        assert_eq!(with_run(issue("CLOSED", None, &[], &[], &[])), State::Done);
+    }
+
+    #[test]
+    fn a_bug_gets_a_fix_branch_and_anything_else_a_feat_branch() {
+        let kind = |labels| derive(open(labels, &[], &[]), "me").unwrap().branch_kind();
+        assert_eq!(kind(&["bug", "ready-for-agent"]), "fix");
+        assert_eq!(kind(&["enhancement"]), "feat");
     }
 
     #[test]

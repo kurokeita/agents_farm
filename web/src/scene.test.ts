@@ -10,7 +10,7 @@ import {
 	sceneHeight,
 	shedAt,
 } from "./scene";
-import type { WorkItem } from "./store";
+import type { Run, WorkItem } from "./store";
 
 const workItem = (number: number, state: WorkItem["state"]) =>
 	item({ number, title: `Item ${number}`, state, owner: "mine" });
@@ -75,6 +75,40 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 		null,
 		{ step: "drafted", title: "#4 Item 4", state: "Drafted" },
 		{ step: "ready-for-merge", title: "#7 Item 7", state: "Ready-for-merge" },
+	]);
+});
+
+test("an unfinished run's stage sets the crop, and the sign still shows the state", () => {
+	const run = (stage: Run["stage"], state: Run["state"]): Run => ({
+		id: 3,
+		stage,
+		stages: [{ stage, agent: 5 }],
+		state,
+		agent: 5,
+		interrupted: false,
+		lastEventAt: null,
+	});
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [4, 7, 8],
+			runs: {
+				"4": [run("summary", "running"), run("triage", "finished")],
+				"7": [run("simplify", "paused")],
+				"8": [run("draft-pr", "stopped")],
+			},
+			workItems: [
+				workItem(4, "drafted"),
+				workItem(7, "working"),
+				workItem(8, "working"),
+			],
+		},
+		[],
+	);
+	expect(views).toMatchObject([
+		{ step: "summary", state: "Drafted" },
+		{ step: "simplify", state: "Working · no agent" },
+		{ step: "verify", state: "Working · no agent" },
 	]);
 });
 

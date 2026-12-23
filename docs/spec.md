@@ -112,11 +112,11 @@ Settled when the first GitHub project shipped:
 
 | Setting | Meaning | Default |
 | - | - | - |
-| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | |
-| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
+| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
+| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
-| Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. | |
+| Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
 | Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
 | Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
@@ -713,11 +713,12 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 - While tracker writes are off, the list also denies the `gh` commands that change an issue, a label or a pull request, and `gh api` as a whole. See Backend.
 - Every stage prompt states the same rules.
 - The deny list is a guard rail, not a boundary. Rules match command text, and an agent that scripts around them is not stopped.
-- The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. A triage run has no branch, so for it entry 4 denies every `git push`.
+- The patterns live in `src/agent.rs`, grouped by the numbers above, and reach the process as `Bash(...)` rules of `--disallowedTools`. For an agent with no branch to push, and for every agent while tracker writes are off, entry 4 denies every `git push`. For any other agent it denies a push to `main` or `master`, a push with a refspec or a full `refs/heads/` name, and a push of all branches or tags. A push that names another local branch passes the rules, so only the prompt forbids that.
+- A rule that ends in `:*` is a literal prefix to the CLI. A colon in the middle of a command takes `:**` at the end of the rule. On CLI 2.1.357, `git push *:**` refused `git push origin branch:other` and `git push origin :other`, and let `git push -u origin branch` through.
 - "No agent writes on a pull request thread" is a prompt rule, not a deny rule.
 - Deny rules match each part of a compound command. On CLI 2.1.354, `git push` was refused in `auto` and `default` mode, and a `gh api graphql` merge was refused in `default` mode.
 
-**Unverified:** the exact command patterns of the deny list on each tracker, apart from those two.
+**Unverified:** the exact command patterns of the deny list on each tracker, apart from these.
 
 ### Teardown that runs unasked
 
@@ -763,7 +764,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 | `--session-id` | Carries the host-chosen session id. |
 
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
-- After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome.
+- After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome. Any other agent gets `--add-dir` with its run's folder, where it writes its outcome.
 - A set effort goes in as `--effort`. The host leaves the flag out while no effort is set.
 - The host removes `CLAUDECODE` from the agent's environment, because the factory may itself be started from a Claude session.
 - The host does not read `capabilities`: nothing it sends depends on one.
@@ -815,7 +816,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 ### Outcome file
 
-- The stage prompt tells the agent to write an outcome file at a host-given path outside the worktree.
+- The stage prompt tells the agent to write an outcome file at a host-given path outside the worktree. That path is the agent's report file. The host checks the report when the agent ends and writes the outcome file from it, so an outcome file always means that the stage has ended.
 - A read-only agent has Edit and Write denied, so it writes no file. It ends its turn with the outcome as structured output, which the `result` event carries in `structured_output`, and the host writes the outcome file from that. When the stage fails without an outcome, the host writes one with status `failed` and the reason, so a transcript opened later still shows how the stage ended.
 
   **Unverified:** that a read-only agent's final message reliably carries a complete outcome the host can parse.
@@ -1005,15 +1006,16 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | 9 | Draft PR | 1 | always |
 | 10 | Summary | 1 | always |
 
-- **Verify** checks the work item against the latest main branch. It asks every question up front, through the inbox.
+- **Verify** has no skill. Its prompt has it check the work item against the latest main branch and ask every question up front, through the inbox. It changes no file. Its summary is all that Implement learns from it: what to build, what the code looks like, and every answer of the dev.
 - **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it.
 - **Browser check** walks the acceptance criteria in the running app. On a failing criterion the same agent fixes it in place and rechecks, with one commit per break.
 - **Simplify** invokes `/simplify`.
 - There is no security scan stage in v1. See Out of scope.
 - **Review, Judge and Fix** are described under Review.
 - **Final browser check** repeats the walk on the fixed code and records the clip.
-- **Draft PR** pushes the run's branch and opens the pull request as a draft. See The clip for when the host posts the clip.
-- **Summary** writes only inside the factory: the run page and an inbox notice. See Inbox. It writes no comment on the work item or the pull request.
+- **Draft PR** has no skill. Its prompt has it push the run's branch and open the pull request as a draft. The agent writes the work item link into the description, as `Fixes <owner>/<repo>#<number>` on GitHub. See The clip for when the host posts the clip.
+- A done Draft PR stage needs the pull request link in its outcome, or it counts as failed. With tracker writes off there is no pull request, so it needs none.
+- **Summary** has no skill. It writes only inside the factory: its outcome's summary is the run's summary, which the dev reads in the "run finished" Notice and in the stage's transcript. See Inbox. It writes no comment on the work item or the pull request.
 
 ### How a stage invokes its skill
 
@@ -1559,10 +1561,10 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 
 - Run files are plain files in the data folder.
 - Each run has one folder: `runs/<run id>`.
-- Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`.
-- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch.
+- Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`, and `pullRequest` for Draft PR. An agent that may write files leaves its report in `agent-<agent id>.report.json`, with the same shape.
+- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. A working run's is `work-<project id>-<owner>_<repo>-<work item number>`, on the run's new branch from there.
 - See Agent runner for what the host writes to the stream log.
-- The outcome file path that the host gives an agent points into the run's folder, outside the worktree.
+- The report file path that the host gives an agent points into the run's folder, outside the worktree.
 - The clip of a run is kept as a run file. The detail pane plays it from there.
 - Run files outlive the teardown of the worktree.
 
@@ -1584,7 +1586,9 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 
 ### Commands
 
-- Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. It returns once the run-start writes are through and the run is stored.
+- Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
+- Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
+- A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
@@ -1641,7 +1645,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
 - Any value but `on` is off, so a typo never writes to a tracker.
 - The host checks the switch every second. It logs the setting at startup and on every change, and sends a fresh snapshot, whose `trackerWrites` says whether they are on. The top bar shows "Tracker writes off" while they are off.
-- While tracker writes are off, the host skips the claim, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment in the outcome's summary.
+- While tracker writes are off, the host skips the claim, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment, or its pull request's title and description, in the outcome's summary. It cannot push either.
 - An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
@@ -1839,7 +1843,7 @@ The farm is the v1 view of a project.
 - A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
 - Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
-- The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge.
+- The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".

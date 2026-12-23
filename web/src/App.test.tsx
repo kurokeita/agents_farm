@@ -8,9 +8,10 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { gadgets, item, widgets } from "./fixtures";
+import { gadgets, item, jsonPost, widgets } from "./fixtures";
 import {
 	type Farmhands,
+	type NoticeEntry,
 	type Poll,
 	type Project,
 	useFarm,
@@ -24,6 +25,7 @@ beforeEach(() => {
 	useFarm.setState({
 		live: true,
 		farm: { farmhands, polls: {}, projects: [] },
+		inbox: [],
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -157,37 +159,76 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
 	await pickWidgetsFolder();
+	fill("Quality gate commands (one per line)", "pnpm lint\npnpm test");
+	fireEvent.click(screen.getByRole("button", { name: "Add variable" }));
+	fireEvent.click(screen.getByRole("button", { name: "Add variable" }));
+	fill("Variable 1 name", "CI");
+	fill("Variable 1 value", "1");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-	expect(fetchMock).toHaveBeenCalledWith(
-		"/api/projects",
-		expect.objectContaining({ method: "POST" }),
-	);
-	const [, init] = fetchMock.mock.calls.find(
-		([url]) => url === "/api/projects",
-	) as unknown as [string, RequestInit];
-	expect(JSON.parse(init.body as string)).toEqual({
-		name: "Widgets",
-		tracker: "github",
-		trackerUrl: widgets.trackerUrl,
-		clonePath: widgets.clonePath,
+	expect(sentTo(fetchMock, "/api/projects")).toEqual({
+		method: "POST",
+		body: {
+			name: "Widgets",
+			tracker: "github",
+			trackerUrl: widgets.trackerUrl,
+			clonePath: widgets.clonePath,
+			qualityGateCommands: ["pnpm lint", "pnpm test"],
+			branchNameTemplate: "{kind}/{id}-{slug}",
+			environmentVariables: [{ name: "CI", value: "1" }],
+		},
 	});
 	expect(location.pathname).toBe("/projects/1");
 });
 
-test("editing puts to the project's own route", async () => {
+function sentTo(fetchMock: ReturnType<typeof stubFetch>, route: string) {
+	const [, init] = fetchMock.mock.calls.find(
+		([url]) => url === route,
+	) as unknown as [string, RequestInit];
+	return { method: init.method, body: JSON.parse(init.body as string) };
+}
+
+test("editing puts the changed settings to the project's own route", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	showProjects("/projects/1", widgets);
+	showProjects("/projects/1", {
+		...widgets,
+		qualityGateCommands: ["./gate.sh", "cargo test"],
+		branchNameTemplate: "{user}/{id}",
+		environmentVariables: [
+			{ name: "CI", value: "1" },
+			{ name: "LEVEL", value: "debug" },
+		],
+	});
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
-	fill("Name", "Renamed");
+	expect(
+		screen.getByLabelText("Quality gate commands (one per line)"),
+	).toHaveValue("./gate.sh\ncargo test");
+	expect(screen.getByLabelText("Branch name template")).toHaveValue(
+		"{user}/{id}",
+	);
+	fill("Branch name template", "{kind}/{slug}");
+	const remove = screen.getByRole("button", { name: "Remove variable 1" });
+	remove.focus();
+	fireEvent.click(remove);
+	expect(screen.getByLabelText("Variable 1 name")).toHaveValue("LEVEL");
+	expect(remove).toHaveFocus();
+	fireEvent.click(screen.getByRole("button", { name: "Add variable" }));
+	const removeLast = screen.getByRole("button", { name: "Remove variable 2" });
+	removeLast.focus();
+	fireEvent.click(removeLast);
+	expect(screen.getByRole("dialog")).toHaveFocus();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-	expect(fetchMock).toHaveBeenCalledWith(
-		"/api/projects/1",
-		expect.objectContaining({ method: "PUT" }),
-	);
+	expect(sentTo(fetchMock, "/api/projects/1")).toMatchObject({
+		method: "PUT",
+		body: {
+			qualityGateCommands: ["./gate.sh", "cargo test"],
+			branchNameTemplate: "{kind}/{slug}",
+			environmentVariables: [{ name: "LEVEL", value: "debug" }],
+		},
+	});
 });
 
 test("the clone path is chosen in a folder browser, never typed", async () => {
@@ -363,6 +404,32 @@ test("the rest bed's sign counts the farmhands that are free across every farm",
 	expect(screen.getByText("Rest bed · 10 of 12")).toBeVisible();
 });
 
+test("the Notice of a finished run marks its own plot as waiting on you", () => {
+	const notice: NoticeEntry = {
+		id: 5,
+		project: 1,
+		workItem: 40,
+		run: 3,
+		stage: "summary",
+		agent: 9,
+		createdAt: 0,
+		title: "Run finished",
+		body: "Opened it.",
+		kind: "notice",
+		reason: "run finished",
+		actions: ["dismiss"],
+	};
+	const ofAnotherProject = { ...notice, id: 6, project: 2, workItem: 41 };
+	useFarm.setState({ inbox: [notice, ofAnotherProject] });
+	polled([workItem(40, "drafted"), workItem(41, "drafted")], "ok", [40, 41]);
+	const signs = [...document.querySelectorAll(".plot-sign")];
+	expect(signs.map((sign) => sign.classList.contains("warn"))).toEqual([
+		true,
+		false,
+	]);
+	expect(signs[0]).toHaveTextContent("Drafted · waiting on you");
+});
+
 test.each([
 	["stays until a farmhand has destroyed it", false, 2],
 	["goes at once with reduced motion", true, 1],
@@ -419,12 +486,6 @@ function openSeedBag(...items: WorkItem[]) {
 	return within(screen.getByRole("dialog", { name: /^Seed bag/ }));
 }
 
-const jsonPost = {
-	method: "POST",
-	headers: { "content-type": "application/json" },
-	body: "{}",
-};
-
 test("Plant on a Needs-info seed starts a triage run with no question", async () => {
 	const fetchMock = stubFetch(200, { run: 1 });
 	const bag = openSeedBag(workItem(2, "needs-info"));
@@ -439,37 +500,63 @@ test("Plant on a Needs-info seed starts a triage run with no question", async ()
 	expect(bag.queryByRole("alert")).toBeNull();
 });
 
-test.each(["new", "ready-for-human"] as const)(
-	"Plant on a %s seed asks first, then runs triage",
-	async (state) => {
+test.each([
+	["new", "triage"],
+	["ready-for-human", "work"],
+] as const)(
+	"Plant on a %s seed asks first, then starts the chosen %s run",
+	async (state, command) => {
 		const fetchMock = stubFetch(200, { run: 1 });
 		const bag = openSeedBag(workItem(3, state));
 		fireEvent.click(bag.getByRole("button", { name: "Plant… #3" }));
 		const ask = within(
 			await screen.findByRole("dialog", { name: "Plant #3: triage or work?" }),
 		);
-		expect(ask.getByRole("button", { name: "Start work" })).toBeDisabled();
+		const triage = ask.getByRole("button", { name: "Run triage" });
+		const work = ask.getByRole("button", { name: "Start work" });
+		expect(triage).toHaveAttribute("aria-pressed", "true");
+		expect(work).toHaveAttribute("aria-pressed", "false");
+		if (command === "work") {
+			fireEvent.click(work);
+			expect(triage).toHaveAttribute("aria-pressed", "false");
+			expect(work).toHaveAttribute("aria-pressed", "true");
+		}
 		expect(fetchMock).not.toHaveBeenCalled();
 		fireEvent.click(ask.getByRole("button", { name: "Start run" }));
 
 		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				"/api/projects/1/work-items/3/triage",
-				jsonPost,
-			),
+			expect(fetchMock.mock.calls).toEqual([
+				[`/api/projects/1/work-items/3/${command}`, jsonPost],
+			]),
 		);
 	},
 );
 
-test("Plant waits for working runs on a Ready-for-agent seed and skips others' seeds", () => {
+test("Plant on a Ready-for-agent seed starts work with no question and skips others' seeds", async () => {
+	const fetchMock = stubFetch(200, { run: 1 });
 	const bag = openSeedBag(
 		workItem(4, "ready-for-agent"),
 		workItem(5, "new", "other"),
 	);
-	expect(
-		bag.getByRole("button", { name: "Plant and start work #4" }),
-	).toBeDisabled();
 	expect(bag.queryByRole("button", { name: /#5/ })).toBeNull();
+	const plant = bag.getByRole("button", { name: "Plant and start work #4" });
+	act(() => plant.focus());
+	fireEvent.click(plant);
+
+	await waitFor(() =>
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/projects/1/work-items/4/work",
+			jsonPost,
+		),
+	);
+	const poll = farm().polls["1"];
+	const workItems = [{ ...workItem(4, "working"), pending: true }];
+	act(() =>
+		useFarm.setState({
+			farm: { ...farm(), polls: { "1": { ...poll, workItems } } },
+		}),
+	);
+	expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toHaveFocus();
 });
 
 test("a Plant that fails shows the error in the seed bag", async () => {

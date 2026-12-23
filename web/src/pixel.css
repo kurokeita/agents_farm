@@ -270,6 +270,21 @@ button.place:enabled {
 	gap: 4px;
 }
 
+fieldset.field {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.field legend {
+	padding: 0;
+}
+
+textarea.pixel-input {
+	resize: vertical;
+}
+
 .pixel-input {
 	min-width: 0;
 	padding: 4px 8px;
@@ -553,6 +568,22 @@ button.place:enabled {
 	background: #ffc266;
 }
 
+.chip.passed {
+	background: #d9bf7a;
+}
+
+button.chip {
+	font-family: inherit;
+	line-height: inherit;
+	color: inherit;
+	border-radius: 0;
+	cursor: pointer;
+}
+
+.chip[aria-pressed="true"] {
+	box-shadow: 0 3px 0 var(--ink);
+}
+
 .pane-tabs {
 	display: flex;
 	flex: 1;
@@ -596,6 +627,10 @@ button.place:enabled {
 .transcript .run-bar {
 	flex-shrink: 0;
 	margin-bottom: 10px;
+}
+
+.run-bar .chips {
+	margin-bottom: 6px;
 }
 
 .run-toggle {
@@ -736,6 +771,7 @@ button.place:enabled {
 
 .card-title:focus-visible,
 .run-toggle:focus-visible,
+.chip:focus-visible,
 :is(.card, .pane) a:focus-visible,
 .pane [role="tab"]:focus-visible,
 .pane [role="tabpanel"]:focus-visible,

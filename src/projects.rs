@@ -12,10 +12,11 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::branch;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
-use crate::runs::{self, Halt};
+use crate::runs::{self, Halt, Planting};
 use crate::tracker_writes;
 
 pub const FARMHAND_LIMIT: i64 = 12;
@@ -30,9 +31,8 @@ pub struct AppState {
     pub polls: Mutex<BTreeMap<i64, PollResult>>,
     /// Ends a project's wait for its next poll.
     pub repoll: Mutex<BTreeMap<i64, Arc<Notify>>>,
-    /// The farmhand of each Plant whose tracker writes are still on their way, by project and
-    /// work item.
-    pub planting: Mutex<BTreeMap<(i64, i64), i64>>,
+    /// Each run start whose tracker writes are still on their way, by project and work item.
+    pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -62,6 +62,13 @@ impl AppState {
         let _ = db.execute("ALTER TABLE agents ADD COLUMN interrupted INTEGER", []);
         let _ = db.execute("ALTER TABLE agents ADD COLUMN unread_prompt TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reason TEXT", []);
+        // And for one from before working runs.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN branch TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN settings TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN planted INTEGER", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN clone_path TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN repo_url TEXT", []);
+        let _ = db.execute("ALTER TABLE projects ADD COLUMN settings TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -69,7 +76,8 @@ impl AppState {
                 tracker TEXT NOT NULL,
                 tracker_url TEXT NOT NULL,
                 clone_path TEXT NOT NULL,
-                repo_url TEXT NOT NULL
+                repo_url TEXT NOT NULL,
+                settings TEXT
             );
             CREATE TABLE IF NOT EXISTS plots (
                 project_id INTEGER NOT NULL,
@@ -166,7 +174,8 @@ impl AppState {
 
     fn list(&self) -> Vec<Project> {
         self.rows(
-            "SELECT id, name, tracker, tracker_url, clone_path, repo_url FROM projects ORDER BY id",
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings
+             FROM projects ORDER BY id",
             [],
             |r| {
                 Ok(Project {
@@ -176,6 +185,7 @@ impl AppState {
                     tracker_url: r.get(3)?,
                     clone_path: r.get(4)?,
                     repo_url: r.get(5)?,
+                    settings: Settings::stored(r.get(6)?),
                 })
             },
         )
@@ -188,12 +198,22 @@ impl AppState {
             tracker,
             tracker_url,
             clone_path,
+            settings,
         } = input;
         let db = self.db.lock().unwrap();
         db.execute(
-            "INSERT OR REPLACE INTO projects (id, name, tracker, tracker_url, clone_path, repo_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, tracker, tracker_url, clone_path, repo_url],
+            "INSERT OR REPLACE INTO projects
+                (id, name, tracker, tracker_url, clone_path, repo_url, settings)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                name,
+                tracker,
+                tracker_url,
+                clone_path,
+                repo_url,
+                json!(settings).to_string()
+            ],
         )
         .unwrap();
         Project {
@@ -203,7 +223,61 @@ impl AppState {
             tracker_url,
             clone_path,
             repo_url,
+            settings,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+}
+
+/// What a run starts from. A run keeps a copy, so an edit of its project does not reach it.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub quality_gate_commands: Vec<String>,
+    pub branch_name_template: String,
+    pub environment_variables: Vec<Variable>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            quality_gate_commands: vec![],
+            branch_name_template: branch::DEFAULT_TEMPLATE.into(),
+            environment_variables: vec![],
+        }
+    }
+}
+
+impl Settings {
+    /// `None` is a row from before there were settings.
+    pub fn stored(json: Option<String>) -> Settings {
+        json.and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    async fn checked(mut self) -> Result<Settings, String> {
+        for command in &mut self.quality_gate_commands {
+            *command = command.trim().into();
+        }
+        self.quality_gate_commands.retain(|c| !c.is_empty());
+        self.branch_name_template = self.branch_name_template.trim().into();
+        if self.branch_name_template.is_empty() {
+            self.branch_name_template = branch::DEFAULT_TEMPLATE.into();
+        }
+        branch::check(&self.branch_name_template).await?;
+        for variable in &mut self.environment_variables {
+            variable.name = variable.name.trim().into();
+            let Variable { name, value } = variable;
+            if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+                return Err(format!("{name:?} cannot be an environment variable"));
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -215,7 +289,9 @@ pub struct Project {
     tracker: String,
     pub tracker_url: String,
     pub clone_path: String,
-    repo_url: String,
+    pub repo_url: String,
+    #[serde(flatten)]
+    pub settings: Settings,
 }
 
 #[derive(Deserialize)]
@@ -225,6 +301,8 @@ pub struct ProjectInput {
     tracker: String,
     tracker_url: String,
     clone_path: String,
+    #[serde(flatten)]
+    settings: Settings,
 }
 
 pub type Failure = (StatusCode, Json<Value>);
@@ -331,6 +409,7 @@ async fn save(
         "azure_devops" => return Err(bad_request("Azure DevOps projects cannot be saved yet")),
         other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     }
+    input.settings = input.settings.checked().await.map_err(bad_request)?;
     let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url)
         .ok_or_else(|| bad_request("Tracker URL must look like https://github.com/owner/repo"))?;
     if tracker_host != "github.com" {
