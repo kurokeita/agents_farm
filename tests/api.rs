@@ -72,8 +72,11 @@ impl Host {
 
     /// What the fakes recorded under `key`: `gh` writes, `claude` spawns or its `stdin` lines.
     fn calls(&self, key: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.fakes.path().join("calls.jsonl"))
-            .unwrap_or_default()
+        let log =
+            std::fs::read_to_string(self.fakes.path().join("calls.jsonl")).unwrap_or_default();
+        // A fake can be in the middle of its last line.
+        let (whole, _) = log.rsplit_once('\n').unwrap_or_default();
+        whole
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|call| call.get(key).is_some())
@@ -2304,7 +2307,7 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     let second: Value = second.await.unwrap().json().await.unwrap();
     let run = |id: i64, last_event_at: &Value| {
         json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
-            "interrupted": false, "lastEventAt": last_event_at, "feedback": [],
+            "interrupted": false, "lastEventAt": last_event_at, "port": null, "feedback": [],
             "stages": [{"stage": "triage", "agent": id}]})
     };
     let runs = json!({TRIAGED.to_string():
@@ -2420,7 +2423,7 @@ const UNREADY: &str = "--remove-label ready-for-agent";
 /// A `claude` whose every stage ends done with a summary of its own. `stages` changes that.
 fn working(stages: Value) -> Value {
     let mut all = json!({});
-    for stage in STAGES {
+    for stage in ["setup"].into_iter().chain(STAGES) {
         let summary = format!("What {stage} found.");
         all[stage] = json!({"outcome": {"status": "done", "summary": summary}});
     }
@@ -2899,7 +2902,7 @@ async fn a_resumed_agent_without_its_skill_pauses_and_retry_stage_starts_a_fresh
 }
 
 #[tokio::test]
-async fn a_stopped_working_run_keeps_its_work_and_the_next_plant_says_so() {
+async fn a_stopped_working_run_keeps_its_work_and_the_next_one_takes_it_up() {
     let farm = TriageFarm::start(&triage_scenario(
         facts(&["ready-for-agent"], &[]),
         &[CLAIM, UNREADY, RELEASE],
@@ -2915,12 +2918,12 @@ async fn a_stopped_working_run_keeps_its_work_and_the_next_plant_says_so() {
     assert_eq!(farm.host.tracker_writes(), [CLAIM, UNREADY, RELEASE]);
     assert_eq!(farm.worktrees(), 1);
     assert!(farm.has_branch(BRANCH));
-    let (status, body) = farm.work().await;
-    assert_eq!(status, 502);
-    let error = body["error"].as_str().unwrap();
-    assert!(error.contains("git worktree remove"), "{error}");
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
     assert_eq!(farm.worktrees(), 1);
-    assert_eq!(farm.host.tracker_writes().len(), 3, "nothing was claimed");
 }
 
 #[tokio::test]
@@ -4048,4 +4051,605 @@ async fn no_run_or_move_starts_on_an_azure_devops_work_item() {
         assert!(error.contains("only reads Azure DevOps"), "{error}");
     }
     assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+/// What a setup script leaves in the worktree on each run: the port that it got.
+const SETUP: &str = "echo \"port $WORKTREE_PORT\" >> setup.log";
+
+/// Stands in for a project's own skill: the recording lists it, and no working stage invokes it.
+const SETUP_SKILL: &str = "mattpocock-skills:triage";
+
+impl TriageFarm {
+    /// `held`, in a project whose worktree setup is `setup`.
+    async fn with_setup(kind: &str, name: &str, stages: Value) -> TriageFarm {
+        let farm = TriageFarm::held(stages).await;
+        let setup = json!({"worktreeSetup": {"kind": kind, "name": name}});
+        assert_eq!(farm.save_settings(setup).await.0, 200);
+        farm
+    }
+
+    async fn latest_run(&self) -> Value {
+        let poll = poll_until(&self.host, |_| true).await;
+        poll["runs"][TRIAGED.to_string()][0].clone()
+    }
+
+    fn worktree(&self) -> std::path::PathBuf {
+        let name = format!("work-1-kurokeita_agents_farm-{TRIAGED}");
+        self.data.path().join("worktrees").join(name)
+    }
+
+    fn setups(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.worktree().join("setup.log"));
+        log.unwrap_or_default().lines().map(String::from).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_setup_script_runs_before_verify_and_every_stage_gets_its_port() {
+    let farm = TriageFarm::with_setup("script", SETUP, json!({})).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let run = farm.latest_run().await;
+    let port = run["port"].as_i64().unwrap();
+    assert_eq!(farm.setups(), [format!("port {port}")]);
+    assert_eq!(run["stages"][0], json!({"stage": "setup", "agent": 1}));
+    let agents = farm.host.calls("claude");
+    assert_eq!(agents.len(), STAGES.len(), "the script has no agent");
+    for agent in &agents {
+        assert_eq!(agent["port"], port.to_string());
+    }
+    let prompts = farm.prompts();
+    assert!(prompts[0].contains("You are the verify agent"));
+    assert!(prompts.iter().all(|p| p.contains(&port.to_string())));
+}
+
+#[tokio::test]
+async fn a_run_without_a_setup_entry_starts_at_verify_and_offers_no_app() {
+    let farm = TriageFarm::held(json!({})).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let run = farm.latest_run().await;
+    assert_eq!(run["stages"], stage_list(5));
+    assert_eq!(run["port"], Value::Null);
+    let port = farm.host.calls("claude")[0]["port"].clone();
+    assert!(port.as_str().unwrap().parse::<u16>().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_failed_setup_script_pauses_the_run_and_retry_runs_it_again_in_its_worktree() {
+    let script = format!("{SETUP}; test -f ready || {{ echo no node here >&2; exit 3; }}");
+    let farm = TriageFarm::with_setup("script", &script, json!({})).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("paused").await;
+    let notice = farm.inbox_of(1).await.remove(0);
+    assert_eq!(notice["reason"], "failed");
+    assert_eq!(notice["stage"], "setup");
+    assert_eq!(notice["actions"], json!(["retry", "stop"]));
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("no node here"), "{body}");
+    assert!(body.contains("exit status: 3"), "{body}");
+    assert!(farm.host.calls("claude").is_empty());
+
+    std::fs::write(farm.worktree().join("ready"), "").unwrap();
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let setups = farm.setups();
+    assert_eq!(setups.len(), 2);
+    assert_eq!(setups[0], setups[1], "the port stays");
+}
+
+#[tokio::test]
+async fn a_paused_setup_script_ends_itself_and_is_retried_not_resumed() {
+    let script = format!(
+        "{SETUP}; test -f ended && exit; trap 'echo > ended; exit 1' TERM; sleep 60 & wait"
+    );
+    let farm = TriageFarm::with_setup("script", &script, json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    wait_for(|| farm.setups().len() == 1).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    farm.until_run_is("paused").await;
+    assert!(farm.worktree().join("ended").exists());
+    assert_eq!(farm.latest_run().await["interrupted"], false);
+    farm.inbox_of(0).await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.setups().len(), 2);
+}
+
+#[tokio::test]
+async fn a_setup_script_that_ignores_the_pause_is_killed_with_its_children() {
+    for script in [
+        "trap '' TERM; sleep 60 & echo \"$$ $!\" > pids; wait",
+        "(trap '' TERM; exec sleep 60) & echo \"$$ $!\" > pids; wait",
+    ] {
+        let farm = TriageFarm::with_setup("script", script, json!({})).await;
+        assert_eq!(farm.work().await.0, 200);
+        let pids = || std::fs::read_to_string(farm.worktree().join("pids")).unwrap_or_default();
+        wait_for(|| pids().ends_with('\n')).await;
+        let pids: Vec<Value> = pids()
+            .split_whitespace()
+            .map(|pid| pid.parse::<i64>().unwrap().into())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        assert!(pids.iter().all(is_alive));
+
+        let asked = std::time::Instant::now();
+        assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+        assert!(asked.elapsed() >= GRACE, "{script} got its grace period");
+        farm.until_run_is("paused").await;
+        wait_for(|| !pids.iter().any(is_alive)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_setup_skill_runs_in_an_agent_whose_outcome_file_says_how_it_went() {
+    let failed = json!({"status": "failed", "summary": "The registry is down."});
+    let stages = json!({"setup": {"outcome": failed}});
+    let farm = TriageFarm::with_setup("skill", &format!(" /{SETUP_SKILL} "), stages).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("paused").await;
+    let notice = farm.inbox_of(1).await.remove(0);
+    assert_eq!(notice["body"], "The registry is down.");
+    let port = farm.latest_run().await["port"].to_string();
+    let agent = farm.host.calls("claude").remove(0);
+    assert_eq!(agent["port"], port.as_str());
+    let args = agent["claude"].as_array().unwrap();
+    assert!(args.contains(&json!("sonnet")), "the doing group's model");
+    let prompt = farm.prompts().remove(0);
+    let opening = format!("/{SETUP_SKILL} Set up this worktree");
+    assert!(prompt.starts_with(&opening), "{prompt}");
+    assert!(prompt.contains("in the background"), "{prompt}");
+
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let prompts = farm.prompts();
+    assert!(prompts[1].contains("The registry is down."));
+    assert!(prompts[2].contains("You are the verify agent"));
+}
+
+#[tokio::test]
+async fn a_setup_skill_that_is_not_loaded_is_named_in_the_notice() {
+    let farm = TriageFarm::with_setup("skill", "prepare", json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(
+        (&entry["reason"], &entry["stage"]),
+        (&"missing skill".into(), &"setup".into())
+    );
+    assert!(entry["body"].as_str().unwrap().contains("`prepare`"));
+    farm.until_run_is("paused").await;
+
+    let loaded = json!({"setup": {"replay": farm.recording_with_skills(&["prepare"])}});
+    farm.host.script(&TriageFarm::held_scenario(loaded));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+
+    farm.inbox_of(1).await;
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    let entries = farm.inbox_of(2).await;
+    let failed = entries.iter().find(|e| e["reason"] == "setup failed");
+    assert!(
+        failed.unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .contains("`prepare`")
+    );
+}
+
+#[tokio::test]
+async fn a_setup_skill_paused_at_its_question_starts_from_the_beginning() {
+    let replays = tempfile::tempdir().unwrap();
+    let replay = replays.path().join("replay");
+    let input = json!({"questions": [question("Which?", false)]});
+    let ask = request("ask", "AskUserQuestion", &input);
+    std::fs::write(&replay, format!("{ask}\n{{\"type\":\"result\"}}")).unwrap();
+    let stages = json!({"setup": {"replay": replay, "asks": true, "stuck": true}});
+    let farm = TriageFarm::with_setup("skill", "prepare", stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.inbox_of(1).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.inbox_of(1).await;
+    let calls = farm.host.calls("claude");
+    assert_eq!(option_value(&calls[1], "--resume"), None);
+    let prompts = farm.prompts();
+    let last = prompts.last().unwrap();
+    assert!(last.starts_with("/prepare "), "{last}");
+}
+
+#[tokio::test]
+async fn a_worktree_setup_is_optional_and_a_skill_is_one_word() {
+    let farm = TriageFarm::held(json!({})).await;
+    assert_eq!(projects(&farm.host).await[0]["worktreeSetup"], Value::Null);
+    for (kind, name, saved) in [
+        ("script", "  ", Value::Null),
+        ("skill", " / ", Value::Null),
+        (
+            "skill",
+            "/team:setup",
+            json!({"kind": "skill", "name": "team:setup"}),
+        ),
+        (
+            "script",
+            " ./setup.sh --fast ",
+            json!({"kind": "script", "name": "./setup.sh --fast"}),
+        ),
+    ] {
+        let setup = json!({"worktreeSetup": {"kind": kind, "name": name}});
+        let (status, body) = farm.save_settings(setup).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["project"]["worktreeSetup"], saved);
+    }
+    let two_words = json!({"worktreeSetup": {"kind": "skill", "name": "set up"}});
+    assert_eq!(farm.save_settings(two_words).await.0, 400);
+}
+
+impl TriageFarm {
+    /// Set up, with one commit in its worktree, and stopped by the dev at Implement.
+    async fn stopped() -> TriageFarm {
+        let stages = json!({"implement": {"until": "/never"}});
+        let farm = TriageFarm::with_setup("script", SETUP, stages).await;
+        assert_eq!(farm.work().await.0, 200);
+        farm.until_agent_spoke(3).await;
+        let commit = ["commit", "-q", "--allow-empty", "-m", "half done"];
+        git(&farm.worktree(), &commit);
+        assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+        farm.until_run_is("stopped").await;
+        farm.host.script(&TriageFarm::held_scenario(json!({})));
+        farm
+    }
+
+    async fn work_again(&self) -> Value {
+        let (status, body) = self.work().await;
+        assert_eq!(status, 200, "{body}");
+        self.until_run_is("finished").await;
+        self.latest_run().await
+    }
+
+    fn head(&self) -> String {
+        git(&self.worktree(), &["log", "-1", "--format=%s %D"])
+    }
+}
+
+#[tokio::test]
+async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_setup() {
+    let farm = TriageFarm::stopped().await;
+    let port = farm.latest_run().await["port"].clone();
+    std::fs::write(farm.worktree().join("unsaved.txt"), "half").unwrap();
+    let changed = json!({
+        "branchNameTemplate": "other/{id}",
+        "worktreeSetup": {"kind": "script", "name": "echo changed >> setup.log"},
+    });
+    assert_eq!(farm.save_settings(changed).await.0, 200);
+
+    let run = farm.work_again().await;
+
+    assert_eq!(run["port"], port);
+    assert_eq!(run["stages"][0]["stage"], "verify");
+    assert_eq!(farm.setups(), [format!("port {port}")]);
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+    assert!(farm.worktree().join("unsaved.txt").exists());
+    let prompts = farm.prompts();
+    assert!(!prompts[0].contains("earlier run"), "{}", prompts[0]);
+    assert!(prompts[2].contains("earlier run"), "{}", prompts[2]);
+    let draft_pr = &prompts[5];
+    assert!(draft_pr.contains("already has an open pull request, use that one"));
+}
+
+#[tokio::test]
+async fn a_worktree_deleted_by_hand_is_cut_again_on_the_branch_that_is_left() {
+    let farm = TriageFarm::stopped().await;
+    let delete = || std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let on_branch = format!("half done HEAD -> {BRANCH}");
+
+    delete();
+    let run = farm.work_again().await;
+    assert_eq!(run["stages"][0]["stage"], "setup");
+    assert_eq!(farm.setups().len(), 1);
+    assert_eq!(farm.head(), on_branch, "the local branch");
+
+    git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+    delete();
+    git(farm.clone.path(), &["worktree", "prune"]);
+    git(farm.clone.path(), &["branch", "-D", BRANCH]);
+    farm.work_again().await;
+    assert!(farm.head().starts_with(&on_branch), "the remote branch");
+
+    git(
+        &farm.worktree(),
+        &["push", "-q", "origin", "--delete", BRANCH],
+    );
+    delete();
+    git(farm.clone.path(), &["worktree", "prune"]);
+    git(farm.clone.path(), &["branch", "-D", BRANCH]);
+    farm.work_again().await;
+    assert!(farm.head().starts_with("first HEAD -> "), "{}", farm.head());
+}
+
+#[tokio::test]
+async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alone() {
+    let farm = TriageFarm::stopped().await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    std::fs::create_dir(farm.worktree()).unwrap();
+    std::fs::write(farm.worktree().join("app.log"), "still here").unwrap();
+    let unknown = TriageFarm::held(json!({})).await;
+    let add = ["worktree", "add", "-q", "-b", "other"];
+    let path = unknown.worktree();
+    git(
+        unknown.clone.path(),
+        &[&add[..], &[path.to_str().unwrap()]].concat(),
+    );
+
+    for farm in [&farm, &unknown] {
+        let (status, body) = farm.work().await;
+
+        assert_eq!(status, 409, "{body}");
+        let folder = farm.worktree();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(folder.to_str().unwrap()), "{error}");
+        assert!(folder.exists());
+    }
+    assert!(farm.worktree().join("app.log").exists());
+}
+
+#[tokio::test]
+async fn git_refuses_a_branch_that_another_worktree_has_checked_out() {
+    let farm = TriageFarm::stopped().await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    git(farm.clone.path(), &["worktree", "prune"]);
+    git(farm.clone.path(), &["checkout", "-q", BRANCH]);
+
+    let (status, body) = farm.work().await;
+
+    assert_eq!(status, 502, "{body}");
+    let error = body["error"].as_str().unwrap();
+    let clone = farm.clone.path().file_name().unwrap().to_str().unwrap();
+    assert!(
+        error.contains(clone),
+        "it names the other checkout: {error}"
+    );
+    assert_eq!(farm.worktrees(), 0);
+    assert!(farm.has_branch(BRANCH));
+}
+
+#[tokio::test]
+async fn a_setup_that_never_finished_runs_in_the_next_run_as_the_project_has_it_then() {
+    let farm = TriageFarm::with_setup("script", "exit 1", json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    let port = farm.latest_run().await["port"].clone();
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    let fixed = json!({"worktreeSetup": {"kind": "script", "name": SETUP}});
+    assert_eq!(farm.save_settings(fixed).await.0, 200);
+
+    let run = farm.work_again().await;
+
+    assert_eq!(run["port"], port);
+    assert_eq!(farm.setups(), [format!("port {port}")]);
+}
+
+#[tokio::test]
+async fn a_failed_start_of_a_later_run_leaves_the_kept_worktree_alone() {
+    let farm = TriageFarm::stopped().await;
+    let unassigned = facts(&["ready-for-agent"], &[]);
+    farm.host
+        .script(&triage_scenario(unassigned, &[], working(json!({}))));
+
+    assert_eq!(farm.work().await.0, 502);
+
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+}
+
+impl TriageFarm {
+    async fn until_run_is_at(&self, state: &str, stage: &str) -> Value {
+        let at = |run: &Value| run["state"] == state && run["stage"] == stage;
+        let poll = poll_until(&self.host, |p| at(&p["runs"][TRIAGED.to_string()][0])).await;
+        poll["runs"][TRIAGED.to_string()][0].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
+    let stages = json!({"implement": {"until": "/never"}});
+    let farm = TriageFarm::with_setup("skill", SETUP_SKILL, stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(3).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.feedback("Use S3.", false).await.0, 200);
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    scenario["claude"]["outcome"] = json!({"status": "done", "summary": "Resumed and built."});
+    farm.host.script(&scenario);
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "implement").await;
+    farm.until_unread(&["Use S3."]).await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+
+    let prompts = farm.prompts();
+    assert!(
+        prompts[3].contains("Set up this worktree"),
+        "{}",
+        prompts[3]
+    );
+    assert!(!prompts[3].contains("Use S3."), "{}", prompts[3]);
+    assert!(prompts[4].contains("Use S3."), "{}", prompts[4]);
+}
+
+/// A setup script that waits while the worktree has a file named `hold`.
+fn held_setup() -> String {
+    format!("{SETUP}; while test -f hold; do sleep 0.02; done; ! test -f broken")
+}
+
+#[tokio::test]
+async fn setup_runs_again_on_a_finished_run_and_nothing_else_starts_meanwhile() {
+    let farm = TriageFarm::with_setup("script", &held_setup(), json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("finished").await;
+    farm.inbox_of(1).await;
+    std::fs::write(farm.worktree().join("hold"), "").unwrap();
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+
+    let run = farm.until_run_is_at("running", "setup").await;
+    assert_eq!(run["agent"], 7);
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    assert_eq!(farm.work().await.0, 409);
+    assert_eq!(farm.command("setup", &json!({})).await.0, 409);
+    std::fs::remove_file(farm.worktree().join("hold")).unwrap();
+    let run = farm.until_run_is_at("finished", "summary").await;
+    assert_eq!(run["agent"], 6);
+    let setups = farm.setups();
+    assert_eq!(setups.len(), 2);
+    assert_eq!(setups[0], setups[1]);
+    farm.inbox_of(1).await;
+    assert_eq!(farm.work().await.0, 200);
+}
+
+#[tokio::test]
+async fn setup_runs_again_on_a_paused_run_which_then_retries_its_own_stage() {
+    let blocked = json!({"status": "blocked", "summary": "The app is down."});
+    let stages = json!({"implement": {"outcome": blocked}});
+    let farm = TriageFarm::with_setup("script", &held_setup(), stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    std::fs::write(farm.worktree().join("hold"), "").unwrap();
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+
+    farm.until_run_is_at("running", "setup").await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 409);
+    std::fs::remove_file(farm.worktree().join("hold")).unwrap();
+    farm.until_run_is_at("paused", "implement").await;
+    farm.inbox_of(1).await;
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let prompts = farm.prompts();
+    assert!(prompts[2].contains("You are the implement agent"));
+    assert!(prompts[2].contains("The app is down."));
+    assert!(prompts[2].contains("What verify found."));
+}
+
+#[tokio::test]
+async fn a_second_setup_that_fails_says_so_in_a_notice_and_leaves_the_run_as_it_was() {
+    let farm = TriageFarm::with_setup("script", &held_setup(), json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("finished").await;
+    std::fs::write(farm.worktree().join("broken"), "").unwrap();
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+
+    let notice = farm.inbox_of(2).await.remove(1);
+    assert_eq!(notice["reason"], "setup failed");
+    assert_eq!(notice["title"], "Worktree setup failed");
+    assert_eq!(notice["actions"], json!(["dismiss"]));
+    assert!(notice["body"].as_str().unwrap().contains("exit status: 1"));
+    farm.until_run_is_at("finished", "summary").await;
+    let dismiss = format!("/api/inbox/{}/dismiss", notice["id"]);
+    let answer = send(reqwest::Method::POST, &farm.host, &dismiss, &json!({})).await;
+    assert_eq!(answer.0, 200);
+    farm.inbox_of(1).await;
+}
+
+#[tokio::test]
+async fn a_second_setup_skill_takes_a_farmhand_until_it_ends_and_stop_ends_only_the_setup() {
+    let farm = TriageFarm::with_setup("skill", SETUP_SKILL, json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("finished").await;
+    let stuck = json!({"setup": {"until": "/never"}});
+    farm.host.script(&TriageFarm::held_scenario(stuck));
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+
+    farm.until_run_is_at("running", "setup").await;
+    let busy = busy_farmhands(&farm.host).await;
+    assert_eq!(busy.as_array().unwrap().len(), 1);
+    assert_eq!(busy[0]["workItem"], TRIAGED);
+    assert_eq!(busy[0]["planted"], false);
+    farm.until_agent_spoke(7).await;
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    farm.until_run_is_at("finished", "summary").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_stop_during_the_second_setup_of_a_paused_run_stops_the_run() {
+    let failed = json!({"status": "failed", "summary": "It broke."});
+    let stages = json!({"implement": {"outcome": failed}});
+    let farm = TriageFarm::with_setup("script", &held_setup(), stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    std::fs::write(farm.worktree().join("hold"), "").unwrap();
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    farm.until_run_is_at("running", "setup").await;
+
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+
+    farm.until_run_is_at("stopped", "implement").await;
+    farm.inbox_of(0).await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
+async fn setup_is_refused_without_an_entry_a_worktree_or_an_idle_run() {
+    let farm = TriageFarm::held(json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.command("setup", &json!({})).await.0, 409, "no entry");
+
+    let stages = json!({"implement": {"until": "/never"}});
+    let farm = TriageFarm::with_setup("script", SETUP, stages).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(3).await;
+    assert_eq!(farm.command("setup", &json!({})).await.0, 409, "live agent");
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let (status, body) = farm.command("setup", &json!({})).await;
+    assert_eq!(status, 409, "no worktree");
+    assert!(body["error"].as_str().unwrap().contains("gone"), "{body}");
+
+    let farm = TriageFarm::with_setup("script", "exit 1", json!({})).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    let (status, body) = farm.command("setup", &json!({})).await;
+    assert_eq!(status, 409, "paused at its setup: {body}");
+}
+
+#[tokio::test]
+async fn an_older_run_has_no_app_and_no_setup_once_a_later_one_has_the_worktree() {
+    let farm = TriageFarm::stopped().await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let none = json!({"worktreeSetup": null});
+    assert_eq!(farm.save_settings(none).await.0, 200);
+
+    farm.work_again().await;
+
+    let poll = poll_until(&farm.host, |_| true).await;
+    for run in poll["runs"][TRIAGED.to_string()].as_array().unwrap() {
+        assert_eq!(run["port"], Value::Null, "{run}");
+    }
+    let (status, body) = farm.command("setup", &json!({})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(farm.setups().is_empty());
 }
