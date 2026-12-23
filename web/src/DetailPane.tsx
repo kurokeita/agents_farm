@@ -5,13 +5,15 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { FormError } from "./FormError";
-import { InboxEntries } from "./Inbox";
+import { InboxEntries, passFocusOn } from "./Inbox";
 import { ItemContent } from "./ItemContent";
+import { RunActions } from "./RunActions";
 import {
 	type InboxEntry,
 	type Poll,
 	postCommand,
 	type Run,
+	type RunCommand,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -60,7 +62,24 @@ function RunSummary({ run }: { run: Run }) {
 	);
 }
 
-function RunBar({ run, noAgent }: { run?: Run; noAgent?: boolean }) {
+const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
+	running: ["pause", "stop"],
+	paused: ["retry", "stop"],
+	stopped: [],
+	finished: [],
+};
+
+function RunBar({
+	run,
+	noAgent,
+	note,
+	onNote,
+}: {
+	run?: Run;
+	noAgent: boolean;
+	note: string;
+	onNote: (note: string) => void;
+}) {
 	if (!run) {
 		return (
 			<p className="run-bar">
@@ -74,6 +93,14 @@ function RunBar({ run, noAgent }: { run?: Run; noAgent?: boolean }) {
 		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields
 		<div className="run-bar" role="group" aria-label="Run">
 			<RunSummary run={run} />
+			<div key={`${run.agent} ${run.state}`} ref={passFocusOn}>
+				<RunActions
+					run={run.id}
+					actions={RUN_ACTIONS[run.state]}
+					note={note}
+					onNote={onNote}
+				/>
+			</div>
 		</div>
 	);
 }
@@ -301,7 +328,16 @@ function PaneTabs({
 	inbox: InboxEntry[];
 	missing: string;
 }) {
-	const runBar = <RunBar run={runs[0]} noAgent={item?.state === "working"} />;
+	// Here, so it outlives a look at another tab.
+	const [note, setNote] = useState("");
+	const runBar = (
+		<RunBar
+			run={runs[0]}
+			noAgent={item?.state === "working"}
+			note={note}
+			onNote={setNote}
+		/>
+	);
 	return (
 		<Tabs.Root defaultValue="overview" className="pane-tabs">
 			<Tabs.List className="pane-tab-list">

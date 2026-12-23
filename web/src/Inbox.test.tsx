@@ -45,6 +45,34 @@ const greeting: InboxEntry = {
 	multiSelect: true,
 };
 
+const paused: InboxEntry = {
+	id: 5,
+	kind: "notice",
+	project: 1,
+	workItem: 7,
+	run: 3,
+	stage: "triage",
+	agent: 4,
+	createdAt: 2,
+	title: "Run paused: triage failed",
+	body: "No access to the **logs**.",
+	reason: "failed",
+	actions: ["retry", "stop"],
+};
+const loggedOut: InboxEntry = {
+	...paused,
+	id: 6,
+	project: 2,
+	workItem: null,
+	run: null,
+	stage: null,
+	agent: null,
+	title: "Tracker login failed",
+	body: "Log in again.",
+	reason: "auth failed",
+	actions: [],
+};
+
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
 	Response.json({}),
 );
@@ -234,4 +262,60 @@ test("the Inbox tab shows only its own work item's entries, with the same contro
 	fireEvent.click(within(entries[1]).getByRole("button", { name: /^Bye/ }));
 	await act(async () => {});
 	expect(answered()).toEqual([["/api/inbox/3/answer", ["Bye"]]]);
+});
+
+const posted = () =>
+	fetchMock.mock.calls
+		.filter(([url]) => url.startsWith("/api/runs/"))
+		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+
+test("a Notice shows why the run paused, and its buttons act on the run", async () => {
+	show([paused]);
+	const panel = within(openInbox(1));
+	expect(panel.getByText("Run paused: triage failed")).toBeVisible();
+	expect(panel.getByText("logs", { selector: "strong" })).toBeVisible();
+	expect(panel.getByRole("button", { name: /^Open #7/ })).toBeVisible();
+	expect(panel.queryByRole("textbox")).toBeNull();
+
+	const retry = panel.getByRole("button", { name: "Retry stage" });
+	fireEvent.click(retry);
+	fireEvent.click(retry);
+	await act(async () => {});
+	fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+	await act(async () => {});
+
+	expect(posted()).toEqual([
+		["/api/runs/3/retry", {}],
+		["/api/runs/3/stop", {}],
+	]);
+});
+
+test("a refused Notice button shows why", async () => {
+	fetchMock.mockResolvedValueOnce(
+		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
+	);
+	show([paused]);
+	const panel = within(openInbox(1));
+	fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+	expect(await panel.findByRole("alert")).toHaveTextContent("gh: HTTP 502");
+});
+
+test("a project-level Notice marks its project's tab and has no button and no Open link", () => {
+	show([loggedOut], "/projects/2/work-items/9");
+	const tabs = within(
+		screen.getByRole("tablist", { name: "Projects", hidden: true }),
+	);
+	const mark = { name: "Tracker problem", hidden: true };
+	const tab = (name: RegExp) =>
+		within(tabs.getByRole("tab", { name, hidden: true }));
+	expect(tab(/Gadgets/).getByRole("img", mark)).toBeInTheDocument();
+	expect(tab(/Widgets/).queryByRole("img", mark)).toBeNull();
+	const pane = within(screen.getByRole("dialog", { name: "Add a greeting" }));
+	expect(pane.getByRole("tab", { name: "Inbox (0)" })).toBeVisible();
+	fireEvent.click(pane.getByRole("button", { name: "Close" }));
+
+	const entry = within(openInbox(1)).getByRole("listitem");
+	expect(entry).toHaveTextContent("Gadgets");
+	expect(entry).toHaveTextContent("Log in again.");
+	expect(within(entry).queryByRole("button")).toBeNull();
 });

@@ -10,12 +10,12 @@ use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, oneshot};
 
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult};
-use crate::runs;
+use crate::runs::{self, Halt};
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
@@ -36,17 +36,29 @@ pub struct AppState {
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
+    /// Ends the live agent of a run, by run.
+    pub halts: Mutex<BTreeMap<i64, oneshot::Sender<Halt>>>,
     pub poll_interval: Duration,
+    /// How long an agent gets to end after Pause or Stop, before it is killed.
+    pub grace: Duration,
 }
 
 impl AppState {
-    pub fn new(db: Connection, data_dir: PathBuf, poll_interval: Duration) -> Arc<AppState> {
+    pub fn new(
+        db: Connection,
+        data_dir: PathBuf,
+        poll_interval: Duration,
+        grace: Duration,
+    ) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN tracker_url TEXT", []);
+        // And for one from before Notices and Retry stage.
+        let _ = db.execute("ALTER TABLE agents ADD COLUMN asking INTEGER", []);
+        let _ = db.execute("ALTER TABLE inbox ADD COLUMN reason TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
@@ -76,7 +88,9 @@ impl AppState {
             planting: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
+            halts: Mutex::default(),
             poll_interval,
+            grace,
         });
         for project in state.list() {
             poll::start(&state, project.id, &project.tracker_url);
@@ -261,7 +275,10 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    match String::from_utf8_lossy(&out.stderr).trim() {
+        "" => Err(format!("{program} failed with {}", out.status)),
+        error => Err(error.into()),
+    }
 }
 
 pub async fn gh(args: &[&str]) -> Result<String, String> {

@@ -903,8 +903,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The interrupted turn ends with an `error_during_execution` result.
 - The host then closes stdin.
-- The host kills the process only if it has not exited after a short grace period.
-- A pending question is canceled and its inbox entry is closed.
+- The host kills the process only if it has not exited after a grace period of 10 seconds. An idle CLI exits about 2 seconds after the interrupt.
+- A pending question is canceled and its inbox entry is closed. The interrupt alone cancels it on the wire: the CLI answers with a `control_cancel_request`, so the host sends no answer to the question.
 - Pause uses the same sequence as Stop: it interrupts the agent, closes stdin, and kills only after a missed grace period. It cancels an open question as Stop does. See Run lifecycle for what Pause and Stop leave behind.
 
 ### Resume
@@ -913,8 +913,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - Resume by session id works headless and keeps the earlier conversation. The agent sees a cut-off tool call as "outcome unknown".
 - A question that was pending when the session ended comes back as a new request with a new id, and its wording may differ.
 
-**Unverified:** that a resumed agent asks a typed question again. Only a permission prompt was tested, with one run on a small model.
+**Unverified:** that a resumed agent reliably asks a typed question again. It did in one run on a small model with CLI 2.1.357.
 
+- A resumed agent counts as a new agent of the run: it has its own stream log and its own outcome file. The host passes the outcome schema again, and the outcome comes from the resumed agent's result as for a fresh one.
 - A resume does not restore the stored permission mode, so the host passes the permission mode again.
 - Resume is the one exception to the fresh-agent rule. See Run lifecycle for when the host resumes.
 
@@ -943,6 +944,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host kills on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup.
 - The host kills nothing when an agent or script exits by itself.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
+- The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
 - Before a kill the host compares the recorded start time, so a reused process id is never killed.
 - At startup the host kills any agent left from before a restart, by the same rule and with the same start time check. The host cannot reattach to an orphan's output, so an orphan is work nobody can watch, steer or answer. The orphan's transcript up to the kill stays. See Run lifecycle for how its run comes up.
 - A background process left by a finished Bash tool call is re-parented to process 1, and no kill of the agent reaches it. Accepted cost: any agent can leave a background process behind, and the factory does not detect it. See Pipeline for the running app, which relies on this.
@@ -1294,7 +1296,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Uncommitted changes in the worktree stay for the new agent to judge.
 - One exception to the fresh agent: when the run paused with a Question open or lost, Retry stage resumes that agent's session with a short "continue" message, so the agent asks again with its context intact. The agent had not failed, it was only waiting.
 
-**Unverified:** that a resumed agent asks a typed question again; only a permission prompt was tested, and only on CLI 2.1.351 with a small model.
+**Unverified:** that a resumed agent reliably asks a typed question again; it did in one run on CLI 2.1.357 with a small model.
 
 **Unverified:** that the Claude CLI prunes its sessions after 30 days by default; if it does, Retry stage that resumes a session on a run paused longer than that fails.
 
@@ -1315,6 +1317,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A run stopped by an outside edit keeps its claim. See Commands and consent.
 - See Farm view for the plot of a work item that goes to another assignee.
 - An edit of the title, the description or a comment does not touch the run.
+- When the last stage finishes before a Pause reaches the agent, the run finishes. A Stop always wins.
+- Stop of a paused run answers with an error when the claim cannot be released, and the run stays paused.
 - See Agent runner for how Stop interrupts the agent, closes stdin and waits a grace period before a kill.
 
 ### What the host kills
@@ -1455,14 +1459,15 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request of a work item is merged and its factory worktree is not clean | teardown due | | Tear down | the worktree is gone |
 | A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
-| A project's poll fails with an error the CLI reports as a login problem | auth failed | | none | the project's next poll succeeds |
+| A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
 | The clip upload fails or the clip is oversized | clip failed | the reason | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
-- **Unverified:** that the host can tell a login error from any other poll failure in the output of `az` and `gh`.
+- A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
+- **Unverified:** that the host can tell a login error from any other poll failure in the output of `az`, and that every login error of `gh` carries one of those two texts.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
 - The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand.
 - A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
@@ -1483,7 +1488,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - The auth-failed Notice and the poll-failed Notice are the only entries with a project and no work item. The rules below hold for both.
 - A project has at most one of them at a time.
 - It sits in the toolbar inbox with the project's name and no Open link.
-- It marks that project's tab.
+- It marks that project's tab with a `!` before the project's name.
+- When a poll fails for the other reason than the last one, the open entry changes in place.
 - It appears in no detail pane.
 - It closes only on the project's next good poll. See Backend for polling and the stale mark.
 
@@ -1573,6 +1579,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. It returns once the run-start writes are through and the run is stored.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. Retry stage takes an optional `note`. A run in the wrong state for the action answers 409.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
@@ -1622,6 +1629,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 | Port | | Same as the data folder. |
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
+| Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would open the released factory's SQLite file, and its startup cleanup would kill the released factory's agents.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
@@ -2142,7 +2150,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | Closing stdin never cuts a turn short, and a graceful CLI exit runs to its end. | Agent runner, Pipeline |
 | A slash command still expands when host text comes before it in the prompt. | Agent runner, Pipeline |
 | Whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command. | Pipeline |
-| A resumed agent asks a typed question again. | Agent runner, Run lifecycle |
+| A resumed agent reliably asks a typed question again. | Agent runner, Run lifecycle |
 | `--session-id` combined with `--resume`. | Agent runner |
 | The host can kill an agent after `init` and before the first model turn spends tokens. | Agent runner |
 | The `init` field names hold across CLI versions. | Agent runner |

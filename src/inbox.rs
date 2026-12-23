@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -26,8 +26,14 @@ pub const TABLE: &str = "
         body TEXT NOT NULL,
         options TEXT,
         multi_select INTEGER,
-        request_id TEXT
+        request_id TEXT,
+        reason TEXT
     );";
+
+const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+
+const LOGGED_OUT: &str = "`gh` is not logged in to GitHub, so this project's data is stale. Run \
+    `gh auth login` in a terminal. This notice closes on the next good poll.";
 
 /// A request whose agent waits. In memory only: it dies with the agent's stdin.
 pub struct Asked {
@@ -57,18 +63,84 @@ pub struct Entry {
     created_at: i64,
     title: String,
     body: String,
-    options: Value,
-    multi_select: bool,
+    #[serde(flatten)]
+    kind_fields: KindFields,
+}
+
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum KindFields {
+    Question {
+        options: Value,
+        multi_select: bool,
+    },
+    Notice {
+        reason: String,
+        actions: &'static [&'static str],
+    },
+}
+
+/// The run commands a Notice offers as buttons.
+fn actions(reason: &str) -> &'static [&'static str] {
+    match reason {
+        "failed" | "blocked" => &["retry", "stop"],
+        _ => &[],
+    }
+}
+
+/// Raises a Notice about a run that cannot go on.
+pub fn insert_notice(
+    db: &Connection,
+    from: &Asker,
+    reason: &str,
+    body: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        &format!(
+            "INSERT INTO inbox (kind, project_id, work_item, run_id, stage, agent_id,
+                created_at, title, body, reason)
+             VALUES ('notice', ?1, ?2, ?3, ?4, ?5, {NOW}, ?6, ?7, ?8)"
+        ),
+        params![
+            from.project,
+            from.work_item,
+            from.run,
+            from.stage,
+            from.agent,
+            format!("Run paused: {} {reason}", from.stage),
+            body,
+            reason,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_notices_of(db: &Connection, run: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM inbox WHERE kind = 'notice' AND run_id = ?1",
+        [run],
+    )?;
+    Ok(())
 }
 
 impl AppState {
     pub fn inbox(&self) -> Vec<Entry> {
         self.rows(
             "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
-                    title, body, options, multi_select
+                    title, body, options, multi_select, reason
              FROM inbox ORDER BY id",
             [],
             |r| {
+                let kind_fields = match r.get::<_, Option<String>>(12)? {
+                    Some(reason) => KindFields::Notice {
+                        actions: actions(&reason),
+                        reason,
+                    },
+                    None => KindFields::Question {
+                        options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                        multi_select: r.get(11)?,
+                    },
+                };
                 Ok(Entry {
                     id: r.get(0)?,
                     kind: r.get(1)?,
@@ -80,11 +152,51 @@ impl AppState {
                     created_at: r.get(7)?,
                     title: r.get(8)?,
                     body: r.get(9)?,
-                    options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
-                    multi_select: r.get(11)?,
+                    kind_fields,
                 })
             },
         )
+    }
+
+    /// Keeps the one Notice about a project's polls true: `None` is a good poll, which closes it.
+    pub fn report_poll(&self, project: i64, error: Option<&str>) -> rusqlite::Result<()> {
+        const OF_PROJECT: &str = "kind = 'notice' AND project_id = ?1 AND work_item IS NULL";
+        let db = self.db.lock().unwrap();
+        let Some(error) = error else {
+            let closed = db.execute(&format!("DELETE FROM inbox WHERE {OF_PROJECT}"), [project])?;
+            if closed > 0 {
+                let _ = self.changes.send(());
+            }
+            return Ok(());
+        };
+        let logged_out = ["HTTP 401", "gh auth login"]
+            .iter()
+            .any(|sign| error.contains(sign));
+        let (reason, title, body) = if logged_out {
+            ("auth failed", "Tracker login failed", LOGGED_OUT)
+        } else {
+            ("poll failed", "Tracker poll failed", error)
+        };
+        let same: Option<bool> = db
+            .query_row(
+                &format!("SELECT reason = ?2 AND body = ?3 FROM inbox WHERE {OF_PROJECT}"),
+                params![project, reason, body],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let sql = match same {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                format!("UPDATE inbox SET reason = ?2, title = ?3, body = ?4 WHERE {OF_PROJECT}")
+            }
+            None => format!(
+                "INSERT INTO inbox (kind, project_id, reason, title, body, created_at)
+                 VALUES ('notice', ?1, ?2, ?3, ?4, {NOW})"
+            ),
+        };
+        db.execute(&sql, params![project, reason, title, body])?;
+        let _ = self.changes.send(());
+        Ok(())
     }
 
     /// Posts one entry per question. The receiver gets the input with all `answers` once the last
@@ -95,10 +207,11 @@ impl AppState {
         let tx = db.transaction()?;
         for question in &asking.questions {
             tx.execute(
-                "INSERT INTO inbox (kind, project_id, work_item, run_id, stage, agent_id,
-                    created_at, title, body, options, multi_select, request_id)
-                 VALUES ('question', ?1, ?2, ?3, ?4, ?5,
-                    CAST(unixepoch('subsec') * 1000 AS INTEGER), ?6, ?7, ?8, ?9, ?10)",
+                &format!(
+                    "INSERT INTO inbox (kind, project_id, work_item, run_id, stage, agent_id,
+                        created_at, title, body, options, multi_select, request_id)
+                     VALUES ('question', ?1, ?2, ?3, ?4, ?5, {NOW}, ?6, ?7, ?8, ?9, ?10)"
+                ),
                 params![
                     from.project,
                     from.work_item,
@@ -121,16 +234,20 @@ impl AppState {
         Ok(answered)
     }
 
-    /// Nobody waits for these answers any more, since the agent has ended.
+    /// Nobody waits for these answers any more, since the agent has ended. The agent remembers that
+    /// it was asking, so Retry stage can resume its session.
     pub fn close_questions(&self, agent: i64) -> rusqlite::Result<()> {
         let mut asked = self.asked.lock().unwrap();
         asked.retain(|(asker, _), _| *asker != agent);
-        let db = self.db.lock().unwrap();
-        let closed = db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let closed = tx.execute(
             "DELETE FROM inbox WHERE kind = 'question' AND agent_id = ?1",
             [agent],
         )?;
         if closed > 0 {
+            tx.execute("UPDATE agents SET asking = 1 WHERE id = ?1", [agent])?;
+            tx.commit()?;
             let _ = self.changes.send(());
         }
         Ok(())

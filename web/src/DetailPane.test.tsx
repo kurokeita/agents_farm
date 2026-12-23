@@ -1,5 +1,6 @@
 import {
 	act,
+	cleanup,
 	fireEvent,
 	render,
 	screen,
@@ -395,4 +396,69 @@ test("arrow keys move between the tabs", async () => {
 	fireEvent.keyDown(overview, { key: "ArrowRight" });
 	const transcript = screen.getByRole("tab", { name: "Transcript" });
 	await waitFor(() => expect(transcript).toHaveFocus());
+});
+
+const posted = () =>
+	fetchMock.mock.calls
+		.filter(([url]) => url.startsWith("/api/runs/"))
+		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+
+test("a running run offers Pause and Stop", async () => {
+	show(item(), { run: running });
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(bar.queryByRole("textbox")).toBeNull();
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }));
+	await act(async () => {});
+	fireEvent.click(bar.getByRole("button", { name: "Stop" }));
+	await act(async () => {});
+	expect(posted()).toEqual([
+		["/api/runs/3/pause", {}],
+		["/api/runs/3/stop", {}],
+	]);
+});
+
+test("a paused run offers Retry stage with a note that outlives a look at the transcript", async () => {
+	show(item(), { run: { ...running, state: "paused" } });
+	const bar = () => within(screen.getByRole("group", { name: "Run" }));
+	expect(bar().queryByRole("button", { name: "Pause" })).toBeNull();
+	fireEvent.change(bar().getByRole("textbox"), {
+		target: { value: "Use S3." },
+	});
+	openTranscriptTab();
+	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	expect(bar().getByRole("textbox")).toHaveValue("Use S3.");
+	fireEvent.click(bar().getByRole("button", { name: "Retry stage" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/retry", { note: "Use S3." }]]);
+	expect(bar().getByRole("textbox")).toHaveValue("");
+});
+
+test("the pane keeps the focus when a run action goes away", () => {
+	show(item(), { run: running });
+	act(() => screen.getByRole("button", { name: "Pause" }).focus());
+	act(() =>
+		useFarm.setState((s) => ({
+			farm: {
+				...s.farm,
+				polls: {
+					"1": {
+						...s.farm.polls["1"],
+						runs: { "7": [{ ...running, state: "paused" }] },
+					},
+				},
+			},
+		})),
+	);
+	expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+	expect(screen.getByRole("tabpanel", { name: "Overview" })).toHaveFocus();
+});
+
+test("a run that ended offers no run action", () => {
+	for (const state of ["stopped", "finished"] as const) {
+		show(item(), { run: { ...running, state } });
+		const bar = within(screen.getByRole("group", { name: "Run" }));
+		expect(bar.queryByRole("button")).toBeNull();
+		cleanup();
+	}
 });

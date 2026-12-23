@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until};
 
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
@@ -78,13 +80,20 @@ fn outcome_schema() -> String {
 }
 
 /// A read-only agent: Edit and Write are denied, and the outcome comes back as structured output.
-pub fn spawn_read_only(worktree: &Path, session_id: &str, model: &str) -> std::io::Result<Child> {
+pub fn spawn_read_only(
+    worktree: &Path,
+    session_id: &str,
+    resume: bool,
+    model: &str,
+) -> std::io::Result<Child> {
+    // Never both: what the CLI does with the two together is not tested.
+    let session = if resume { "--resume" } else { "--session-id" };
     Command::new("claude")
         .args(["-p", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose"])
         .args(["--include-partial-messages", "--replay-user-messages"])
         .args(["--permission-prompt-tool", "stdio"])
-        .args(["--session-id", session_id])
+        .args([session, session_id])
         // Thinking arrives empty without the summaries, which the docs promise only for interactive
         // sessions. The style wins over the dev's own, so a terse one never thins out a transcript.
         .args([
@@ -106,6 +115,7 @@ pub fn spawn_read_only(worktree: &Path, session_id: &str, model: &str) -> std::i
         .current_dir(worktree)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .process_group(0)
         // A host error pauses the run, and no agent may work on behind a paused run.
         .kill_on_drop(true)
         .spawn()
@@ -130,12 +140,16 @@ async fn respond(
 
 /// `forward` gets the events of every line, once per line, since the page counts the lines by it.
 /// `ask` posts the questions of one request. What it returns gets the input with the answers.
+/// `halt` resolves when the dev wants the agent to end. An agent that is still alive `grace` later
+/// is left for the caller to kill, as is one that a host error leaves behind.
 pub async fn converse(
-    mut child: Child,
+    child: &mut Child,
     prompt: &str,
     mut log: tokio::fs::File,
     mut forward: impl FnMut(Vec<Event>),
     mut ask: impl FnMut(Asking) -> Result<oneshot::Receiver<Value>, String>,
+    halt: impl Future<Output = ()>,
+    grace: Duration,
 ) -> Result<Outcome, String> {
     let failed = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
@@ -150,11 +164,30 @@ pub async fn converse(
     let mut outcome = None;
     let mut open_questions = JoinSet::new();
     let mut line = Vec::new();
-    loop {
+    let mut silent = false;
+    let mut deadline = None;
+    tokio::pin!(halt);
+    let exit = loop {
         tokio::select! {
             // An answer can cut this read short. What it read stays in `line` for the next one.
-            read = stdout.read_until(b'\n', &mut line) => {
+            read = stdout.read_until(b'\n', &mut line), if !silent => {
                 read.map_err(failed("could not read the agent's output"))?;
+            }
+            exit = child.wait(), if silent => {
+                break exit.map_err(failed("could not wait for the agent"))?.to_string();
+            }
+            () = &mut halt, if deadline.is_none() => {
+                // This cancels an open question too. The agent may be gone, so an error is fine.
+                if let Some(mut stdin) = stdin.take() {
+                    let _ = send(&mut stdin, json!({"type": "control_request",
+                        "request_id": "halt", "request": {"subtype": "interrupt"}})).await;
+                }
+                open_questions = JoinSet::new();
+                deadline = Some(Instant::now() + grace);
+                continue;
+            }
+            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                break "none within the grace period".into();
             }
             Some(Ok((request_id, answered))) = open_questions.join_next() => {
                 if let Ok(input) = answered {
@@ -165,7 +198,8 @@ pub async fn converse(
             }
         }
         if line.is_empty() {
-            break;
+            silent = true;
+            continue;
         }
         log.write_all(&line)
             .await
@@ -200,10 +234,12 @@ pub async fn converse(
             }
         }
         line.clear();
+    };
+    match outcome {
+        Some(Ok(outcome)) => Ok(outcome),
+        // The interrupt itself makes the turn end with an error.
+        _ if deadline.is_some() => Err("The dev interrupted the agent.".into()),
+        Some(Err(e)) => Err(e),
+        None => Err(format!("the agent ended with no result: {exit}")),
     }
-    let exit = child
-        .wait()
-        .await
-        .map_err(failed("could not wait for the agent"))?;
-    outcome.unwrap_or_else(|| Err(format!("the agent ended with no result: {exit}")))
 }

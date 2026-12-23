@@ -20,6 +20,7 @@ mod folders;
 mod inbox;
 mod plots;
 mod poll;
+mod processes;
 mod projects;
 mod runs;
 mod stream;
@@ -37,6 +38,7 @@ struct Config {
     port: u16,
     poll_interval: Duration,
     heartbeat: Duration,
+    grace: Duration,
 }
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -60,6 +62,7 @@ impl Config {
             port: env_or("AGENTS_FARM_PORT", 4510),
             poll_interval: Duration::from_millis(env_or("AGENTS_FARM_POLL_INTERVAL_MS", 60_000)),
             heartbeat: Duration::from_millis(env_or("AGENTS_FARM_HEARTBEAT_MS", 15_000)),
+            grace: Duration::from_millis(env_or("AGENTS_FARM_GRACE_MS", 10_000)),
         }
     }
 }
@@ -132,7 +135,7 @@ async fn main() {
     let db = open_db(&config);
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
-    let state = AppState::new(db, data_dir, config.poll_interval);
+    let state = AppState::new(db, data_dir, config.poll_interval, config.grace);
     let app = Router::new()
         .route(
             "/api/events",
@@ -149,6 +152,9 @@ async fn main() {
             "/api/projects/{id}/work-items/{number}/refresh",
             post(poll::refresh_one),
         )
+        .route("/api/runs/{id}/pause", post(runs::pause))
+        .route("/api/runs/{id}/stop", post(runs::stop))
+        .route("/api/runs/{id}/retry", post(runs::retry))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .fallback(bundle_file)

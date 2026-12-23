@@ -108,6 +108,10 @@ a {
 	background: var(--go);
 }
 
+.pixel-button.bad {
+	background: var(--warn);
+}
+
 .top-bar {
 	display: flex;
 	flex-wrap: wrap;
@@ -495,6 +499,10 @@ button.place:enabled {
 
 .entry {
 	border-left-color: #e0851f;
+}
+
+.entry.bad {
+	border-left-color: #c0392b;
 }
 
 .entry .card-title {

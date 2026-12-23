@@ -71,6 +71,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							className="pixel-button tab"
 							onClick={() => navigate(`/projects/${p.id}`)}
 						>
+							{inbox.some((e) => e.project === p.id && e.workItem === null) && (
+								<span role="img" aria-label="Tracker problem">
+									!{" "}
+								</span>
+							)}
 							{p.name}
 						</Button>
 					))}
@@ -169,7 +174,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				container={main}
 				focusEntry={lastOpened}
 				onClose={() => setPanel(null)}
-				onOpen={({ id, project, workItem }) => {
+				onOpen={(id, project, workItem) => {
 					setLastOpened(id);
 					navigate(`/projects/${project}/work-items/${workItem}`);
 				}}

@@ -87,7 +87,7 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker_url: &str) {
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
-            if record(&state, id, &tracker_url, replaced, result.ok()) {
+            if record(&state, id, &tracker_url, replaced, result) {
                 tokio::select! {
                     () = tokio::time::sleep(state.poll_interval) => {}
                     () = repoll.notified() => {}
@@ -125,14 +125,14 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
     }
 }
 
-/// `None` is a failed poll: the last work items stay. A poll of an old Tracker URL is dropped.
+/// After a failed poll the last work items stay. A poll of an old Tracker URL is dropped.
 /// `false` when a `replace` outdated the poll, so the project needs a new read at once.
 fn record(
     state: &AppState,
     id: i64,
     tracker_url: &str,
     replaced: Option<u64>,
-    work_items: Option<Vec<WorkItem>>,
+    work_items: Result<Vec<WorkItem>, String>,
 ) -> bool {
     let mut polls = state.polls.lock().unwrap();
     let Some(poll) = polls.get_mut(&id).filter(|p| p.tracker_url == tracker_url) else {
@@ -141,14 +141,17 @@ fn record(
     if Some(poll.replaced) != replaced {
         return false;
     }
+    if let Err(e) = state.report_poll(id, work_items.as_ref().err().map(String::as_str)) {
+        eprintln!("could not store the poll notice of project {id}: {e}");
+    }
     let mut next = poll.clone();
     match work_items {
-        Some(items) => {
+        Ok(items) => {
             next.status = Status::Ok;
             next.work_items = Some(items);
             settle_plots(state, id, &mut next);
         }
-        None => next.status = Status::Failed,
+        Err(_) => next.status = Status::Failed,
     }
     if *poll != next {
         *poll = next;
@@ -281,16 +284,16 @@ mod tests {
     #[test]
     fn a_poll_that_began_before_a_replace_is_dropped() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        let state = AppState::new(db, "unused".into(), Duration::ZERO);
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO);
         let poll = PollResult::waiting("url", vec![None]);
         state.polls.lock().unwrap().insert(1, poll);
         let status = || state.polls.lock().unwrap()[&1].status;
 
         replace(&state, 1, "url", 41, None);
-        assert!(!record(&state, 1, "url", Some(0), Some(vec![])));
+        assert!(!record(&state, 1, "url", Some(0), Ok(vec![])));
         assert!(status() == Status::Waiting);
 
-        assert!(record(&state, 1, "url", Some(1), Some(vec![])));
+        assert!(record(&state, 1, "url", Some(1), Ok(vec![])));
         assert!(status() == Status::Ok);
     }
 }

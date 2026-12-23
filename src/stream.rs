@@ -9,6 +9,16 @@ pub enum Status {
     Failed,
 }
 
+impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Done => "done",
+            Status::Blocked => "blocked",
+            Status::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Outcome {
     pub status: Status,
