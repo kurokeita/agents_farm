@@ -126,8 +126,11 @@ export function plotViews(
 				waitingOnDev,
 			};
 		}
+		const run = poll?.runs[number]?.find(
+			(r) => r.state === "running" || r.state === "paused",
+		);
 		return {
-			step: growth.step,
+			step: (run?.stage as GrowthStep | undefined) ?? growth.step,
 			title: `#${number} ${item.title}`,
 			state: signText(item, growth.label, waitingOnDev),
 			faded: item.pending,

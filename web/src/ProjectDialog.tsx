@@ -1,10 +1,12 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
+import { Input } from "@base-ui/react/input";
 import { Select } from "@base-ui/react/select";
 import { type FormEvent, useId, useState } from "react";
 import { PathField } from "./FolderPicker";
 import { FormError } from "./FormError";
+import { passFocusOn } from "./focus";
 import { navigate, type Project, request, upsertProject } from "./store";
 
 const TRACKERS = [
@@ -29,7 +31,7 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop" />
-				<Dialog.Popup className="dialog">
+				<Dialog.Popup className="dialog panel">
 					<ProjectForm
 						project={project}
 						saving={saving}
@@ -61,6 +63,52 @@ function TextField(props: {
 	);
 }
 
+type Variables = Project["environmentVariables"];
+
+function VariableRows(props: {
+	variables: Variables;
+	onChange: (variables: Variables) => void;
+}) {
+	const { variables, onChange } = props;
+	return (
+		<fieldset className="field">
+			<legend>Environment variables</legend>
+			{variables.map((variable, index) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: the rows hold no state, and the focus stays in place
+				<div key={index} ref={passFocusOn} className="path-row">
+					{(["name", "value"] as const).map((part) => (
+						<Input
+							key={part}
+							className="pixel-input"
+							aria-label={`Variable ${index + 1} ${part}`}
+							placeholder={part}
+							value={variable[part]}
+							onValueChange={(text) =>
+								onChange(variables.with(index, { ...variable, [part]: text }))
+							}
+						/>
+					))}
+					<Button
+						type="button"
+						className="pixel-button"
+						aria-label={`Remove variable ${index + 1}`}
+						onClick={() => onChange(variables.filter((v) => v !== variable))}
+					>
+						×
+					</Button>
+				</div>
+			))}
+			<Button
+				type="button"
+				className="pixel-button"
+				onClick={() => onChange([...variables, { name: "", value: "" }])}
+			>
+				Add variable
+			</Button>
+		</fieldset>
+	);
+}
+
 function ProjectForm({
 	project,
 	saving,
@@ -76,6 +124,15 @@ function ProjectForm({
 	const [tracker, setTracker] = useState<string>(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");
 	const [clonePath, setClonePath] = useState(project?.clonePath ?? "");
+	const [gateCommands, setGateCommands] = useState(
+		project?.qualityGateCommands.join("\n") ?? "",
+	);
+	const [branchNameTemplate, setBranchNameTemplate] = useState(
+		project?.branchNameTemplate ?? "{kind}/{id}-{slug}",
+	);
+	const [variables, setVariables] = useState(
+		project?.environmentVariables ?? [],
+	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
 	const trackerLabel = useId();
@@ -91,7 +148,17 @@ function ProjectForm({
 		}>(
 			savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
 			savedId === undefined ? "POST" : "PUT",
-			{ name, tracker, trackerUrl, clonePath },
+			{
+				name,
+				tracker,
+				trackerUrl,
+				clonePath,
+				qualityGateCommands: gateCommands.split("\n"),
+				branchNameTemplate,
+				environmentVariables: variables.filter((v) =>
+					(v.name + v.value).trim(),
+				),
+			},
 		);
 		onSaving(false);
 		setError(error);
@@ -147,6 +214,21 @@ function ProjectForm({
 				onChange={setTrackerUrl}
 			/>
 			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
+			<Field.Root className="field">
+				<Field.Label>Quality gate commands (one per line)</Field.Label>
+				<Field.Control
+					className="pixel-input"
+					render={<textarea rows={2} />}
+					value={gateCommands}
+					onValueChange={setGateCommands}
+				/>
+			</Field.Root>
+			<TextField
+				label="Branch name template"
+				value={branchNameTemplate}
+				onChange={setBranchNameTemplate}
+			/>
+			<VariableRows variables={variables} onChange={setVariables} />
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">

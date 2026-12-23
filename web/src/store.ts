@@ -7,11 +7,16 @@ export type Project = {
 	trackerUrl: string;
 	clonePath: string;
 	repoUrl: string;
+	qualityGateCommands: string[];
+	branchNameTemplate: string;
+	environmentVariables: { name: string; value: string }[];
 };
 
 export type Run = {
 	id: number;
 	stage: string;
+	/** The stages the run has reached, in run order, each with its latest agent. */
+	stages: { stage: string; agent: number }[];
 	state: "running" | "paused" | "stopped" | "finished";
 	agent: number;
 	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
@@ -87,7 +92,7 @@ export type RunCommand = "pause" | "stop" | "retry";
 export type NoticeEntry = EntryBase & {
 	kind: "notice";
 	reason: string;
-	actions: RunCommand[];
+	actions: (RunCommand | "dismiss")[];
 };
 
 export type InboxEntry = QuestionEntry | NoticeEntry;
@@ -189,7 +194,7 @@ export async function request<T>(
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: "triage" | "refresh",
+	command: "triage" | "work" | "refresh",
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
 	return (await request(url, "POST", {})).error;
@@ -203,3 +208,6 @@ export const commandRun = async (
 
 export const answerQuestion = async (entry: number, answers: string[]) =>
 	(await request(`/api/inbox/${entry}/answer`, "POST", { answers })).error;
+
+export const dismissNotice = async (entry: number) =>
+	(await request(`/api/inbox/${entry}/dismiss`, "POST", {})).error;

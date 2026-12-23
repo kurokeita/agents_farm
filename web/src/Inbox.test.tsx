@@ -300,6 +300,32 @@ test("a refused Notice button shows why", async () => {
 	expect(await panel.findByRole("alert")).toHaveTextContent("gh: HTTP 502");
 });
 
+test("a finished run's Notice has only Dismiss, which shows why it was refused", async () => {
+	fetchMock.mockResolvedValueOnce(
+		Response.json({ error: "The entry is closed" }, { status: 409 }),
+	);
+	show([
+		{
+			...paused,
+			stage: "summary",
+			title: "Run finished",
+			reason: "run finished",
+			actions: ["dismiss"],
+		},
+	]);
+	const entry = within(within(openInbox(1)).getByRole("listitem"));
+	expect(entry.queryByRole("button", { name: "Stop" })).toBeNull();
+	fireEvent.click(entry.getByRole("button", { name: "Dismiss" }));
+	expect(await entry.findByRole("alert")).toHaveTextContent(
+		"The entry is closed",
+	);
+	expect(fetchMock).toHaveBeenCalledWith("/api/inbox/5/dismiss", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: "{}",
+	});
+});
+
 test("a project-level Notice marks its project's tab and has no button and no Open link", () => {
 	show([loggedOut], "/projects/2/work-items/9");
 	const tabs = within(

@@ -7,6 +7,9 @@ export const widgets: Project = {
 	trackerUrl: "https://github.com/acme/widgets",
 	clonePath: "/work/widgets",
 	repoUrl: "https://github.com/acme/widgets.git",
+	qualityGateCommands: [],
+	branchNameTemplate: "{kind}/{id}-{slug}",
+	environmentVariables: [],
 };
 export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 
