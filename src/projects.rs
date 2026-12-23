@@ -251,7 +251,7 @@ pub async fn gh(args: &[&str]) -> Result<String, String> {
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.
 /// A failure is a warning, never a refusal to save.
 async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
-    let tracker = gh(&[
+    let tracker_args = [
         "issue",
         "list",
         "--repo",
@@ -262,12 +262,13 @@ async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
         "1",
         "--json",
         "number",
-    ])
-    .await
-    .err()
-    .map(|e| format!("Auth check failed for the tracker {tracker_repo}: {e}"));
-    let repo = gh(&["repo", "view", origin_repo, "--json", "nameWithOwner"])
-        .await
+    ];
+    let repo_args = ["repo", "view", origin_repo, "--json", "nameWithOwner"];
+    let (tracker, repo) = tokio::join!(gh(&tracker_args), gh(&repo_args));
+    let tracker = tracker
+        .err()
+        .map(|e| format!("Auth check failed for the tracker {tracker_repo}: {e}"));
+    let repo = repo
         .err()
         .map(|e| format!("Auth check failed for the repo {origin_repo}: {e}"));
     let failures: Vec<String> = tracker.into_iter().chain(repo).collect();
