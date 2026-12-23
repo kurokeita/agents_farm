@@ -265,7 +265,7 @@ async fn add_project_reads_origin_passes_auth_and_survives_restart() {
     let saved = &body["project"];
     assert_eq!(saved["name"], "Widgets");
     assert_eq!(saved["tracker"], "github");
-    assert_eq!(saved["repoUrl"], "git@github.com:acme/widgets.git");
+    assert_eq!(saved["repoUrl"], "https://github.com/acme/widgets");
     assert_eq!(projects(&host).await, json!([saved]));
     drop(host);
 
@@ -285,6 +285,23 @@ async fn nothing_is_written_into_the_clone() {
     add_project(&host, clone.path(), "https://github.com/acme/widgets/").await;
 
     assert_eq!(std::fs::read_dir(clone.path()).unwrap().count(), before);
+}
+
+#[tokio::test]
+async fn a_token_in_the_origin_remote_is_not_stored() {
+    let origin = "https://x-access-token:s3cret@github.com/acme/widgets.git";
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some(origin)),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+
+    let (status, body) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
+
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.to_string().contains("s3cret"), "{body}");
+    let file = std::fs::read(data.path().join("agents_farm.sqlite")).unwrap();
+    assert!(!file.windows(6).any(|bytes| bytes == b"s3cret"));
 }
 
 #[tokio::test]

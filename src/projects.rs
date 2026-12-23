@@ -326,12 +326,12 @@ async fn save(
         let message = format!("The project {} already reads this Tracker URL", other.name);
         return Err(refuse(StatusCode::CONFLICT, message));
     }
-    let repo_url = origin_url(&input.clone_path).await?;
-    let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
-        bad_request(format!(
-            "the origin remote {repo_url} is not a URL the factory understands"
-        ))
+    let origin = origin_url(&input.clone_path).await?;
+    let (origin_host, origin_repo) = host_and_path(&origin).ok_or_else(|| {
+        bad_request("the clone's origin remote is not a URL the factory understands")
     })?;
+    // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
+    let repo_url = format!("https://{origin_host}/{origin_repo}");
     if origin_host != tracker_host {
         return Err(bad_request(format!(
             "the clone's origin is on {origin_host} but the tracker is on {tracker_host}"
