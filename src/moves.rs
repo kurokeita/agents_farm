@@ -8,9 +8,8 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::poll::{self, Repo, Tracker};
+use crate::poll::{self, RELEASE, Repo, Tracker};
 use crate::projects::{AppState, Failure, gh, refuse};
-use crate::runs::{RELEASE, writable};
 use crate::tracker_writes;
 use crate::work_items::{Action, READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem};
 
@@ -24,10 +23,9 @@ pub async fn make(
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
     Json(Move { action }): Json<Move>,
 ) -> Result<Json<Value>, Failure> {
-    let project = state
-        .project(project_id)
+    let tracker = state
+        .tracker(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
-    let repo = writable(&project, "move")?;
     if !tracker_writes::are_on() {
         return Err(refuse(StatusCode::CONFLICT, WRITES_OFF));
     }
@@ -35,7 +33,7 @@ pub async fn make(
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let moving = tokio::spawn(async move {
         poll::refresh(&state, project_id);
-        let result = carry_out(&state, project_id, &repo, number, action).await;
+        let result = carry_out(&state, project_id, &tracker, number, action).await;
         state.moving.lock().unwrap().remove(&(project_id, number));
         poll::refresh(&state, project_id);
         result.map(|()| Json(json!({})))
@@ -69,14 +67,14 @@ impl AppState {
 async fn carry_out(
     state: &AppState,
     project_id: i64,
-    repo: &Repo,
+    tracker: &Tracker,
     number: i64,
     action: Action,
 ) -> Result<(), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
-    let item = repo.read_issue(number).await.map_err(failed)?;
-    let tracker = Tracker::GitHub(repo.clone());
-    poll::replace(state, project_id, &tracker, number, item.clone());
+    let kept = poll::kept(state, project_id);
+    let item = tracker.read_one(number, &kept).await.map_err(failed)?;
+    poll::replace(state, project_id, tracker, number, item.clone());
     let (item, target) = item
         .and_then(|item| {
             let target = item.target_of(action)?;
@@ -89,9 +87,12 @@ async fn carry_out(
     let key = (project_id, number);
     state.moving.lock().unwrap().insert(key, Some(target));
     poll::refresh(state, project_id);
-    let written = write(repo, &item, action).await;
+    let written = match tracker {
+        Tracker::GitHub(repo) => write(repo, &item, action).await,
+        Tracker::AzureDevOps(board) => done(board.make_move(&item, action).await),
+    };
     // After a failure too, since some of the writes may be through.
-    poll::reread(state, project_id, repo, number).await;
+    poll::reread(state, project_id, tracker, number).await;
     written.map_err(failed)
 }
 

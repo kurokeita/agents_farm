@@ -18,7 +18,20 @@ use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
 /// One entry per action of the spec's deny list. Rules match command text: a guard rail, not a boundary.
 // A rule that ends in `:*` is a literal prefix to the CLI, so a colon in the middle takes `:**`.
-const DENIED_COMMANDS: [&[&str]; 7] = [
+// shortcut: no rule sees a heredoc or a file, so a REST body is checked only in the here-string that
+// `how_to_triage` asks for. A hook that reads the whole command would see a heredoc too.
+const DENIED_COMMANDS: [&[&str]; 8] = [
+    // Several of the actions below: any REST call, and every REST write to pull requests, their
+    // threads and branches. A triage agent needs the REST writes to work items.
+    &[
+        "az rest *",
+        "az devops invoke *--area git*--http-method*",
+        "az devops invoke *--area=git*--http-method*",
+        "az devops invoke *--http-method*--area git*",
+        "az devops invoke *--http-method*--area=git*",
+        "az devops invoke *pullRequest*--http-method*",
+        "az devops invoke *--http-method*pullRequest*",
+    ],
     // 1. Merge a pull request.
     &[
         "gh pr merge *",
@@ -27,6 +40,8 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "gh api *pulls/*/merge*",
         "az repos pr update *completed*",
         "az repos pr update *--auto-complete*",
+        "az repos pr create *--auto-complete*",
+        "az repos pr create *--bypass-policy*",
     ],
     // 2. Close a work item or a pull request.
     &[
@@ -36,7 +51,14 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "gh api *closePullRequest*",
         "gh api *state=closed*",
         "az boards work-item update *--state*",
+        "az boards work-item update *System.State*",
         "az boards work-item delete *",
+        "az devops invoke *fields/System.State*",
+        "az devops invoke *--http-method DELETE*",
+        "az devops invoke *--http-method=DELETE*",
+        "az devops invoke *--http-method delete*",
+        "az devops invoke *--http-method=delete*",
+        "az devops invoke *\"DELETE\"*",
         "az repos pr update *abandoned*",
     ],
     // 3. Force push.
@@ -58,6 +80,7 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "git push *--all*",
         "git push *--mirror*",
         "git push *--tags*",
+        "az repos ref create *",
     ],
     // 5. Delete a remote branch.
     &[
@@ -70,10 +93,7 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
         "az repos ref delete *",
     ],
     // 6. Resolve a review thread.
-    &[
-        "gh api *resolveReviewThread*",
-        "az devops invoke *pullRequestThreads*",
-    ],
+    &["gh api *resolveReviewThread*"],
     // 7. Publish a pull request, or turn one back into a draft.
     &[
         "gh pr ready *",
@@ -87,7 +107,20 @@ const DENIED_COMMANDS: [&[&str]; 7] = [
 const ANY_PUSH: &str = "git push *";
 
 /// Added while tracker writes are off. `gh api` goes as a whole: its writes have too many spellings.
-const TRACKER_WRITE_COMMANDS: [&str; 28] = [
+const TRACKER_WRITE_COMMANDS: [&str; 41] = [
+    "az boards work-item create *",
+    "az boards work-item relation add *",
+    "az boards work-item relation remove *",
+    "az boards work-item update *",
+    "az devops invoke *--http-method*",
+    "az repos pr create *",
+    "az repos pr policy queue *",
+    "az repos pr reviewer add *",
+    "az repos pr reviewer remove *",
+    "az repos pr set-vote *",
+    "az repos pr update *",
+    "az repos pr work-item add *",
+    "az repos pr work-item remove *",
     "gh api *",
     "gh issue artifact *",
     "gh issue comment *",

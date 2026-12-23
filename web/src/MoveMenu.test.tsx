@@ -74,9 +74,12 @@ beforeEach(() => {
 
 test.each([
 	[{ state: "new" }, ["Ready-for-agent", "Ready-for-human"]],
-	[{ state: "needs-info" }, ["Ready-for-agent", "Ready-for-human"]],
 	[
 		{ state: "needs-info", assignees: ["me"] },
+		["Ready-for-agent", "Ready-for-human"],
+	],
+	[
+		{ state: "needs-info", inProgress: true },
 		["Ready-for-agent", "Ready-for-human", "Send back to the bag"],
 	],
 	[{ state: "ready-for-agent" }, ["Ready-for-human", "New"]],
@@ -167,6 +170,16 @@ test.each([
 		expect(screen.queryByRole("dialog", { name: title })).toBeNull();
 	},
 );
+
+test("an Azure DevOps item that is sent back is said to keep its assignee", async () => {
+	showInPane({ state: "working", assignees: ["me"] });
+	const projects = [{ ...widgets, tracker: "azure_devops" as const }];
+	act(() => useFarm.setState((s) => ({ farm: { ...s.farm, projects } })));
+	await choose("Send back to the bag");
+	const ask = await screen.findByRole("dialog", { name: /^Send #7/ });
+	expect(ask).toHaveTextContent(/first state/);
+	expect(ask).toHaveTextContent(/assignee stays/);
+});
 
 test("a failed move shows its error in the pane, also after the item went and came back", async () => {
 	answer.mockImplementation(() =>
