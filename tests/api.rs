@@ -72,8 +72,11 @@ impl Host {
 
     /// What the fakes recorded under `key`: `gh` writes, `claude` spawns or its `stdin` lines.
     fn calls(&self, key: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.fakes.path().join("calls.jsonl"))
-            .unwrap_or_default()
+        let log =
+            std::fs::read_to_string(self.fakes.path().join("calls.jsonl")).unwrap_or_default();
+        // A fake can be in the middle of its last line.
+        let (whole, _) = log.rsplit_once('\n').unwrap_or_default();
+        whole
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|call| call.get(key).is_some())
