@@ -35,10 +35,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal("EventSource", FakeSource);
 });
-afterEach(() => {
-	vi.useRealTimers();
-	vi.unstubAllGlobals();
-});
+afterEach(() => vi.useRealTimers());
 
 test("snapshot marks the stream live and hands over the farm", () => {
 	const live = vi.fn();

@@ -6,7 +6,7 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { gadgets, item, widgets } from "./fixtures";
 import { type InboxEntry, useFarm } from "./store";
@@ -50,10 +50,8 @@ const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
 );
 
 beforeEach(() => {
-	fetchMock.mockClear();
 	vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.unstubAllGlobals());
 
 function show(inbox: InboxEntry[], path = "/projects/1") {
 	const polled = (number: number, title: string) => ({

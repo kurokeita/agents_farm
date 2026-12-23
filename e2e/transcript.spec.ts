@@ -46,8 +46,7 @@ function scenario(replay: string, until: string) {
 	const page = (repository: unknown) => ({
 		data: { viewer: { login: "me" }, repository },
 	});
-	const auth = "issue list --state all --limit 1 --json number".split(" ");
-	auth.splice(2, 0, "--repo", repo);
+	const auth = `issue list --repo ${repo} --state all --limit 1 --json number`;
 	return {
 		gh: [
 			graphql(
@@ -56,7 +55,7 @@ function scenario(replay: string, until: string) {
 				[page({ issues: { nodes: [issue] } })],
 			),
 			graphql("OneIssue", ["-F", "number=7"], page({ issue })),
-			{ args: auth, stdout: "[]" },
+			{ args: auth.split(" "), stdout: "[]" },
 			{ args: ["repo", "view", repo, "--json", "nameWithOwner"], stdout: "{}" },
 		],
 		claude: { replay, until, delay: 25 },

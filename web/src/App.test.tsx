@@ -6,7 +6,7 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { gadgets, item, widgets } from "./fixtures";
 import {
@@ -27,7 +27,6 @@ beforeEach(() => {
 	});
 	history.replaceState(null, "", "/");
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const listings: Record<string, unknown> = {
 	"": { path: "/work", parent: "/", folders: ["widgets", "gadgets"] },

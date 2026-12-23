@@ -484,7 +484,7 @@ test("without motion everybody is in place at once and keeps that place", () => 
 	expect(seen(after, 0).some((id) => isWalking(after, id, 0))).toBe(false);
 });
 
-test("every look has the four poses on the same 16 by 12 body", () => {
+test("every look has the same poses on the same 16 by 12 body", () => {
 	expect(Object.keys(LOOKS)).toEqual(["turnip", "duckling", "bee", "mole"]);
 	const poses: Pose[] = [
 		"resting",
