@@ -32,7 +32,8 @@ test("the stream recovers through the Vite proxy after a backend restart", async
 			.toBe(200);
 		await page.clock.install();
 		await page.goto(`http://localhost:${vitePort}/`);
-		const banner = page.getByRole("status");
+		// The first-project dialog is modal and stays open, so the banner is behind it.
+		const banner = page.getByRole("status", { includeHidden: true });
 		await expect(
 			page.getByRole("dialog", { name: "Add project" }),
 		).toBeVisible();
