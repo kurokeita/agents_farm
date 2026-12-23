@@ -91,6 +91,16 @@ test("with no project the add-project dialog is open and holds the four fields",
 	expect(screen.getByRole("combobox", { name: "Tracker" })).toBeVisible();
 });
 
+test("the add-project dialog keeps what was typed while the stream is down", () => {
+	render(<App reconnect={() => {}} />);
+	fill("Name", "Widgets");
+
+	act(() => useFarm.setState({ live: false }));
+
+	expect(screen.getByRole("dialog", { name: "Add project" })).toBeVisible();
+	expect(screen.getByLabelText("Name")).toHaveValue("Widgets");
+});
+
 test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 	render(<App reconnect={() => {}} />);
 	fireEvent.click(screen.getByRole("combobox", { name: "Tracker" }));

@@ -42,7 +42,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			inbox.length > 0 ? `(${inbox.length}) agents_farm` : "agents_farm";
 	}, [inbox.length]);
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
-	const open = dialog !== null || (live && projects.length === 0);
+	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
+	const [wasLive, setWasLive] = useState(live);
+	if (live && !wasLive) setWasLive(true);
+	const open = dialog !== null || (wasLive && projects.length === 0);
 	const mode = dialog ?? "add";
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
 		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
