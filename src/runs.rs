@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::agent::{self, Spawn};
+use crate::agent::{self, Handlers, Spawn};
 use crate::branch;
 use crate::inbox::{self, Asker, RUN_FINISHED};
 use crate::poll::{self, PollResult, Repo, Tracker};
@@ -148,6 +148,8 @@ pub struct ListedRun {
     last_event_at: Option<u64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
+    /// What no agent has read yet, the oldest first.
+    feedback: Vec<String>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -277,6 +279,16 @@ impl AppState {
         for (run, stage) in reached {
             stages.entry(run).or_default().push(stage);
         }
+        let unread = self.rows(
+            "SELECT f.run_id, f.text FROM feedback f JOIN runs r ON r.id = f.run_id
+             WHERE r.project_id = ?1 ORDER BY f.id",
+            [project_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
+        );
+        let mut feedback: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        for (run, text) in unread {
+            feedback.entry(run).or_default().push(text);
+        }
         let rows = self.rows(
             &format!(
                 "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL
@@ -295,6 +307,7 @@ impl AppState {
                     interrupted: r.get(5)?,
                     last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
                     stages: stages.remove(&id).unwrap_or_default(),
+                    feedback: feedback.remove(&id).unwrap_or_default(),
                 };
                 Ok((r.get(0)?, run))
             },
@@ -361,7 +374,7 @@ impl AppState {
             ],
         )?;
         let run = tx.last_insert_rowid();
-        let session_id = new_session_id(&tx)?;
+        let session_id = new_uuid(&tx)?;
         add_agent(&tx, run, *stage, &session_id, Some(planting.farmhand))?;
         tx.commit()?;
         Ok(run)
@@ -376,7 +389,7 @@ impl AppState {
                 "UPDATE runs SET stage = ?1 WHERE id = ?2",
                 params![stage.name(), run.id],
             )?;
-            let session_id = new_session_id(&tx)?;
+            let session_id = new_uuid(&tx)?;
             add_agent(&tx, run.id, stage, &session_id, run.farmhand)?;
             tx.commit()
         };
@@ -456,7 +469,7 @@ impl AppState {
         let session_id = if resume {
             run.session_id.clone()
         } else {
-            new_session_id(&tx)?
+            new_uuid(&tx)?
         };
         add_agent(&tx, run.id, run.stage, &session_id, run.farmhand)?;
         inbox::delete_notices_of(&tx, run.id)?;
@@ -536,7 +549,7 @@ fn add_agent(
     Ok(())
 }
 
-fn new_session_id(db: &Connection) -> rusqlite::Result<String> {
+pub fn new_uuid(db: &Connection) -> rusqlite::Result<String> {
     let hex: String = db.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
     Ok(uuid_v4(&hex))
 }
@@ -1098,12 +1111,27 @@ async fn run_agent(
         halt.await;
         halted.store(true, Ordering::Relaxed);
     };
+    let close_questions = |ended: bool| {
+        if let Err(e) = state.close_questions(agent, ended) {
+            eprintln!("could not close the questions of agent {agent}: {e}");
+        }
+    };
+    let drop_read_feedback = || {
+        if let Err(e) = state.drop_read_feedback(run.id) {
+            eprintln!("could not drop the read feedback of run {}: {e}", run.id);
+        }
+    };
+    let begin = || {
+        if !began.swap(true, Ordering::Relaxed) {
+            drop_read_feedback();
+        }
+    };
     // Every event names its line in the stream log. Stage boundaries take the places around it.
     let forward = |mut events: Vec<Event>| {
         let line = line.fetch_add(1, Ordering::Relaxed);
         // What comes after the interrupt can be the CLI's own words.
         if !halted.load(Ordering::Relaxed) && events.iter().any(Event::is_from_the_agent) {
-            began.store(true, Ordering::Relaxed);
+            begin();
         }
         if events.is_empty() {
             events.push(Event::Activity);
@@ -1124,7 +1152,10 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         let writes = tracker_writes::are_on();
-        let mut prompt = prompt.to_string();
+        let (queued, feedback) = state
+            .listen_for_feedback(run.id)
+            .map_err(|e| format!("could not read the stored feedback: {e}"))?;
+        let mut prompt = stages::with_feedback(prompt, &queued);
         if !run.stage.is_read_only() {
             prompt += &stages::outcome_request(run.stage, &files.report);
         }
@@ -1154,13 +1185,28 @@ async fn run_agent(
         }
         let asker = run.asker();
         let ask = |asking| {
-            began.store(true, Ordering::Relaxed);
+            begin();
             state
                 .ask(&asker, asking)
                 .map_err(|e| format!("could not store the question: {e}"))
         };
+        let read = |message: &str| {
+            if let Err(e) = state.feedback_arrived(message) {
+                eprintln!("could not mark feedback of run {} as read: {e}", run.id);
+            }
+            if began.load(Ordering::Relaxed) {
+                drop_read_feedback();
+            }
+        };
+        let handlers = Handlers {
+            forward: &forward,
+            ask: &ask,
+            cancel_questions: &|| close_questions(false),
+            read: &read,
+        };
+        let grace = state.grace;
         let result =
-            agent::converse(&mut child, &prompt, log, &forward, ask, halt, state.grace).await;
+            agent::converse(&mut child, &prompt, log, handlers, feedback, halt, grace).await;
         // An agent that ended by itself has no id any more, so nothing of it is killed.
         if let Some(pid) = child.id() {
             kill_tree(pid, &started).await;
@@ -1176,9 +1222,8 @@ async fn run_agent(
         }
     }
     .await;
-    if let Err(e) = state.close_questions(agent) {
-        eprintln!("could not close the questions of agent {agent}: {e}");
-    }
+    state.listeners.lock().unwrap().remove(&run.id);
+    close_questions(true);
     let mut outcome = result.unwrap_or_else(failed);
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));

@@ -755,6 +755,23 @@ button.chip {
 	min-height: 240px;
 }
 
+.feedback,
+.feedback form {
+	display: grid;
+	gap: 6px;
+}
+
+.feedback {
+	margin-bottom: 14px;
+}
+
+.feedback ul {
+	margin: 0;
+	padding-left: 20px;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
 .transcript-list {
 	flex: 1 0 240px;
 	margin: 2px 0 14px;
@@ -810,6 +827,10 @@ button.chip {
 	margin-right: 3px;
 	color: #1b2b12;
 	background: #fffbe6;
+}
+
+.transcript-row .dev b {
+	background: #8fd3ff;
 }
 
 .transcript-row .factory b {

@@ -47,6 +47,8 @@ export type Run = {
 	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
+	/** What the dev sent and no agent has read, oldest first. */
+	feedback: string[];
 };
 
 export type WorkItem = {
@@ -250,6 +252,9 @@ export const commandRun = async (
 	command: RunCommand,
 	data: { note?: string },
 ) => (await request(`/api/runs/${run}/${command}`, "POST", data)).error;
+
+export const sendFeedback = async (run: number, text: string, now: boolean) =>
+	(await request(`/api/runs/${run}/feedback`, "POST", { text, now })).error;
 
 export const answerQuestion = async (entry: number, answers: string[]) =>
 	(await request(`/api/inbox/${entry}/answer`, "POST", { answers })).error;
