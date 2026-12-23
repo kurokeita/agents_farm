@@ -386,12 +386,16 @@ export function DetailPane({
 	number,
 	poll,
 	container,
+	error,
+	onMove,
 	onClose,
 }: {
 	project: { id: number; name: string };
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
+	error: string | undefined;
+	onMove: (number: number, action: MoveAction) => void;
 	onClose: () => void;
 }) {
 	const item = poll?.workItems?.find((w) => w.number === number);
@@ -404,11 +408,6 @@ export function DetailPane({
 	const shown =
 		openRun?.stages.find((s) => s.stage === choice?.stage) ?? openRun;
 	const agent = shown?.agent;
-	const [moveError, setMoveError] = useState<string>();
-	async function move(action: MoveAction) {
-		setMoveError(undefined);
-		setMoveError(await postCommand(project.id, number, "move", { action }));
-	}
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -455,8 +454,13 @@ export function DetailPane({
 								item.owner !== "other"
 							}
 						/>
-						{item && <MoveMenu item={item} onMove={move} />}
-						<FormError error={moveError} />
+						{item && (
+							<MoveMenu
+								item={item}
+								onMove={(action) => onMove(number, action)}
+							/>
+						)}
+						<FormError error={error} />
 						<CommandButton
 							label="Refresh"
 							send={() => postCommand(project.id, number, "refresh")}

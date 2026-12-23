@@ -7,7 +7,9 @@ import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import {
 	activeProject,
+	type MoveAction,
 	navigate,
+	postCommand,
 	useFarm,
 	type WorkItem,
 	workItemInPane,
@@ -28,9 +30,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
-	const [seedError, setSeedError] = useState<string>();
-	// The seed bag shows the error itself, and one banner fits on the farm.
-	const seedFailed = live && seedError !== undefined && shownPanel !== "seeds";
+	const [commandError, setCommandError] = useState<string>();
+	// The seed bag and the detail pane show the error themselves, and one banner fits on the farm.
+	const commandFailed =
+		live &&
+		commandError !== undefined &&
+		shownPanel !== "seeds" &&
+		inPane === undefined;
+	const move = async (number: number, action: MoveAction) => {
+		setCommandError(undefined);
+		const failure = await postCommand(active?.id, number, "move", { action });
+		if (failure) setCommandError(`Move failed. #${number}: ${failure}`);
+	};
 	/** The number of the card, or the id of the inbox entry, that opened the detail pane. */
 	const [lastOpened, setLastOpened] = useState<number>();
 	const openItem = (number: number) => {
@@ -151,18 +162,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						</Button>
 					</div>
 				)}
-				{seedFailed && (
+				{commandFailed && (
 					<div className="banner" role="alert">
-						{seedError}
+						{commandError}
 						<Button
 							className="pixel-button"
-							onClick={() => setSeedError(undefined)}
+							onClick={() => setCommandError(undefined)}
 						>
 							Dismiss
 						</Button>
 					</div>
 				)}
-				{live && !seedFailed && poll && poll.status !== "ok" && (
+				{live && !commandFailed && poll && poll.status !== "ok" && (
 					<div className="banner" role="status">
 						{poll.status === "failed"
 							? "Tracker data is stale: the last poll failed."
@@ -216,8 +227,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<SeedBag
 				key={active?.id}
 				projectId={active?.id}
-				error={seedError}
-				onError={setSeedError}
+				error={commandError}
+				onError={setCommandError}
+				onMove={move}
 				focusItem={lastOpened}
 				open={shownPanel === "seeds"}
 				onClose={() => setPanel(null)}
@@ -238,6 +250,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					number={inPane}
 					poll={poll}
 					container={main}
+					error={commandError}
+					onMove={move}
 					onClose={() => navigate(`/projects/${active.id}`)}
 				/>
 			)}

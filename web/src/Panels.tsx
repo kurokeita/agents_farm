@@ -160,12 +160,14 @@ export function SeedBag({
 	onOpenItem,
 	error,
 	onError,
+	onMove,
 	...props
 }: PanelProps & {
 	projectId: number | undefined;
 	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
+	onMove: (number: number, action: MoveAction) => void;
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
 
@@ -174,14 +176,6 @@ export function SeedBag({
 		onError(undefined);
 		const failure = await postCommand(projectId, seed.number, command);
 		if (failure) onError(`Plant failed. #${seed.number}: ${failure}`);
-	}
-
-	async function move(seed: WorkItem, action: MoveAction) {
-		onError(undefined);
-		const failure = await postCommand(projectId, seed.number, "move", {
-			action,
-		});
-		if (failure) onError(`Move failed. #${seed.number}: ${failure}`);
 	}
 
 	function plantSeed(seed: WorkItem) {
@@ -225,7 +219,7 @@ export function SeedBag({
 												</Button>
 												<MoveMenu
 													item={seed}
-													onMove={(action) => move(seed, action)}
+													onMove={(action) => onMove(seed.number, action)}
 												/>
 											</span>
 										)}

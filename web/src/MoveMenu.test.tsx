@@ -184,6 +184,24 @@ test("a failed move shows its error in the pane, also after the item went and ca
 	expect(trigger()).toBeVisible();
 });
 
+test("a move that fails after the pane is closed shows its error on the farm", async () => {
+	showInPane({ state: "drafted" });
+	await choose("Publish");
+	const ask = await screen.findByRole("dialog", { name: "Publish #7?" });
+	let fail = (_: Response) => {};
+	fetchMock.mockReturnValueOnce(
+		new Promise((resolve) => {
+			fail = resolve;
+		}),
+	);
+	fireEvent.click(within(ask).getByRole("button", { name: "Publish" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+	await waitFor(() => expect(trigger()).toBeNull());
+	fail(Response.json({ error: "gh: HTTP 502" }, { status: 502 }));
+	const says = "Move failed. #7: gh: HTTP 502";
+	expect(await screen.findByRole("alert")).toHaveTextContent(says);
+});
+
 test("a confirm that no longer applies stays closed when its move applies again", async () => {
 	const drafted: Partial<WorkItem> = { state: "drafted", owner: "mine" };
 	showInPane(drafted);
