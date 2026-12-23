@@ -17,5 +17,7 @@ function stop(code) {
 }
 
 for (const child of children) child.once("exit", (code) => stop(code ?? 1));
-process.on("SIGINT", () => stop(0));
-process.on("SIGTERM", () => stop(0));
+// SIGHUP: a closed terminal window.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+	process.on(signal, () => stop(0));
+}
