@@ -274,7 +274,7 @@ The poll:
 
 - The host runs the `wiql` resource through `az devops invoke`, ordered by id and with `$top=5000`, and asks again for the ids after the last one until a page is not full. It then reads the fields and relations with `workItemsBatch`, 200 ids per call.
 - A second query adds `[System.AssignedTo] = @Me`. Its ids are the work items that are mine, so the host never needs the name of the account.
-- The query also names every work item that holds a plot. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot.
+- The query also names every work item that holds a plot or has an unfinished run. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot. Any other that left the scope gets no run and no move.
 
 Query limits:
 
@@ -308,9 +308,10 @@ Query limits:
 
 Settled when the first Azure DevOps write shipped:
 
+- The host reads the work item again once the worktree is cut, right before the first write, since the fetch before the cut can take long. On either tracker, one that was taken or closed meanwhile gets no run.
 - A run start makes at most two updates. The first is one CLI command with the claim and the state, so a refused state leaves nothing written. The second replaces the tags, and only a run start with a ready tag needs it.
 - Every update after the claim is a JSON Patch that begins with the `/rev` test. On 412 the host reads the work item again, checks that the change still applies, works it out afresh and tries again, three times at most. A tag that someone adds at the same moment survives that way.
-- A write that fails can have gone through. So when a run start fails, the host reads the work item and takes back what it finds there: its claim, its state and the ready tags. It leaves an assignment or a state that someone else set since.
+- A write that fails can have gone through. So when a run start fails, the host reads the work item and takes back what it finds there: its claim, its state and the ready tags. It leaves an assignment or a state that someone else set since. When the state cannot go back, the claim and the tags still do.
 
 Tags:
 
