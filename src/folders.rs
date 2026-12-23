@@ -2,11 +2,10 @@ use std::path::PathBuf;
 
 use axum::Json;
 use axum::extract::Query;
-use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::projects::{Failure, refuse};
+use crate::projects::{Failure, bad_request};
 
 #[derive(Deserialize)]
 pub struct FolderQuery {
@@ -19,22 +18,17 @@ pub async fn list(Query(query): Query<FolderQuery>) -> Result<Json<Value>, Failu
         Some(path) => PathBuf::from(path),
         None => std::env::var_os("HOME")
             .map(PathBuf::from)
-            .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "HOME is not set"))?,
+            .ok_or_else(|| bad_request("HOME is not set"))?,
     };
     if !path.is_absolute() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "path must be absolute"));
+        return Err(bad_request("path must be absolute"));
     }
-    let not_a_folder = |_| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            format!("{} is not a folder", path.display()),
-        )
-    };
+    let not_a_folder = |_| bad_request(format!("{} is not a folder", path.display()));
     let mut entries = tokio::fs::read_dir(&path).await.map_err(not_a_folder)?;
     let mut folders = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_folder = entry.metadata().await.is_ok_and(|m| m.is_dir());
+        let is_folder = entry.file_type().await.is_ok_and(|t| t.is_dir());
         if is_folder && !name.starts_with('.') {
             folders.push(name);
         }

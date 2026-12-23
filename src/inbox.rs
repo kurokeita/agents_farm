@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::projects::{AppState, Failure, refuse};
+use crate::projects::{AppState, Failure, bad_request, refuse};
 use crate::stream::Asking;
 
 // AUTOINCREMENT, so an answer sent late never lands on a newer entry that got the same id.
@@ -151,7 +151,7 @@ pub async fn answer(
     // The Agent SDK docs name this separator for a multi-select answer.
     let answer = answers.join(", ");
     if answer.trim().is_empty() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "The answer is empty"));
+        return Err(bad_request("The answer is empty"));
     }
     let internal =
         |e: rusqlite::Error| refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("not saved: {e}"));

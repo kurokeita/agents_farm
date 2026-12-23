@@ -158,9 +158,12 @@ impl AppState {
 
     /// With no id, SQLite gives the project a new one.
     fn save(&self, id: Option<i64>, input: ProjectInput, repo_url: String) -> Project {
-        let name = input.name.trim().to_string();
-        let clone_path = input.clone_path.trim().to_string();
-        let (tracker, tracker_url) = (input.tracker, input.tracker_url);
+        let ProjectInput {
+            name,
+            tracker,
+            tracker_url,
+            clone_path,
+        } = input;
         let db = self.db.lock().unwrap();
         db.execute(
             "INSERT OR REPLACE INTO projects (id, name, tracker, tracker_url, clone_path, repo_url)
@@ -205,6 +208,10 @@ pub fn refuse(status: StatusCode, message: impl Into<String>) -> Failure {
     (status, Json(json!({"error": message.into()})))
 }
 
+pub fn bad_request(message: impl Into<String>) -> Failure {
+    refuse(StatusCode::BAD_REQUEST, message)
+}
+
 /// Splits a git remote or tracker URL into its host and `owner/repo` path.
 /// Handles `https://host/o/r(.git)`, `ssh://git@host/o/r.git` and `git@host:o/r.git`.
 pub fn host_and_path(url: &str) -> Option<(String, String)> {
@@ -225,10 +232,9 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
     match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
         Ok(url) => Ok(url.trim().to_string()),
-        Err(_) => Err(refuse(
-            StatusCode::BAD_REQUEST,
-            format!("{clone_path} is not a git clone with an origin remote"),
-        )),
+        Err(_) => Err(bad_request(format!(
+            "{clone_path} is not a git clone with an origin remote"
+        ))),
     }
 }
 
@@ -280,50 +286,35 @@ async fn save(
     id: Option<i64>,
     mut input: ProjectInput,
 ) -> Result<Json<Value>, Failure> {
-    if input.name.trim().is_empty() {
-        return Err(refuse(StatusCode::BAD_REQUEST, "Name is required"));
+    input.name = input.name.trim().into();
+    input.clone_path = input.clone_path.trim().into();
+    if input.name.is_empty() {
+        return Err(bad_request("Name is required"));
     }
     match input.tracker.as_str() {
         "github" => {}
-        "azure_devops" => {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "Azure DevOps projects cannot be saved yet",
-            ));
-        }
-        other => {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                format!("unknown tracker {other:?}"),
-            ));
-        }
+        "azure_devops" => return Err(bad_request("Azure DevOps projects cannot be saved yet")),
+        other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     }
-    let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url).ok_or_else(|| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            "Tracker URL must look like https://github.com/owner/repo",
-        )
-    })?;
+    let (tracker_host, tracker_repo) = host_and_path(&input.tracker_url)
+        .ok_or_else(|| bad_request("Tracker URL must look like https://github.com/owner/repo"))?;
     if tracker_host != "github.com" {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "A GitHub project's Tracker URL must be on github.com",
         ));
     }
     // One spelling per repo, so an edit that only respells the URL does not count as a new tracker.
     input.tracker_url = format!("https://{tracker_host}/{tracker_repo}");
-    let repo_url = origin_url(input.clone_path.trim()).await?;
+    let repo_url = origin_url(&input.clone_path).await?;
     let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
-        refuse(
-            StatusCode::BAD_REQUEST,
-            format!("the origin remote {repo_url} is not a URL the factory understands"),
-        )
+        bad_request(format!(
+            "the origin remote {repo_url} is not a URL the factory understands"
+        ))
     })?;
     if origin_host != tracker_host {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
-            format!("the clone's origin is on {origin_host} but the tracker is on {tracker_host}"),
-        ));
+        return Err(bad_request(format!(
+            "the clone's origin is on {origin_host} but the tracker is on {tracker_host}"
+        )));
     }
 
     let warning = auth_check(&tracker_repo, &origin_repo).await;
