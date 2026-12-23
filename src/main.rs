@@ -26,6 +26,7 @@ mod plots;
 mod poll;
 mod processes;
 mod projects;
+mod run_settings;
 mod runs;
 mod setup;
 mod stages;
@@ -152,6 +153,7 @@ async fn main() {
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
+        .route("/api/run-defaults", put(run_settings::save_defaults))
         .route(
             "/api/projects/{id}/work-items/{number}/triage",
             post(runs::triage),

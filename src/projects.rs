@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use crate::feedback::{self, Message};
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
+use crate::run_settings;
 use crate::runs::{self, Halt, Planting, SetupAgain};
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
@@ -67,6 +68,8 @@ impl AppState {
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         db.execute_batch(feedback::TABLE)
             .expect("create feedback table");
+        db.execute_batch(run_settings::TABLE)
+            .expect("create run defaults table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -85,6 +88,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE projects ADD COLUMN settings TEXT", []);
         // And for one from before Azure DevOps projects.
         let _ = db.execute("ALTER TABLE projects ADD COLUMN scope TEXT", []);
+        // And for one from before run settings.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN run_settings TEXT", []);
         // And for one from before worktrees had a port.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN port INTEGER", []);
         db.execute_batch(
@@ -189,6 +194,7 @@ impl AppState {
             },
             "inbox": self.inbox(),
             "trackerWrites": tracker_writes::are_on(),
+            "runDefaults": self.run_defaults(),
         })
         .to_string()
     }
@@ -284,6 +290,8 @@ pub struct Settings {
     pub quality_gate_commands: Vec<String>,
     pub branch_name_template: String,
     pub environment_variables: Vec<Variable>,
+    /// Relative to the clone.
+    pub instruction_files: Vec<String>,
     pub worktree_setup: Option<WorktreeSetup>,
 }
 
@@ -293,6 +301,7 @@ impl Default for Settings {
             quality_gate_commands: vec![],
             branch_name_template: branch::DEFAULT_TEMPLATE.into(),
             environment_variables: vec![],
+            instruction_files: vec![],
             worktree_setup: None,
         }
     }
@@ -332,6 +341,18 @@ impl Settings {
             }
         }
         self.worktree_setup = self.worktree_setup.filter(|s| !s.name.is_empty());
+        for file in &mut self.instruction_files {
+            *file = file.trim().into();
+            let mut parts = Path::new(file.as_str()).components();
+            if !parts.all(|part| matches!(part, Component::Normal(_))) {
+                return Err(format!(
+                    "The instruction file {file:?} must be a path inside the clone, such as docs/style.md"
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        self.instruction_files
+            .retain(|file| !file.is_empty() && seen.insert(file.clone()));
         Ok(self)
     }
 }

@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { item, jsonPost, widgets } from "./fixtures";
+import { choose, item, runSettings, widgets } from "./fixtures";
 import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
@@ -467,7 +467,7 @@ test("arrow keys move between the tabs", async () => {
 const RUN_ACTION = /^(Pause|Stop|Resume|Retry stage)$/;
 const posted = () =>
 	fetchMock.mock.calls
-		.filter(([url]) => url.startsWith("/api/runs/"))
+		.filter(([, init]) => init?.method === "POST")
 		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
 
 const pollBrings = (changes: Partial<Poll>) =>
@@ -627,6 +627,24 @@ test("a chip of a closed run opens it at that stage", async () => {
 	);
 });
 
+test("Start work asks for the run settings first, and Escape leaves the pane open", async () => {
+	show(item({ state: "working", owner: "mine" }));
+	const start = screen.getByRole("button", { name: "Start work" });
+	act(() => start.focus());
+	fireEvent.click(start);
+	const ask = screen.getByRole("dialog", { name: "Start work on #7" });
+	await waitFor(() =>
+		expect(ask).toContainElement(document.activeElement as HTMLElement),
+	);
+
+	fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+
+	expect(ask).not.toBeInTheDocument();
+	expect(pane()).toBeVisible();
+	await waitFor(() => expect(start).toHaveFocus());
+	expect(posted()).toEqual([]);
+});
+
 test("a Working item with no agent offers Start work, and a failed start shows why", async () => {
 	const idle = item({ state: "working", owner: "mine" });
 	let answer = (_: Response) => {};
@@ -635,10 +653,12 @@ test("a Working item with no agent offers Start work, and a failed start shows w
 	const start = () => screen.queryByRole("button", { name: "Start work" });
 	act(() => start()?.focus());
 	fireEvent.click(start() as HTMLElement);
-	expect(fetchMock).toHaveBeenCalledWith(
-		"/api/projects/1/work-items/7/work",
-		jsonPost,
-	);
+	await choose("Reviewers", "2");
+	fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+	expect(posted()).toEqual([
+		["/api/projects/1/work-items/7/work", { ...runSettings, reviewerCount: 2 }],
+	]);
+	await waitFor(() => expect(start()).toHaveFocus());
 	pollBrings({ workItems: [{ ...idle, pending: true }] });
 	expect(start()).toBeNull();
 	expect(pane()).toHaveFocus();

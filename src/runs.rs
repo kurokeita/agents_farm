@@ -20,6 +20,7 @@ use crate::projects::{
     AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, host_and_path, refuse,
     run_command,
 };
+use crate::run_settings::RunSettings;
 use crate::setup;
 use crate::stages::{self, Stage, Work};
 use crate::stream::{Event, Outcome, Status};
@@ -41,6 +42,7 @@ pub const TABLES: &str = "
         planted INTEGER,
         clone_path TEXT,
         repo_url TEXT,
+        run_settings TEXT,
         port INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
@@ -80,6 +82,11 @@ pub struct Planting {
     planted: bool,
 }
 
+struct Start {
+    stage: Stage,
+    settings: RunSettings,
+}
+
 /// A setup beside a run that is paused or over. The stored run keeps its state, so a restart in
 /// the middle finds it as it was.
 #[derive(Clone, Copy)]
@@ -94,6 +101,7 @@ pub struct SetupAgain {
 struct Run {
     id: i64,
     stage: Stage,
+    settings: RunSettings,
     /// `None` for a triage run.
     branch: Option<String>,
     port: Option<i64>,
@@ -467,7 +475,7 @@ impl AppState {
         &self,
         project: &Project,
         work_item: i64,
-        stage: Stage,
+        Start { stage, settings }: &Start,
         work: Option<&(String, i64)>,
         claimed: bool,
         planting: Planting,
@@ -476,8 +484,8 @@ impl AppState {
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url, branch,
-                settings, planted, clone_path, repo_url, port)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                settings, planted, clone_path, repo_url, run_settings, port)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 project.id,
                 work_item,
@@ -489,12 +497,13 @@ impl AppState {
                 planting.planted,
                 project.clone_path,
                 project.repo_url,
+                json!(settings).to_string(),
                 work.map(|(_, port)| port),
             ],
         )?;
         let run = tx.last_insert_rowid();
         let session_id = new_uuid(&tx)?;
-        add_agent(&tx, run, stage, &session_id, Some(planting.farmhand))?;
+        add_agent(&tx, run, *stage, &session_id, Some(planting.farmhand))?;
         tx.commit()?;
         Ok(run)
     }
@@ -534,20 +543,29 @@ impl AppState {
 
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool, i64, String, Option<i64>);
-        type OfTheRun = (Stage, Option<String>, Option<String>, Option<i64>);
+        type OfTheRun = (
+            Stage,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        );
         type Clone = (Option<String>, Option<String>);
         let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
             "SELECT r.project_id, r.tracker_url, r.work_item, r.claimed, a.id, a.session_id,
-                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url, r.port
+                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url,
+                r.run_settings, r.port
              FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
              WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
             [id],
             |r| {
-                let of_the_run = (stage_in(r, 7)?, r.get(8)?, r.get(9)?, r.get(12)?);
+                let stage = stage_in(r, 7)?;
+                let of_the_run = (stage, r.get(8)?, r.get(9)?, r.get(12)?, r.get(13)?);
                 Ok((r.try_into()?, of_the_run, (r.get(10)?, r.get(11)?)))
             },
         );
-        let (row, (stage, branch, settings, port), (clone_path, repo_url)) = row.ok()?;
+        let (row, of_the_run, (clone_path, repo_url)) = row.ok()?;
+        let (stage, branch, settings, run_settings, port) = of_the_run;
         let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
@@ -560,6 +578,7 @@ impl AppState {
         Some(Run {
             id,
             stage,
+            settings: RunSettings::stored(run_settings),
             branch,
             port,
             worktree: worktree_of(self, project.id, &tracker, number, stage),
@@ -814,19 +833,19 @@ async fn remove_worktree(clone_path: &str, worktree: &Path) {
 pub async fn triage(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
-    // Unread: only a JSON request makes the browser stop another site from sending it.
-    _: Json<Value>,
+    Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Triage).await
+    let stage = Stage::Triage;
+    start_run(state, project_id, number, Start { stage, settings }).await
 }
 
 pub async fn work(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
-    // Unread: only a JSON request makes the browser stop another site from sending it.
-    _: Json<Value>,
+    Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Verify).await
+    let stage = Stage::Verify;
+    start_run(state, project_id, number, Start { stage, settings }).await
 }
 
 /// The tracker of a project that the factory can write to, or why it cannot do `what`.
@@ -850,17 +869,18 @@ async fn start_run(
     state: Arc<AppState>,
     project_id: i64,
     number: i64,
-    stage: Stage,
+    start: Start,
 ) -> Result<Json<Value>, Failure> {
     let project = state
         .project(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
     let tracker = writable(&project, "start a run on")?;
-    let planting = state.take_farmhand(project_id, number, stage)?;
+    start.settings.check(&project.settings)?;
+    let planting = state.take_farmhand(project_id, number, start.stage)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
-    let start = tokio::spawn(async move {
+    let starting = tokio::spawn(async move {
         poll::refresh(&state, project_id);
-        let result = prepare_run(&state, project, tracker, number, stage, planting).await;
+        let result = prepare_run(&state, project, tracker, number, start, planting).await;
         state.planting.lock().unwrap().remove(&(project_id, number));
         if result.is_err() {
             let farmhand = planting.farmhand;
@@ -874,7 +894,7 @@ async fn start_run(
             Json(json!({"run": id}))
         })
     });
-    start
+    starting
         .await
         .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
 }
@@ -886,9 +906,10 @@ async fn prepare_run(
     mut project: Project,
     tracker: Repo,
     number: i64,
-    stage: Stage,
+    mut start: Start,
     planting: Planting,
 ) -> Result<Run, Failure> {
+    let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
     let item = tracker
@@ -947,7 +968,9 @@ async fn prepare_run(
     };
     let branch = work.as_ref().map(|(branch, _)| branch.as_str());
     let sets_up = !triages && !set_up && project.settings.worktree_setup.is_some();
-    let first_stage = if sets_up { Stage::Setup } else { stage };
+    if sets_up {
+        start.stage = Stage::Setup;
+    }
     let new_branch = if kept {
         false
     } else {
@@ -967,14 +990,7 @@ async fn prepare_run(
                 .await?;
         }
         let id = state
-            .add_run(
-                &project,
-                number,
-                first_stage,
-                work.as_ref(),
-                claimed,
-                planting,
-            )
+            .add_run(&project, number, &start, work.as_ref(), claimed, planting)
             .map_err(|e| format!("could not store the run: {e}"))?;
         state.run(id).ok_or("could not read the stored run".into())
     }
@@ -1019,11 +1035,13 @@ async fn branch_name(project: &Project, item: &WorkItem) -> Result<String, Strin
 
 fn stage_prompt(state: &AppState, run: &Run) -> String {
     let (tracker, issue_url) = (run.tracker.path(), run.issue_url());
+    let instructions =
+        stages::instructions(&run.settings.instruction_files, &run.project.clone_path);
     let Some(branch) = &run.branch else {
-        return stages::triage_prompt(run.number, &tracker, &issue_url);
+        return stages::triage_prompt(run.number, &tracker, &issue_url) + &instructions;
     };
     let repo = host_and_path(&run.project.repo_url).map(|(_, repo)| repo);
-    Work {
+    let prompt = Work {
         stage: run.stage,
         number: run.number,
         tracker: &tracker,
@@ -1036,7 +1054,8 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         continues: state.continues_a_run(run),
         previous: state.previous_outcome(run).as_ref(),
     }
-    .prompt()
+    .prompt();
+    prompt + &instructions
 }
 
 /// Starts the run's latest agent in the background.
@@ -1450,6 +1469,7 @@ async fn run_agent(
                 .map_err(|e| format!("could not start the setup script: {e}"))?,
             None => agent::spawn(&Spawn {
                 stage: run.stage,
+                group: run.settings.group_of(run.stage),
                 worktree: &run.worktree,
                 run_folder: &files.folder,
                 session_id: &run.session_id,
