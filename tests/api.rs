@@ -4849,6 +4849,35 @@ async fn nothing_writes_to_azure_devops_while_tracker_writes_are_off() {
 }
 
 #[tokio::test]
+async fn a_work_item_with_a_run_stays_on_the_board_when_its_project_gets_a_new_area() {
+    let claude = json!({"until": "/never"});
+    let mine = azure_seed("New", "", "me");
+    let claim = az_update(&["--assigned-to", "me"], &mine);
+    let scenario = azure_run_scenario(&azure_seed("New", "", ""), &[claim], &claude);
+    let runs = AzureRuns::start(scenario).await;
+    assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
+    let barn = "[System.AreaPath] UNDER 'agents-farm\\Barn' \
+        AND [System.IterationPath] = @CurrentIteration";
+    let with_run = format!("{barn} OR [System.Id] IN ({SEED})");
+    let mut scenario = azure_scenario(&mine, &[&with_run]);
+    let calls = scenario["az"].as_array_mut().unwrap();
+    let of_me = format!("({barn}) AND [System.AssignedTo] = @Me");
+    calls.push(wiql(&format!("({barn})"), 0, 1, &[]));
+    calls.push(wiql(&format!("({barn})"), 0, 5_000, &[]));
+    calls.push(wiql(&of_me, 0, 5_000, &[]));
+    runs.farm.host.script(&scenario);
+    let clone = runs.farm.clone.path();
+    git(clone, &["remote", "set-url", "origin", AZURE_ORIGIN]);
+
+    let edit = json!({"areaPath": "agents-farm\\Barn"});
+    let (status, body) = runs.farm.save(reqwest::Method::PUT, "/1", edit).await;
+
+    assert_eq!(status, 200, "{body}");
+    let poll = poll_until(&runs.farm.host, |p| p["status"] == "ok").await;
+    assert_eq!(poll["workItems"][0]["number"], SEED, "{poll}");
+}
+
+#[tokio::test]
 async fn a_stop_leaves_an_assignment_alone_that_was_made_while_it_read_the_work_item() {
     let claude = json!({"until": "/never"});
     let mine = azure_seed("New", "", "me");
