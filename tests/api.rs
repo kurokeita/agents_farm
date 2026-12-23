@@ -2518,7 +2518,9 @@ async fn a_working_run_refuses_what_is_not_ready_for_it() {
 async fn a_working_stage_that_did_not_get_done_pauses_and_only_it_is_retried() {
     let failed = json!({"status": "failed", "summary": "The gate is red."});
     let no_link = json!({"status": "done", "summary": "Opened it."});
+    let blank_link = json!({"status": "done", "summary": "Tried.", "pullRequest": ""});
     for (place, outcome, reason) in [
+        (3, blank_link, "no link to the pull request"),
         (1, failed, "The gate is red."),
         (1, Value::Null, "the agent wrote no outcome file"),
         (1, json!({"status": "great"}), "is not valid"),

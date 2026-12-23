@@ -1016,7 +1016,8 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
     let outcome: Outcome = serde_json::from_slice(&written)
         .map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
-    let has_link = outcome.pull_request.is_some() || !tracker_writes;
+    let link = outcome.pull_request.as_deref().unwrap_or_default();
+    let has_link = link.starts_with("https://") || !tracker_writes;
     match outcome.status {
         Status::Interrupted => Err("the agent's outcome file has no valid status".into()),
         Status::Done if stage == Stage::DraftPr && !has_link => Err(format!(
