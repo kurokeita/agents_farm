@@ -693,7 +693,7 @@ async fn another_spelling_of_the_same_tracker_url_keeps_the_plots() {
     poll_until(&host, |p| p["plots"] == json!([41])).await;
 
     host.script(&poll_scenario(&issues, 1));
-    let url = "https://github.com/kurokeita/agents_farm.git/";
+    let url = "https://github.com/Kurokeita/Agents_Farm.git/";
     let (status, body) = edit_project(&host, 1, clone.path(), url).await;
     assert_eq!(status, 200, "{body}");
     let poll = poll_until(&host, |p| p["status"] == "failed").await;

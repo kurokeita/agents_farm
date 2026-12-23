@@ -309,6 +309,13 @@ async fn save(
     }
     // One spelling per repo, so an edit that only respells the URL does not count as a new tracker.
     input.tracker_url = format!("https://{tracker_host}/{tracker_repo}");
+    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
+    // GitHub ignores case in owner and repo names, so the stored spelling stays.
+    if let Some(old) = &old_tracker_url
+        && old.eq_ignore_ascii_case(&input.tracker_url)
+    {
+        input.tracker_url = old.clone();
+    }
     let repo_url = origin_url(&input.clone_path).await?;
     let (origin_host, origin_repo) = host_and_path(&repo_url).ok_or_else(|| {
         bad_request(format!(
@@ -322,7 +329,6 @@ async fn save(
     }
 
     let warning = auth_check(&tracker_repo, &origin_repo).await;
-    let old_tracker_url = id.and_then(|id| state.tracker_url(id));
     let project = state.save(id, input, repo_url);
     match old_tracker_url {
         None => poll::start(state, project.id, &project.tracker_url),
