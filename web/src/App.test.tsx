@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { gadgets, item, widgets } from "./fixtures";
 import {
 	type Farmhands,
 	type Poll,
@@ -16,15 +17,6 @@ import {
 	type WorkItem,
 } from "./store";
 
-const widgets: Project = {
-	id: 1,
-	name: "Widgets",
-	tracker: "github",
-	trackerUrl: "https://github.com/acme/widgets",
-	clonePath: "/work/widgets",
-	repoUrl: "https://github.com/acme/widgets.git",
-};
-const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
 const farmhands: Farmhands = { limit: 12, busy: [] };
 
 beforeEach(() => {
@@ -65,6 +57,11 @@ async function pickWidgetsFolder() {
 	);
 }
 
+function showProjects(path: string, ...projects: Project[]) {
+	useFarm.setState({ farm: { farmhands, polls: {}, projects }, path });
+	render(<App reconnect={() => {}} />);
+}
+
 function fill(label: string, value: string) {
 	fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
@@ -103,11 +100,7 @@ test("the tracker dropdown offers Azure DevOps and GitHub", async () => {
 });
 
 test("the top bar has one tab per project and the URL picks the open one", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", widgets, gadgets);
 	expect(screen.queryByRole("dialog")).toBeNull();
 	expect(screen.getByRole("tab", { name: "Gadgets" })).toHaveAttribute(
 		"aria-selected",
@@ -122,22 +115,14 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 });
 
 test("the plus opens an empty dialog to add a project", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	expect(screen.getByRole("dialog", { name: "Add project" })).toBeVisible();
 	expect(screen.getByLabelText("Name")).toHaveValue("");
 });
 
 test("the gear opens the dialog filled with the active project", () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets, gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", widgets, gadgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	expect(screen.getByRole("dialog", { name: "Edit project" })).toBeVisible();
 	expect(screen.getByLabelText("Name")).toHaveValue("Gadgets");
@@ -146,11 +131,7 @@ test("the gear opens the dialog filled with the active project", () => {
 
 test("saving posts the project, opens its tab and closes the dialog", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [gadgets] },
-		path: "/projects/2",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/2", gadgets);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 	fill("Name", "Widgets");
 	fill("Tracker URL", widgets.trackerUrl);
@@ -176,11 +157,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 
 test("editing puts to the project's own route", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	fill("Name", "Renamed");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -253,11 +230,7 @@ test("a refused save shows the reason and keeps the dialog open", async () => {
 });
 
 test("the dialog moves focus inside, closes on Escape and gives focus back", async () => {
-	useFarm.setState({
-		farm: { farmhands, polls: {}, projects: [widgets] },
-		path: "/projects/1",
-	});
-	render(<App reconnect={() => {}} />);
+	showProjects("/projects/1", widgets);
 	const plus = screen.getByRole("button", { name: "Add project" });
 	plus.focus();
 	fireEvent.click(plus);
@@ -276,20 +249,15 @@ function workItem(
 	number: number,
 	state: WorkItem["state"],
 	owner: WorkItem["owner"] = "unassigned",
-): WorkItem {
-	return {
+) {
+	return item({
 		number,
 		title: `Item ${number}`,
-		url: `https://github.com/acme/widgets/issues/${number}`,
-		body: "",
-		labels: [],
 		assignees: owner === "unassigned" ? [] : ["someone"],
 		state,
 		owner,
 		noAgent: state === "working",
-		agentActive: false,
-		pending: false,
-	};
+	});
 }
 
 function polled(

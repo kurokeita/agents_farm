@@ -8,33 +8,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { type InboxEntry, type Project, useFarm, type WorkItem } from "./store";
+import { gadgets, item, widgets } from "./fixtures";
+import { type InboxEntry, useFarm } from "./store";
 
-const widgets: Project = {
-	id: 1,
-	name: "Widgets",
-	tracker: "github",
-	trackerUrl: "https://github.com/acme/widgets",
-	clonePath: "/work/widgets",
-	repoUrl: "https://github.com/acme/widgets.git",
-};
-const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
-
-function item(number: number, title: string): WorkItem {
-	return {
-		number,
-		title,
-		url: `https://github.com/acme/widgets/issues/${number}`,
-		body: "",
-		labels: [],
-		assignees: [],
-		state: "triaging",
-		owner: "mine",
-		noAgent: false,
-		agentActive: true,
-		pending: false,
-	};
-}
+const triaging = (number: number, title: string) =>
+	item({ number, title, state: "triaging", owner: "mine", agentActive: true });
 
 const farewell: InboxEntry = {
 	id: 1,
@@ -78,10 +56,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 function show(inbox: InboxEntry[], path = "/projects/1") {
-	const polled = (workItem: WorkItem) => ({
+	const polled = (number: number, title: string) => ({
 		status: "ok" as const,
-		workItems: [workItem],
-		plots: [workItem.number],
+		workItems: [triaging(number, title)],
+		plots: [number],
 		runs: {},
 	});
 	history.replaceState(null, "", path);
@@ -93,8 +71,8 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		farm: {
 			projects: [widgets, gadgets],
 			polls: {
-				"1": polled(item(7, "Add a farewell")),
-				"2": polled(item(9, "Add a greeting")),
+				"1": polled(7, "Add a farewell"),
+				"2": polled(9, "Add a greeting"),
 			},
 			farmhands: { limit: 12, busy: [] },
 		},

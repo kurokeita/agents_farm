@@ -1,0 +1,31 @@
+import type { Project, WorkItem } from "./store";
+
+export const widgets: Project = {
+	id: 1,
+	name: "Widgets",
+	tracker: "github",
+	trackerUrl: "https://github.com/acme/widgets",
+	clonePath: "/work/widgets",
+	repoUrl: "https://github.com/acme/widgets.git",
+};
+export const gadgets: Project = { ...widgets, id: 2, name: "Gadgets" };
+
+export function item({
+	number = 7,
+	...changes
+}: Partial<WorkItem> = {}): WorkItem {
+	return {
+		number,
+		title: "Add a farewell",
+		url: `https://github.com/acme/widgets/issues/${number}`,
+		body: "",
+		labels: [],
+		assignees: [],
+		state: "new",
+		owner: "unassigned",
+		noAgent: false,
+		agentActive: false,
+		pending: false,
+		...changes,
+	};
+}

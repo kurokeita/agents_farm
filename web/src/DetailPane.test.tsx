@@ -8,23 +8,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import {
-	type Poll,
-	type Project,
-	type Run,
-	useFarm,
-	type WorkItem,
-} from "./store";
+import { item, widgets } from "./fixtures";
+import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
-const widgets: Project = {
-	id: 1,
-	name: "Widgets",
-	tracker: "github",
-	trackerUrl: "https://github.com/acme/widgets",
-	clonePath: "/work/widgets",
-	repoUrl: "https://github.com/acme/widgets.git",
-};
 const url = "https://github.com/acme/widgets/issues/7";
 const running: Run = {
 	id: 3,
@@ -33,23 +20,6 @@ const running: Run = {
 	agent: 5,
 	lastEventAt: null,
 };
-
-function item(changes: Partial<WorkItem> = {}): WorkItem {
-	return {
-		number: 7,
-		title: "Add a farewell",
-		url,
-		body: "",
-		labels: [],
-		assignees: [],
-		state: "new",
-		owner: "unassigned",
-		noAgent: false,
-		agentActive: false,
-		pending: false,
-		...changes,
-	};
-}
 
 /** With no work item, the tracker has not answered since the factory started. */
 function show(
