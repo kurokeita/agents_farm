@@ -621,6 +621,14 @@ textarea.pixel-input {
 	margin: 0;
 }
 
+.pane-actions .close {
+	margin-left: auto;
+}
+
+.pane.inbox > .pane-actions {
+	width: 100%;
+}
+
 .chip {
 	padding: 0 5px;
 	font-size: 16px;

@@ -197,11 +197,15 @@ export function InboxPanel({
 				>
 					{pinned ? "Unpin" : "Pin"}
 				</Button>
+				<Button
+					className="pixel-button close"
+					aria-label="Close the inbox"
+					onClick={onClose}
+				>
+					×
+				</Button>
 			</div>
 			<InboxEntries entries={entries} onOpen={onOpen} />
-			<Button className="pixel-button" onClick={onClose}>
-				Close the inbox
-			</Button>
 		</>
 	);
 	if (pinned) {
