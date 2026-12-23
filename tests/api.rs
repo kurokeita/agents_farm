@@ -1443,6 +1443,25 @@ async fn the_dev_s_own_pause_raises_no_notice_and_the_session_resumes_every_time
     assert_eq!(option_value(&calls[1], "--resume"), session);
     assert_eq!(option_value(&calls[2], "--resume"), session);
     assert!(farm.prompts()[2].starts_with("Continue."));
+
+    let load = async |agent: i64| -> Value {
+        let url = format!("{}/api/agents/{agent}/transcript", farm.host.base);
+        reqwest::get(url).await.unwrap().json().await.unwrap()
+    };
+    let events = |of: &Value, key: &str| of[key].as_array().unwrap().clone();
+    let (first, second, third) = (load(1).await, load(2).await, load(3).await);
+    assert_eq!(first["earlier"], json!([]));
+    let end = &events(&first, "events").pop().unwrap()["event"];
+    assert_eq!(end["outcome"]["status"], "interrupted");
+    let both = [events(&first, "events"), events(&second, "events")].concat();
+    assert_eq!(events(&third, "earlier"), both, "the oldest first");
+
+    std::fs::remove_file(farm.data.path().join("runs/1/agent-1.jsonl")).unwrap();
+    let rest = load(3).await;
+    assert_eq!(
+        rest["earlier"], second["events"],
+        "a deleted log is left out"
+    );
 }
 
 #[tokio::test]

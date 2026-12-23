@@ -119,9 +119,15 @@ function EntryRow({
 }: Fold & { entry: Entry; stage: string }) {
 	switch (entry.type) {
 		case "stage-start":
-			return <p className="boundary">── {stage} started ──</p>;
-		case "stage-end":
 			return (
+				<p className="boundary">
+					── {stage} {entry.how} ──
+				</p>
+			);
+		case "stage-end":
+			return entry.outcome.status === "interrupted" ? (
+				<p className="boundary">── {stage} interrupted by you ──</p>
+			) : (
 				<p className="boundary">
 					── {stage} ended: {entry.outcome.status} ──{"\n"}
 					{entry.outcome.summary}

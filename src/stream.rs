@@ -7,6 +7,8 @@ pub enum Status {
     Done,
     Blocked,
     Failed,
+    /// By the dev's Pause or Stop. An agent never reports it.
+    Interrupted,
 }
 
 impl Status {
@@ -15,6 +17,7 @@ impl Status {
             Status::Done => "done",
             Status::Blocked => "blocked",
             Status::Failed => "failed",
+            Status::Interrupted => "interrupted",
         }
     }
 }

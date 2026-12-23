@@ -228,6 +228,18 @@ impl AppState {
         .ok()
     }
 
+    /// The agents that worked on the same stage of the run before this one, the oldest first.
+    // shortcut: takes them all for one line of attempts, until a stage has several agents at once.
+    pub fn earlier_agents(&self, agent: i64) -> Vec<i64> {
+        self.rows(
+            "SELECT e.id FROM agents a
+             JOIN agents e ON e.run_id = a.run_id AND e.stage = a.stage AND e.id < a.id
+             WHERE a.id = ?1 ORDER BY e.id",
+            [agent],
+            |r| r.get(0),
+        )
+    }
+
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
     /// the process dies at once.
     fn add_run(

@@ -63,8 +63,12 @@ const openTranscriptTab = () =>
 
 let loaded: () => Response | Promise<Response>;
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => loaded());
-const transcriptOf = (events: LoggedEvent[], lastEventAt = Date.now()) => {
-	loaded = () => Response.json({ events, lastEventAt });
+const transcriptOf = (
+	events: LoggedEvent[],
+	lastEventAt = Date.now(),
+	earlier: LoggedEvent[] = [],
+) => {
+	loaded = () => Response.json({ earlier, events, lastEventAt });
 };
 const live = (line: number, event: LoggedEvent["event"], agent = 5) =>
 	act(async () => {
@@ -246,6 +250,33 @@ test("every run has a header, and only the latest is open until another is click
 	expect(screen.queryByRole("log")).toBeNull();
 });
 
+test("the transcript keeps what earlier agents of the run did, and says how each went on", async () => {
+	const says = (line: number, text: string): LoggedEvent => ({
+		line,
+		event: { type: "message", role: "assistant", text },
+	});
+	const ends = (status: string, summary: string): LoggedEvent => ({
+		line: 9,
+		event: { type: "stage-end", outcome: { status, summary } },
+	});
+	transcriptOf([start, says(1, "Third.")], Date.now(), [
+		...[start, says(1, "First."), ends("interrupted", "Interrupted.")],
+		...[start, says(1, "Second."), ends("failed", "It broke.")],
+	]);
+	show(item(), { run: running });
+	openTranscriptTab();
+	const log = await screen.findByRole("log");
+	await live(2, { type: "text", text: "Live." });
+	const parts = [
+		...["triage started", "First.", "triage interrupted by you"],
+		...["triage resumed", "Second.", "triage ended: failed", "It broke."],
+		...["triage retried", "Third.", "Live."],
+	];
+	const places = parts.map((part) => log.textContent?.indexOf(part) ?? -1);
+	expect(places).not.toContain(-1);
+	expect(places).toEqual([...places].sort((a, b) => a - b));
+});
+
 test("the transcript folds the prompt, tool calls and results to one line each", async () => {
 	transcriptOf([
 		start,
@@ -329,7 +360,11 @@ test("events that arrive during the load are neither lost nor shown twice", asyn
 	await live(2, message(2, "second").event);
 	await act(async () =>
 		answer(
-			Response.json({ events: [start, message(1, "first")], lastEventAt: 1 }),
+			Response.json({
+				earlier: [],
+				events: [start, message(1, "first")],
+				lastEventAt: 1,
+			}),
 		),
 	);
 	const log = await screen.findByRole("log");

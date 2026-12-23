@@ -828,6 +828,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 | done | The stage finished its work. |
 | blocked | The agent cannot go on until something changes that a typed answer cannot supply, such as missing access or a broken main branch. Anything a typed answer can supply is a question instead. |
 | failed | The agent reports that the stage failed. |
+| interrupted | The dev's Pause or Stop ended the agent. Only the host writes it. |
 
 - The host treats a stage as failed when the turn ends with an error result, when the outcome file is missing or invalid, or when the outcome file says failed.
 - See Run lifecycle for what a blocked or failed stage leads to.
@@ -1570,7 +1571,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
-- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. An unknown agent answers 404.
+- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked on the same stage of the run before this one, the oldest first. A deleted log of an earlier agent is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading.
 - An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent`, `stage` and `line`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `thinking`, `tool-call`, `tool-result`, `activity` or `stage-end`, which carries the outcome.
 - `line` is the event's line in the stream log: 0 for `stage-start`, one past the last line for `stage-end`. The page uses it to drop events that the load already returned.
@@ -1986,7 +1987,7 @@ The pane shows:
 - **Refresh:** a button that rereads this one work item from the tracker. See Backend.
 - **Threads tab:** the work item's comments as threads, and the comment threads of its linked pull requests. The tab is read-only. Comment bodies render the same way as the work item content. **Unverified:** how each tracker reports threading is not checked; GitHub issue comments are flat, so a work item on GitHub may show one flat list.
 - **Inbox tab:** the inbox entries of this work item. See Inbox.
-- **Transcript tab:** the transcript of each agent of the run. See Backend for a transcript opened late and a deleted transcript.
+- **Transcript tab:** the transcript of each agent of the run. A Resume or a Retry stage adds to the transcript of its stage: a line says that the stage resumed or was retried, and what the agents before it did stays above. See Backend for a transcript opened late and a deleted transcript.
 - **Time since the agent's last event.**
 - A feedback box with two actions, send and interrupt now. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.

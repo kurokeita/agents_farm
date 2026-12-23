@@ -270,7 +270,10 @@ pub async fn converse(
     match outcome {
         Some(Ok(outcome)) => Ok(outcome),
         // The interrupt itself makes the turn end with an error.
-        _ if deadline.is_some() => Err("The dev interrupted the agent.".into()),
+        _ if deadline.is_some() => Ok(Outcome {
+            status: Status::Interrupted,
+            summary: "The dev interrupted the agent.".into(),
+        }),
         Some(Err(e)) => Err(e),
         None => Err(format!("the agent ended with no result: {exit}")),
     }
