@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
+import { FormError } from "./FormError";
 import { postCommand, type WorkItem } from "./store";
 
 const SEED_GROUPS = [
@@ -166,11 +167,7 @@ export function SeedBag({
 			className="seed-bag"
 			{...props}
 		>
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 			<div className="seed-groups">
 				{SEED_GROUPS.map(({ state, label, plant }) => {
 					const seeds = items.filter((w) => w.state === state);

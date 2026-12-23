@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { type RefObject, useRef, useState } from "react";
+import { FormError } from "./FormError";
 import { ItemContent } from "./ItemContent";
 import {
 	answerQuestion,
@@ -120,11 +121,7 @@ function Question({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
 					</Button>
 				</div>
 			</form>
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 		</li>
 	);
 }

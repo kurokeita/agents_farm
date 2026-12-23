@@ -4,6 +4,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { FormError } from "./FormError";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import {
@@ -280,11 +281,7 @@ function Refresh({ projectId, number }: { projectId: number; number: number }) {
 			>
 				Refresh
 			</Button>
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 		</>
 	);
 }

@@ -4,7 +4,8 @@ import { Field } from "@base-ui/react/field";
 import { Select } from "@base-ui/react/select";
 import { type FormEvent, useId, useState } from "react";
 import { PathField } from "./FolderPicker";
-import { navigate, type Project, upsertProject } from "./store";
+import { FormError } from "./FormError";
+import { navigate, type Project, request, upsertProject } from "./store";
 
 const TRACKERS = [
 	{ value: "azure_devops", label: "Azure DevOps" },
@@ -73,33 +74,25 @@ function ProjectForm({
 		setSaving(true);
 		setError(undefined);
 		setWarning(undefined);
-		try {
-			const res = await fetch(
-				savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
-				{
-					method: savedId === undefined ? "POST" : "PUT",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ name, tracker, trackerUrl, clonePath }),
-				},
-			);
-			const body = await res.json();
-			if (!res.ok) {
-				setError(body.error);
-				return;
-			}
-			setSavedId(body.project.id);
-			upsertProject(body.project);
-			navigate(`/projects/${body.project.id}`);
-			if (body.warning) {
-				setWarning(body.warning);
-				onWarned();
-			} else {
-				onClose();
-			}
-		} catch {
-			setError("Could not reach the factory.");
-		} finally {
-			setSaving(false);
+		const { body, error } = await request<{
+			project: Project;
+			warning: string | null;
+		}>(
+			savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
+			savedId === undefined ? "POST" : "PUT",
+			{ name, tracker, trackerUrl, clonePath },
+		);
+		setSaving(false);
+		setError(error);
+		if (!body) return;
+		setSavedId(body.project.id);
+		upsertProject(body.project);
+		navigate(`/projects/${body.project.id}`);
+		if (body.warning) {
+			setWarning(body.warning);
+			onWarned();
+		} else {
+			onClose();
 		}
 	}
 
@@ -143,11 +136,7 @@ function ProjectForm({
 				onChange={setTrackerUrl}
 			/>
 			<PathField label="Clone path" value={clonePath} onChange={setClonePath} />
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">
 					Saved, but the auth check failed. {warning}

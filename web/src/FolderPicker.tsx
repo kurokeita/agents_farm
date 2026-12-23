@@ -2,6 +2,8 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { useEffect, useState } from "react";
+import { FormError } from "./FormError";
+import { request } from "./store";
 
 type Listing = { path: string; parent: string | null; folders: string[] };
 
@@ -55,14 +57,13 @@ function FolderList(props: {
 
 	useEffect(() => {
 		let current = true;
-		fetch(`/api/folders?path=${encodeURIComponent(path)}`)
-			.then(async (res) => ({ ok: res.ok, body: await res.json() }))
-			.then(({ ok, body }) => {
+		request<Listing>(`/api/folders?path=${encodeURIComponent(path)}`).then(
+			({ body, error }) => {
 				if (!current) return;
-				setError(ok ? undefined : body.error);
-				if (ok) setListing(body);
-			})
-			.catch(() => current && setError("Could not reach the factory."));
+				setError(error);
+				if (body) setListing(body);
+			},
+		);
 		return () => {
 			current = false;
 		};
@@ -71,11 +72,7 @@ function FolderList(props: {
 	return (
 		<div className="folder-list">
 			{listing && <p className="folder-path">{listing.path}</p>}
-			{error && (
-				<p className="form-error" role="alert">
-					{error}
-				</p>
-			)}
+			<FormError error={error} />
 			<ul>
 				{listing?.parent != null && (
 					<li>
