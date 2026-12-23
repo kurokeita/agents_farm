@@ -1,5 +1,6 @@
 import {
 	act,
+	cleanup,
 	fireEvent,
 	render,
 	screen,
@@ -78,6 +79,7 @@ const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
 );
 
 beforeEach(() => {
+	localStorage.clear();
 	vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -238,6 +240,39 @@ test("the keyboard stays in the panel after an answer, and Escape gives focus ba
 	await waitFor(() =>
 		expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus(),
 	);
+});
+
+test("a pinned inbox stays beside a farm that still works, also after a reload", async () => {
+	show([farewell]);
+	const pin = { name: "Pin" };
+	const seedBag = { name: /^Seed bag/ };
+	fireEvent.click(within(openInbox(1)).getByRole("button", pin));
+
+	const pinned = screen.getByRole("dialog", { name: "Inbox" });
+	expect(within(pinned).queryByRole("button", pin)).toBeNull();
+	fireEvent.keyDown(pinned, { key: "Escape" });
+	fireEvent.click(screen.getAllByRole("button", seedBag)[0]);
+	expect(await screen.findByRole("dialog", seedBag)).toBeVisible();
+	expect(pinned).toBeVisible();
+
+	cleanup();
+	show([farewell], "/projects/1/work-items/7");
+	const pane = within(screen.getByRole("dialog", { name: "Add a farewell" }));
+	await waitFor(() =>
+		expect(pane.getByRole("link", { name: "#7" })).toHaveFocus(),
+	);
+	fireEvent.click(pane.getByRole("button", { name: "Close" }));
+	const panel = within(await screen.findByRole("dialog", { name: "Inbox" }));
+
+	fireEvent.click(panel.getByRole("button", { name: "Unpin" }));
+	expect(screen.queryByRole("button", seedBag)).toBeNull();
+	fireEvent.click(panel.getByRole("button", pin));
+	fireEvent.click(panel.getByRole("button", { name: "Close the inbox" }));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+	cleanup();
+	show([farewell]);
+	expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("the Inbox tab shows only its own work item's entries, with the same controls", async () => {

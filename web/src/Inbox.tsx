@@ -168,6 +168,8 @@ export function InboxEntries({
 
 export function InboxPanel({
 	open,
+	pinned,
+	onPin,
 	entries,
 	container,
 	focusEntry,
@@ -175,6 +177,9 @@ export function InboxPanel({
 	onOpen,
 }: {
 	open: boolean;
+	/** Beside the farm, which stays usable, instead of over it. */
+	pinned: boolean;
+	onPin: (pinned: boolean) => void;
 	entries: InboxEntry[];
 	container: RefObject<HTMLElement | null>;
 	/** The entry that gets the focus when the panel returns from the detail pane. */
@@ -183,16 +188,31 @@ export function InboxPanel({
 	onOpen: OpenItem;
 }) {
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+		<Dialog.Root
+			open={open}
+			modal={!pinned}
+			disablePointerDismissal={pinned}
+			// Escape in another pane must not close a pinned inbox.
+			onOpenChange={(next) => !next && !pinned && onClose()}
+		>
 			<Dialog.Portal container={container}>
-				<Dialog.Backdrop className="pane-backdrop" />
+				{!pinned && <Dialog.Backdrop className="pane-backdrop" />}
 				<Dialog.Popup
-					className="pane inbox"
+					className={pinned ? "pane inbox pinned" : "pane inbox"}
+					// Only a page load opens it pinned, and that must not take the focus.
 					initialFocus={() =>
-						document.getElementById(openId(focusEntry)) ?? true
+						!pinned && (document.getElementById(openId(focusEntry)) ?? true)
 					}
 				>
-					<Dialog.Title>Inbox</Dialog.Title>
+					<div className="pane-actions">
+						<Dialog.Title>Inbox</Dialog.Title>
+						<Button
+							className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
+							onClick={() => onPin(!pinned)}
+						>
+							{pinned ? "Unpin" : "Pin"}
+						</Button>
+					</div>
 					<InboxEntries entries={entries} onOpen={onOpen} />
 					<Button className="pixel-button" onClick={onClose}>
 						Close the inbox

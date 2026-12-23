@@ -15,6 +15,8 @@ import {
 
 type Panel = "seeds" | "warehouse" | "inbox";
 
+const INBOX_PINNED = "inboxPinned";
+
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
 	const projects = useFarm((s) => s.farm.projects);
@@ -39,6 +41,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const openPanel = (next: Panel) => {
 		setLastOpened(undefined);
 		setPanel(next);
+	};
+	const [inboxPinned, setInboxPinned] = useState(
+		() => localStorage.getItem(INBOX_PINNED) !== null,
+	);
+	const pinInbox = (pinned: boolean) => {
+		if (pinned) localStorage.setItem(INBOX_PINNED, "true");
+		else localStorage.removeItem(INBOX_PINNED);
+		setInboxPinned(pinned);
 	};
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
@@ -175,11 +185,20 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				</footer>
 			</main>
 			<InboxPanel
-				open={shownPanel === "inbox"}
+				open={inboxPinned || shownPanel === "inbox"}
+				pinned={inboxPinned}
+				onPin={(pinned) => {
+					pinInbox(pinned);
+					// Unpinned, it stays open over the farm.
+					setPanel(pinned ? null : "inbox");
+				}}
 				entries={inbox}
 				container={main}
 				focusEntry={lastOpened}
-				onClose={() => setPanel(null)}
+				onClose={() => {
+					pinInbox(false);
+					setPanel(null);
+				}}
 				onOpen={(id, project, workItem) => {
 					setLastOpened(id);
 					navigate(`/projects/${project}/work-items/${workItem}`);

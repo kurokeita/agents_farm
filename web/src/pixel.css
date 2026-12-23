@@ -508,6 +508,17 @@ textarea.pixel-input {
 	box-shadow: 8px 0 0 rgb(0 0 0 / 20%);
 }
 
+/* The farm gives up the inbox's width, and the inbox fills it from outside the farm's left edge. */
+.farm:has(.pane.pinned) {
+	margin-left: 360px;
+}
+
+.pane.inbox.pinned {
+	left: -360px;
+	width: 360px;
+	box-shadow: none;
+}
+
 .pane.inbox .cards {
 	width: 100%;
 }
