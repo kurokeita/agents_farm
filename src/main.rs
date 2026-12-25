@@ -21,6 +21,8 @@ mod branch;
 mod feedback;
 mod folders;
 mod inbox;
+#[cfg(test)]
+mod live;
 mod moves;
 mod plots;
 mod poll;

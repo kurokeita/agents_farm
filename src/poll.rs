@@ -19,6 +19,9 @@ use crate::work_items::{
     Facts, Owner, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
 };
 
+#[cfg(test)]
+mod live;
+
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
 pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
 

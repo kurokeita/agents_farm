@@ -508,7 +508,7 @@ pub async fn gh(args: &[&str]) -> Result<String, String> {
 
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.
 /// A failure is a warning, never a refusal to save.
-async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
+pub(crate) async fn auth_check(tracker_repo: &str, origin_repo: &str) -> Option<String> {
     let tracker_args = [
         "issue",
         "list",

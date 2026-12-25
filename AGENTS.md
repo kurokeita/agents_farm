@@ -15,6 +15,20 @@ Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.js
 - **Fakes:** `fakes/gh`, `fakes/az` and `fakes/claude` replay a scenario file. Each script's header says how. `fakes/fixtures/claude-triage.jsonl` is a real CLI run in a throwaway repository, with account and machine data stripped and a made-up `skills` list: only the skills that the stages need, since a stage without its skill pauses the run. `fakes/fixtures/azure-poll.json` is recorded from the scratch Azure DevOps project, with names, addresses and ids replaced. This repository is public, so strip the `init` lists, hook output, rate limits, signatures and home paths from every new recording.
 - **Browser suite:** `e2e/`. Chromium and Firefox load the page from the release binary; the `dev` project restarts the backend behind the Vite proxy.
 
+### Live suite
+
+Only the dev runs it. An agent never does, unless the dev asks for it: it uses the dev's logins, costs tokens and writes to trackers. It is outside the gate and CI, which only compile it.
+
+- **Suite:** `AGENTS_FARM_LIVE=1 pnpm live` runs the ignored tests in the `live` modules of `src/` against the real `claude`, `gh` and `az`. Add a part of a name to run fewer, for example `pnpm live poll::live`. Each case takes back what it writes. "LEFT BEHIND" in the output names what one could not take back. Facts about Linux need a run on Linux.
+- **Refresh:** `AGENTS_FARM_LIVE=1 pnpm live:refresh` records the three files in `fakes/fixtures` again. Each recording is stripped, written to `target/live` and checked. It replaces its fixture only when no home path, email address, other organization or private name is left. Read the diff, then run the gate.
+- **A fact that a case confirms** loses its **Unverified** mark in `docs/spec.md`, with the CLI version that the suite printed. Take names and addresses out of the output before you paste it anywhere.
+
+Set up once, with the places in `.env` (see `.env.example`):
+
+1. Log in with `gh auth login` and `az login`, install the extension with `az extension add --name azure-devops`, and log in to `claude`. The plugin `mattpocock-skills` has to be on for every folder.
+2. In this repository, a standing open issue: unassigned, with the label `ready-for-agent`. A standing draft pull request whose description says `Fixes #<issue>`. Never merge, publish or close either.
+3. A scratch Azure DevOps project with the Scrum process, a repo named after the project, and a current iteration for its default team. It needs an unassigned work item in the state New with the tag `ready-for-agent`, one assigned to you, one with a Markdown description, one with a linked draft pull request, and a completed pull request whose branch is deleted. The refresh reads the area `Greenhouse` in `Sprint 1`, and needs the 12 work items and 2 active pull requests of the committed fixture there.
+
 ## Agent skills
 
 ### Implementing work

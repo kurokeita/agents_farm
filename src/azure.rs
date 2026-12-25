@@ -15,6 +15,9 @@ use crate::work_items::{
     READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
 };
 
+#[cfg(test)]
+mod live;
+
 /// How many ids one query asks for. The server fails a query that finds over 20,000.
 const PAGE: usize = 5_000;
 /// The most ids that `workItemsBatch` takes.
