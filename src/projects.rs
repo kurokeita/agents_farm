@@ -378,10 +378,9 @@ impl Settings {
             (&mut self.worktree_setup, "setup"),
             (&mut self.worktree_teardown, "teardown"),
         ] {
-            *entry = match entry.take() {
-                Some(entry) => entry.checked(used_for)?,
-                None => None,
-            };
+            if let Some(given) = entry.take() {
+                *entry = given.checked(used_for)?;
+            }
         }
         for file in &mut self.instruction_files {
             *file = file.trim().into();

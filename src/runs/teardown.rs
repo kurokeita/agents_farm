@@ -101,11 +101,11 @@ impl AppState {
     }
 
     fn store_merge(&self, run: &Run, merge: &str, past: bool) -> rusqlite::Result<()> {
-        let of = (run.project.id, &run.project.tracker_url, run.number);
+        let project = &run.project;
         self.db.lock().unwrap().execute(
             "INSERT OR REPLACE INTO merges (project_id, tracker_url, work_item, pull_requests, past)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![of.0, of.1, of.2, merge, past],
+            params![project.id, project.tracker_url, run.number, merge, past],
         )?;
         Ok(())
     }
