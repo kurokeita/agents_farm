@@ -348,28 +348,27 @@ impl AppState {
         if paused && run.stage == Stage::Setup {
             return Err(refused("Retry stage runs the setup of this run"));
         }
-        let farmhand = if run.entry(Stage::Setup, EntryKind::Skill).is_none() {
-            None
-        } else {
-            Some(self.free_farmhand(&self.busy_with(&planting, &chores))?)
-        };
-        self.start_chore(&mut chores, run, Stage::Setup, farmhand)
-            .map_err(not_stored)
+        self.start_chore(&planting, &mut chores, run, Stage::Setup)
     }
 
     /// Turns `run` into its new setup or teardown, with what ends that one early.
     fn start_chore(
         &self,
+        planting: &BTreeMap<(i64, i64), Planting>,
         chores: &mut BTreeMap<(i64, i64), Chore>,
         run: &mut Run,
         stage: Stage,
-        farmhand: Option<i64>,
-    ) -> rusqlite::Result<mpsc::UnboundedReceiver<Halt>> {
+    ) -> Result<mpsc::UnboundedReceiver<Halt>, Failure> {
+        let farmhand = if run.entry(stage, EntryKind::Skill).is_none() {
+            None
+        } else {
+            Some(self.free_farmhand(&self.busy_with(planting, chores))?)
+        };
         {
             let db = self.db.lock().unwrap();
-            run.session_id = new_uuid(&db)?;
+            run.session_id = new_uuid(&db).map_err(not_stored)?;
             // Without the farmhand: `chores` holds it, and a run that is retried must not count it.
-            add_agent(&db, run.id, stage, &run.session_id, None)?;
+            add_agent(&db, run.id, stage, &run.session_id, None).map_err(not_stored)?;
             run.agent = db.last_insert_rowid();
         }
         run.stage = stage;

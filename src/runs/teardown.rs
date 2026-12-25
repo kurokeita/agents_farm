@@ -15,12 +15,10 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-use super::{
-    Chore, Halt, OF_ITS_TRACKER, Run, git, is_worktree, not_stored, run_chore, worktree_of,
-};
+use super::{Chore, Halt, OF_ITS_TRACKER, Run, git, is_worktree, run_chore, worktree_of};
 use crate::inbox;
 use crate::poll;
-use crate::projects::{AppState, EntryKind, Failure, refuse, run_command};
+use crate::projects::{AppState, Failure, refuse, run_command};
 use crate::stages::Stage;
 use crate::stream::Status;
 use crate::work_items::WorkItem;
@@ -155,15 +153,11 @@ impl AppState {
         let Some(entry) = project.and_then(|p| p.settings.worktree_teardown) else {
             return Ok(None);
         };
+        run.project.settings.worktree_teardown = Some(entry);
         let planting = self.planting.lock().unwrap();
         let mut chores = self.chores.lock().unwrap();
-        let farmhand = match entry.kind {
-            EntryKind::Script => None,
-            EntryKind::Skill => Some(self.free_farmhand(&self.busy_with(&planting, &chores))?),
-        };
-        run.project.settings.worktree_teardown = Some(entry);
-        let started = self.start_chore(&mut chores, run, Stage::Teardown, farmhand);
-        started.map(Some).map_err(not_stored)
+        self.start_chore(&planting, &mut chores, run, Stage::Teardown)
+            .map(Some)
     }
 
     fn report_teardown(&self, run: &Run, body: &str) {
