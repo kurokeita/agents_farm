@@ -23,6 +23,10 @@ When the user asks you to start implementing an issue, always load the `work-pip
 
 Exception: when your prompt says that you are an agent of a factory run, never load `work-pipeline`. The factory runs those stages itself, so do only your own.
 
+### Verifying before a pull request
+
+Always run the `verify` skill on the final state of the branch before you create a pull request, and fix what it breaks first. Only a branch that changes nothing but docs or tests skips it. An agent of a factory run leaves it to the factory's own stages.
+
 ### Issue tracker
 
 Issues live in GitHub Issues on kurokeita/agents_farm, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
