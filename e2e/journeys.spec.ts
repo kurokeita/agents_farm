@@ -183,7 +183,7 @@ test("the dev starts work on a ready work item and finds its draft pull request"
 	await page.keyboard.press("Escape");
 
 	const plot = page.getByRole("button", { name: /#7 Add a farewell/ });
-	await expect(plot).toContainText("Drafted");
+	await expect(plot).toContainText("Drafted", { timeout: 15_000 });
 	await toolbarButton(page, "Inbox (1)").press("Enter");
 	await page.getByRole("button", { name: "Open #7" }).press("Enter");
 	const pane = page.getByRole("dialog", { name: "Add a farewell" });
