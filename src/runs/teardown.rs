@@ -1,7 +1,7 @@
 //! The end of a work item's worktree: unasked once its pull requests are merged, or on the dev's
 //! click.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -189,37 +189,38 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     for number in noticed.difference(&worktrees) {
         state.close_teardown(id, *number);
     }
-    let Some((tracker, items)) = poll::latest(state, id) else {
+    let Some((tracker, mut items)) = poll::latest(state, id, &worktrees) else {
         return;
     };
-    let mut items: BTreeMap<i64, WorkItem> = items.into_iter().map(|i| (i.number, i)).collect();
     for number in worktrees {
-        let Some(run) = state.last_working_run(id, number) else {
-            continue;
-        };
         let busy = state.unfinished_runs(id).contains_key(&number)
             || state.chores.lock().unwrap().contains_key(&(id, number));
         if busy {
             continue;
         }
+        let Some(run) = state.last_working_run(id, number) else {
+            continue;
+        };
         let not_read = |e: String| eprintln!("could not read the merge of #{number}: {e}");
-        let mut item = items.remove(&number);
+        let listed = items.remove(&number);
         // Every poll reads the work items that have a worktree, so one that is not there is Hidden.
-        let over = item.as_ref().is_none_or(WorkItem::is_done);
-        if item.is_none() {
-            item = tracker.read_any(number).await.unwrap_or_else(|e| {
-                not_read(e);
-                None
-            });
-        }
+        let over = listed.as_ref().is_none_or(WorkItem::is_done);
+        let item = match listed {
+            None => tracker
+                .read_any(number)
+                .await
+                .map_err(not_read)
+                .ok()
+                .flatten(),
+            listed => listed,
+        };
         let merge = item.as_ref().and_then(merge_of);
-        let known = merge.as_ref().map(|m| state.known_merge(id, number, m));
-        if let (Some(item), Some(merge), Some(None)) = (item, merge, known) {
-            let heads = tracker.merges(&item).await.unwrap_or_else(|e| {
-                not_read(e);
-                vec![None]
-            });
-            if let Some(heads) = heads.into_iter().collect::<Option<Vec<_>>>() {
+        let known = merge
+            .as_ref()
+            .and_then(|m| state.known_merge(id, number, m));
+        if let (Some(item), Some(merge), None) = (item, merge, known) {
+            let heads = tracker.merges(&item).await.map_err(not_read).ok();
+            if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }
@@ -236,7 +237,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 continue;
             }
         }
-        let due = known == Some(Some(false));
+        let due = known == Some(false);
         if (over || due) && !noticed.contains(&number) {
             state.report_teardown(
                 &run,

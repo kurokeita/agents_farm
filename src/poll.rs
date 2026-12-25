@@ -210,12 +210,19 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
-/// The tracker of the latest poll with its work items, as the tracker has them. `None` after a
-/// failed one.
-pub fn latest(state: &AppState, id: i64) -> Option<(Tracker, Vec<WorkItem>)> {
+/// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker
+/// has them. `None` after a failed one.
+pub fn latest(
+    state: &AppState,
+    id: i64,
+    numbers: &BTreeSet<i64>,
+) -> Option<(Tracker, BTreeMap<i64, WorkItem>)> {
     let polls = state.polls.lock().unwrap();
     let poll = polls.get(&id).filter(|p| p.status == Status::Ok)?;
-    Some((poll.tracker.clone(), poll.work_items.clone()?))
+    let items = poll.work_items.as_ref()?.iter();
+    let wanted = items.filter(|item| numbers.contains(&item.number));
+    let items = wanted.map(|item| (item.number, item.clone())).collect();
+    Some((poll.tracker.clone(), items))
 }
 
 /// The work items on a plot, with an unfinished run or with a worktree, which an Azure DevOps poll
