@@ -692,6 +692,31 @@ test("a click on a notification focuses the tab and opens the work item on its f
 	expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
 });
 
+test("run settings that a notification click left do not come back with the seed bag", async () => {
+	await showSwitchedOn();
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	const seed = item({ number: 8, title: "Greet", state: "needs-info" });
+	act(() =>
+		useFarm.setState(({ farm }) => {
+			const poll = { ...farm.polls[1], workItems: [seed] };
+			return { farm: { ...farm, polls: { ...farm.polls, 1: poll } } };
+		}),
+	);
+	const openBag = () =>
+		fireEvent.click(screen.getAllByRole("button", { name: /^Seed bag/ })[0]);
+	openBag();
+	fireEvent.click(screen.getByRole("button", { name: "Plant for triage #8" }));
+	expect(screen.getByRole("dialog", { name: "Triage #8" })).toBeVisible();
+
+	arrive(paused);
+	clickNotification();
+	act(() => useFarm.setState({ path: "/projects/1" }));
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	openBag();
+	expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toBeVisible();
+	expect(screen.queryByRole("dialog", { name: "Triage #8" })).toBeNull();
+});
+
 const warning = { name: "Leave without saving?" };
 const nameField = () => screen.getByLabelText("Name");
 const rename = (value: string) =>
