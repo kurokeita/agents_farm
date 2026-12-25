@@ -2,7 +2,15 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useEffectEvent,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
@@ -44,6 +52,7 @@ type Props = {
 export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 	// A save on its way keeps the dialog open, whatever closes it: the answer may bring a warning.
 	const [saving, setSaving] = useState(false);
+	const [removals, setRemovals] = useState(0);
 	return (
 		<Dialog.Root
 			open={open || saving}
@@ -53,11 +62,17 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 				<Dialog.Backdrop className="dialog-backdrop" />
 				<Dialog.Popup className="dialog panel">
 					<ProjectForm
+						key={removals}
 						project={project}
 						saving={saving}
 						onSaving={setSaving}
 						onClose={onClose}
 						onWarned={onWarned}
+						onRemoved={() => {
+							// With no project left the dialog stays open, so the form has to start again.
+							setRemovals((n) => n + 1);
+							onClose();
+						}}
 					/>
 				</Dialog.Popup>
 			</Dialog.Portal>
@@ -241,11 +256,21 @@ function ProjectForm({
 	onSaving,
 	onClose,
 	onWarned,
+	onRemoved,
 }: Pick<Props, "project" | "onClose" | "onWarned"> & {
 	saving: boolean;
 	onSaving: (saving: boolean) => void;
+	onRemoved: () => void;
 }) {
 	const [savedId, setSavedId] = useState(project?.id);
+	const removed = useFarm(
+		(s) =>
+			savedId !== undefined && !s.farm.projects.some((p) => p.id === savedId),
+	);
+	const afterRemoval = useEffectEvent(onRemoved);
+	useEffect(() => {
+		if (removed) afterRemoval();
+	}, [removed]);
 	const [name, setName] = useState(project?.name ?? "");
 	const [tracker, setTracker] = useState(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");

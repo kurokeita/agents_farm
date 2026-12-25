@@ -711,6 +711,28 @@ test("a removal in another tab closes the project's open Edit dialog", () => {
 	expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test.each([{ left: [] }, { left: [gadgets] }])(
+	"a removal in another tab closes the add dialog that saved the project with a warning ($left.length left)",
+	async ({ left }) => {
+		stubFetch(200, {
+			project: widgets,
+			warning: "Auth check failed: HTTP 404",
+		});
+		showProjects("/", ...left);
+		if (left.length > 0) {
+			fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+		}
+		fill("Name", "Widgets");
+		fireEvent.submit(screen.getByLabelText("Name"));
+		await screen.findByRole("status", { name: "Warning" });
+
+		snapshotBringsOnly(...left);
+		expect(screen.queryByRole("status", { name: "Warning" })).toBeNull();
+		if (left.length > 0) expect(screen.queryByRole("dialog")).toBeNull();
+		else expect(screen.getByLabelText("Name")).toHaveValue("");
+	},
+);
+
 test("a removal in another tab closes the project's open detail pane", () => {
 	showProjects("/projects/1/work-items/7", widgets, gadgets);
 	expect(screen.getByRole("dialog", { name: "#7" })).toBeVisible();

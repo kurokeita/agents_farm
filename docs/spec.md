@@ -173,7 +173,7 @@ See Backend for what removal deletes.
 After removal:
 
 - Polling of the project stops.
-- The factory shows another project's farm: the first one, with no message. Every open tab that showed the removed project does so, and closes its Edit dialog or detail pane of that project.
+- The factory shows another project's farm: the first one, with no message. Every open tab that showed the removed project does so, and closes its project dialog or detail pane of that project.
 - When the last project is removed, the factory shows the add-project dialog of a first start, so the factory has one empty screen.
 - The farmhand limit and the other factory-wide settings stay, since they belong to no project.
 
