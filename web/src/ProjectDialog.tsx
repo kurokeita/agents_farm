@@ -2,7 +2,15 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
+import { Confirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -35,11 +43,14 @@ const ENTRY_KINDS = [
 type Props = {
 	open: boolean;
 	project?: Project;
+	/** A notification was clicked: the dialog closes, but asks first when that loses something. */
+	leaving: boolean;
+	onStay: () => void;
 	onClose: () => void;
 	onWarned: () => void;
 };
 
-export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
+export function ProjectDialog({ open, onClose, ...form }: Props) {
 	// A save on its way keeps the dialog open, whatever closes it: the answer may bring a warning.
 	const [saving, setSaving] = useState(false);
 	return (
@@ -51,11 +62,10 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 				<Dialog.Backdrop className="dialog-backdrop" />
 				<Dialog.Popup className="dialog panel">
 					<ProjectForm
-						project={project}
+						{...form}
 						saving={saving}
 						onSaving={setSaving}
 						onClose={onClose}
-						onWarned={onWarned}
 					/>
 				</Dialog.Popup>
 			</Dialog.Portal>
@@ -186,10 +196,12 @@ function Rows<T>(props: {
 function ProjectForm({
 	project,
 	saving,
+	leaving,
 	onSaving,
+	onStay,
 	onClose,
 	onWarned,
-}: Pick<Props, "project" | "onClose" | "onWarned"> & {
+}: Omit<Props, "open"> & {
 	saving: boolean;
 	onSaving: (saving: boolean) => void;
 }) {
@@ -227,6 +239,31 @@ function ProjectForm({
 	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
+	const settings = {
+		name,
+		tracker,
+		trackerUrl,
+		...(tracker === "azure_devops" && {
+			areaPath,
+			iteration: iteration === "under" ? { under: iterationPath } : iteration,
+			team,
+		}),
+		clonePath,
+		qualityGateCommands: gateCommands.split("\n"),
+		branchNameTemplate,
+		environmentVariables: variables.filter((v) => (v.name + v.value).trim()),
+		instructionFiles,
+		worktreeSetup,
+		worktreeTeardown,
+	};
+	const typed = JSON.stringify(settings);
+	const [stored, setStored] = useState(typed);
+	const asking = leaving && (saving || typed !== stored);
+	// No button opens the warning. Left empty, the focus returns to where it was in the dialog.
+	const noTrigger = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		if (leaving && !asking) onClose();
+	}, [leaving, asking, onClose]);
 
 	async function save(event: FormEvent) {
 		event.preventDefault();
@@ -239,30 +276,12 @@ function ProjectForm({
 		}>(
 			savedId === undefined ? "/api/projects" : `/api/projects/${savedId}`,
 			savedId === undefined ? "POST" : "PUT",
-			{
-				name,
-				tracker,
-				trackerUrl,
-				...(tracker === "azure_devops" && {
-					areaPath,
-					iteration:
-						iteration === "under" ? { under: iterationPath } : iteration,
-					team,
-				}),
-				clonePath,
-				qualityGateCommands: gateCommands.split("\n"),
-				branchNameTemplate,
-				environmentVariables: variables.filter((v) =>
-					(v.name + v.value).trim(),
-				),
-				instructionFiles,
-				worktreeSetup,
-				worktreeTeardown,
-			},
+			settings,
 		);
 		onSaving(false);
 		setError(error);
 		if (!body) return;
+		setStored(typed);
 		setSavedId(body.project.id);
 		upsertProject(body.project);
 		navigate(`/projects/${body.project.id}`);
@@ -417,6 +436,19 @@ function ProjectForm({
 					Save
 				</Button>
 			</div>
+			{asking && (
+				<Confirm
+					title="Leave without saving?"
+					description="The unsaved changes in the project dialog will be lost."
+					action="Leave"
+					checked={!saving}
+					trigger={noTrigger}
+					onClose={onStay}
+					onConfirm={onClose}
+				>
+					{saving && <p role="status">Saving…</p>}
+				</Confirm>
+			)}
 		</form>
 	);
 }

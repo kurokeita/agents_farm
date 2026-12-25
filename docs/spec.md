@@ -1587,7 +1587,10 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - Turning the switch on or off in one tab does the same in every other open tab at once, through the browser's `storage` event. Clearing the site data turns it off.
 - An entry that changes in place, such as a poll-failed Notice that becomes auth-failed, does not notify again.
 - When the permission is taken away later, the switch shows off with the reason. The browser still remembers the dev's choice, so the switch is on again once the permission returns. The page learns of it from the `change` event of the browser's permission status, which [Chromium has since 43 and Firefox since 46](https://developer.mozilla.org/en-US/docs/Web/API/PermissionStatus/change_event).
-- A click closes an open project dialog. It also closes the detail pane when an inbox that is not pinned has to show, and opens a pinned inbox that was closed.
+- A click closes the detail pane when an inbox that is not pinned has to show, and opens a pinned inbox that was closed.
+- A click also closes an open project dialog. When the dialog holds unsaved changes, a warning over it says that they will be lost. Leave closes the dialog and opens what the notification points to. Cancel and Escape close only the warning, and the dialog keeps what was typed. A field changed back to its saved value is not a change. While the warning shows, a click on another notification replaces the first.
+- While a save is on its way, the warning shows with Leave disabled. Once the save succeeds nothing can be lost, so the click goes on by itself, also when the auth check failed. When the save fails, the dev chooses.
+- With no project left, a click only focuses the tab, and the add-project dialog stays as it is.
 
 Checked against the documentation on 2026-12-25:
 

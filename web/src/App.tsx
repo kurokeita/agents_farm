@@ -1,9 +1,10 @@
 import { Button } from "@base-ui/react/button";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
 import { FarmhandsPane } from "./FarmhandsPane";
 import { InboxPanel } from "./Inbox";
+import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import { useRemembered } from "./remembered";
@@ -62,7 +63,24 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		const project = active ? ` ● ${active.name}` : "";
 		document.title = `${count}${tabTitlePrefix}${project}`;
 	}, [inbox.length, tabTitlePrefix, active]);
+	const openEntry: OpenEntry = (id, project, workItem) => {
+		setPanel(inboxPinned ? null : "inbox");
+		setLastOpened(id);
+		if (workItem !== null) {
+			navigate(`/projects/${project}/work-items/${workItem}`);
+		} else if (inboxPinned) setPinnedClosed(false);
+		else navigate(`/projects/${active?.id}`);
+	};
 	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
+	/** The entry of a clicked notification, which opens once the project dialog is closed. */
+	const [leavingFor, setLeavingFor] = useState<Parameters<OpenEntry>>();
+	const dialogClosed = useEffectEvent(() => {
+		if (leavingFor) openEntry(...leavingFor);
+		setLeavingFor(undefined);
+	});
+	useEffect(() => {
+		if (dialog === null) dialogClosed();
+	}, [dialog]);
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);
 	if (live && !wasLive) setWasLive(true);
@@ -137,14 +155,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						if (inboxPinned) setPinnedClosed(true);
 						else setPanel(null);
 					}}
-					onOpen={(id, project, workItem) => {
-						setDialog(null);
-						setPanel(inboxPinned ? null : "inbox");
-						setLastOpened(id);
-						if (workItem !== null) {
-							navigate(`/projects/${project}/work-items/${workItem}`);
-						} else if (inboxPinned) setPinnedClosed(false);
-						else navigate(`/projects/${active?.id}`);
+					onOpen={(...entry) => {
+						if (dialog !== null) setLeavingFor(entry);
+						// With no project the entry is gone too, and the add-project dialog stays.
+						else if (active) openEntry(...entry);
 					}}
 				/>
 				{!live && (
@@ -271,6 +285,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				key={mode === "edit" ? `edit-${active?.id}` : "add"}
 				open={open}
 				project={mode === "edit" ? active : undefined}
+				leaving={leavingFor !== undefined}
+				onStay={() => setLeavingFor(undefined)}
 				onClose={() => setDialog(null)}
 				onWarned={() => setDialog(mode)}
 			/>

@@ -110,6 +110,8 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 	render(<App reconnect={() => {}} />);
 }
 
+const focused = () => document.activeElement as HTMLElement;
+
 const answered = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url.startsWith("/api/inbox/"))
@@ -688,6 +690,164 @@ test("a click on a notification focuses the tab and opens the work item on its f
 		await screen.findByRole("dialog", { name: "Add a greeting" }),
 	).toBeVisible();
 	expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
+});
+
+const warning = { name: "Leave without saving?" };
+const nameField = () => screen.getByLabelText("Name");
+const rename = (value: string) =>
+	fireEvent.change(nameField(), { target: { value } });
+
+async function showEditedProject(...arrived: InboxEntry[]) {
+	await showSwitchedOn();
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	arrive(...arrived);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const dialog = screen.getByRole("dialog", { name: "Edit project" });
+	await waitFor(() => expect(dialog).toContainElement(focused()));
+	nameField().focus();
+	rename("Gizmos");
+}
+
+const leave = (name: string) =>
+	fireEvent.click(
+		within(screen.getByRole("dialog", warning)).getByRole("button", { name }),
+	);
+
+test.each(["Cancel", "Escape"])(
+	"%s on the warning keeps what was typed in the project dialog",
+	async (way) => {
+		await showEditedProject(greeting);
+		clickNotification();
+		const asked = screen.getByRole("dialog", warning);
+		expect(asked).toHaveTextContent("unsaved changes");
+		await waitFor(() => expect(asked).toContainElement(focused()));
+
+		if (way === "Cancel") leave("Cancel");
+		else fireEvent.keyDown(focused(), { key: "Escape" });
+
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", warning)).toBeNull(),
+		);
+		expect(nameField()).toHaveValue("Gizmos");
+		await waitFor(() => expect(nameField()).toHaveFocus());
+		expect(location.pathname).toBe("/projects/1");
+	},
+);
+
+test("leaving the project dialog drops what was typed and opens the work item", async () => {
+	await showEditedProject(greeting);
+	clickNotification();
+	leave("Leave");
+	const pane = await screen.findByRole("dialog", { name: "Add a greeting" });
+	expect(location.pathname).toBe("/projects/2/work-items/9");
+	expect(screen.queryByLabelText("Name")).toBeNull();
+	await waitFor(() => expect(pane).toContainElement(focused()));
+});
+
+test("the latest notification wins while the warning shows", async () => {
+	await showEditedProject(greeting);
+	clickNotification();
+	arrive(greeting, loggedOut);
+	clickNotification();
+	leave("Leave");
+	expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeVisible();
+	expect(location.pathname).toBe("/projects/1");
+});
+
+test("a project dialog changed back to what is saved closes without a warning", async () => {
+	await showEditedProject(greeting);
+	rename("Widgets");
+	clickNotification();
+	expect(screen.queryByRole("dialog", warning)).toBeNull();
+	expect(
+		await screen.findByRole("dialog", { name: "Add a greeting" }),
+	).toBeVisible();
+});
+
+test("Escape on the warning leaves an open folder browser alone", async () => {
+	await showEditedProject(greeting);
+	const listing = { path: "/work", parent: null, folders: [] };
+	fetchMock.mockResolvedValueOnce(Response.json(listing));
+	fireEvent.click(screen.getByRole("button", { name: "Browse: Clone path" }));
+	const browser = await screen.findByRole("dialog", { name: /folder/ });
+	await waitFor(() => expect(browser).toContainElement(focused()));
+	clickNotification();
+	const asked = screen.getByRole("dialog", warning);
+	await waitFor(() => expect(asked).toContainElement(focused()));
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(screen.queryByRole("dialog", warning)).toBeNull());
+	expect(screen.getByRole("dialog", { name: /folder/ })).toBeVisible();
+});
+
+function holdSave() {
+	let resolve = (_response: Response) => {};
+	fetchMock.mockReturnValueOnce(
+		new Promise((r) => {
+			resolve = r;
+		}),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	return (body: object, status = 200) =>
+		act(async () => resolve(Response.json(body, { status })));
+}
+
+test.each([null, "Auth check failed: HTTP 404"])(
+	"a save on its way has to end before leaving, and then nothing is lost (warning: %s)",
+	async (authWarning) => {
+		await showEditedProject(greeting);
+		const answer = holdSave();
+		clickNotification();
+		const asked = within(screen.getByRole("dialog", warning));
+		expect(asked.getByRole("button", { name: "Leave" })).toHaveAttribute(
+			"aria-disabled",
+			"true",
+		);
+		const project = { ...widgets, name: "Gizmos" };
+		await answer({ project, warning: authWarning });
+		expect(
+			await screen.findByRole("dialog", { name: "Add a greeting" }),
+		).toBeVisible();
+		expect(screen.queryByRole("dialog", warning)).toBeNull();
+		expect(location.pathname).toBe("/projects/2/work-items/9");
+	},
+);
+
+test("a save that fails under the warning still lets the dev choose", async () => {
+	await showEditedProject(greeting);
+	const answer = holdSave();
+	clickNotification();
+	await answer({ error: "gh: HTTP 502" }, 502);
+	leave("Cancel");
+	expect(nameField()).toHaveValue("Gizmos");
+	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
+});
+
+test("a project that was just saved needs no warning", async () => {
+	await showEditedProject(greeting);
+	const project = { ...widgets, name: "Gizmos" };
+	await holdSave()({ project, warning: "Auth check failed: HTTP 404" });
+	expect(nameField()).toBeVisible();
+	clickNotification();
+	expect(
+		await screen.findByRole("dialog", { name: "Add a greeting" }),
+	).toBeVisible();
+});
+
+test("a click does not touch the add-project dialog once no project is left", async () => {
+	await showSwitchedOn();
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	arrive(greeting);
+	act(() =>
+		useFarm.setState(({ farm }) => ({
+			inbox: [],
+			farm: { ...farm, projects: [] },
+		})),
+	);
+	rename("Gizmos");
+	clickNotification();
+	expect(screen.getAllByRole("dialog")).toHaveLength(1);
+	expect(nameField()).toHaveValue("Gizmos");
+	expect(location.pathname).toBe("/projects/1");
 });
 
 test("a click on a project-level notification opens the inbox, also from a work item", async () => {
