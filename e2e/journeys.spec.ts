@@ -146,6 +146,9 @@ test("the dev answers an agent's question in the inbox, by keyboard, and the run
 	);
 });
 
+const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
+const unready =
+	"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
 const drafted = {
 	...issue,
 	labels: { nodes: [] },
@@ -157,9 +160,6 @@ const drafted = {
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
 	page,
 }) => {
-	const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
-	const unready =
-		"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
 	const summary = `Built in [#9](${pullRequest}).`;
 	farm = await startFarm((at) => {
 		const claude = {
@@ -248,9 +248,6 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 	const row = { result: "fixed", reason: "In a commit." };
 	const commit =
 		"git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m greeted";
-	const unready =
-		"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
-	const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
 	farm = await startFarm((at) => {
 		const rework = {
 			asks: true,

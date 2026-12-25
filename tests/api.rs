@@ -10530,8 +10530,7 @@ async fn a_paused_rework_run_does_not_go_on_with_a_work_item_that_someone_else_t
     unlisted["gh"][1]["exit"] = 1.into();
     farm.host.script(&unlisted);
     poll_until(&farm.host, |p| p["status"] == "failed").await;
-    let refresh = format!("/api/projects/1/work-items/{TRIAGED}/refresh");
-    let answer = send(reqwest::Method::POST, &farm.host, &refresh, &json!({})).await;
+    let answer = farm.start_run("refresh", &json!({})).await;
     assert_eq!(answer.0, 200, "{answer:?}");
 
     let refused = farm.command_of(run, "retry", &json!({})).await;

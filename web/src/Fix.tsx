@@ -30,6 +30,15 @@ const NOT_PICKED: Pick = { ticked: false, instruction: "", details: false };
 const at = (file: string, line: number | null) =>
 	line === null ? file : `${file}:${line}`;
 
+const findingRow = ({
+	run,
+	number,
+}: LeftToFix["findings"][number]): ReworkRow => ({ finding: { run, number } });
+
+const threadRow = ({ id }: LeftToFix["threads"][number]): ReworkRow => ({
+	thread: { id },
+});
+
 function Row({
 	name,
 	pick,
@@ -37,13 +46,12 @@ function Row({
 	children,
 }: {
 	name: string;
-	pick: Pick | undefined;
+	pick: Pick;
 	onPick: (pick: Pick) => void;
 	children: ReactNode;
 }) {
-	const { ticked, instruction, details } = pick ?? NOT_PICKED;
-	const change = (changes: Partial<Pick>) =>
-		onPick({ ticked, instruction, details, ...changes });
+	const { ticked, instruction, details } = pick;
+	const change = (changes: Partial<Pick>) => onPick({ ...pick, ...changes });
 	return (
 		<li>
 			<fieldset className="card fix-row" aria-label={name}>
@@ -111,19 +119,19 @@ function FixDialog({
 
 	const { findings = [], threads = [] } = read?.body ?? {};
 	const listed: ReworkRow[] = [
-		...findings.map(({ run, number }) => ({ finding: { run, number } })),
-		...threads.map(({ id }) => ({ thread: { id } })),
+		...findings.map(findingRow),
+		...threads.map(threadRow),
 	];
 	const rowProps = (row: ReworkRow) => {
 		const key = JSON.stringify(row);
 		return {
 			key,
-			pick: picks[key],
+			pick: picks[key] ?? NOT_PICKED,
 			onPick: (pick: Pick) => setPicks({ ...picks, [key]: pick }),
 		};
 	};
 	const rows = listed.flatMap((row) => {
-		const { ticked, ...rest } = picks[JSON.stringify(row)] ?? NOT_PICKED;
+		const { ticked, ...rest } = rowProps(row).pick;
 		return ticked ? [{ ...row, ...rest }] : [];
 	});
 
@@ -173,15 +181,12 @@ function FixDialog({
 							<h3>Parked findings · {findings.length}</h3>
 							<ul className="cards">
 								{findings.map((finding) => {
-									const { run, number } = finding;
-									const { key, ...row } = rowProps({
-										finding: { run, number },
-									});
+									const { key, ...row } = rowProps(findingRow(finding));
 									return (
 										<Row key={key} name={finding.title} {...row}>
 											<small>
 												{at(finding.file, finding.line)} · {finding.score}{" "}
-												{finding.verdict} · run {run}
+												{finding.verdict} · run {finding.run}
 											</small>
 											<ItemContent body={finding.body} url={url} />
 											<small>Why it is parked: {finding.reason}</small>
@@ -196,8 +201,8 @@ function FixDialog({
 							<h3>Review threads · {threads.length}</h3>
 							<ul className="cards">
 								{threads.map((thread) => {
-									const { id, file, line } = thread;
-									const { key, ...row } = rowProps({ thread: { id } });
+									const { file, line } = thread;
+									const { key, ...row } = rowProps(threadRow(thread));
 									const place = file ? at(file, line) : "the pull request";
 									return (
 										<Row key={key} name={`Thread on ${place}`} {...row}>

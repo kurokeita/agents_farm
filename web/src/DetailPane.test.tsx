@@ -1437,8 +1437,7 @@ test("a run that ended offers no run action", () => {
 });
 
 const feedbackBox = () => screen.getByRole("textbox", { name: "Feedback" });
-const type = (value: string) =>
-	fireEvent.change(feedbackBox(), { target: { value } });
+const type = (value: string) => typeIn(feedbackBox(), value);
 
 test("the feedback box sends to the latest run, or interrupts its agent", async () => {
 	const old: Run = { ...running, id: 2, state: "stopped" };

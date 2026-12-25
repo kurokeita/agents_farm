@@ -633,6 +633,8 @@ export function DetailPane({
 	onClose: () => void;
 }) {
 	const item = poll?.workItems?.find((w) => w.number === number);
+	const canStart =
+		item && !item.agentActive && !item.pending && item.owner !== "other";
 	const runs = poll?.runs[number] ?? [];
 	const inbox = useFarm((s) => s.inbox).filter(
 		(entry) => entry.project === project.id && entry.workItem === number,
@@ -703,24 +705,17 @@ export function DetailPane({
 						<StartWork
 							project={project}
 							number={number}
-							offered={
-								item?.state === "working" &&
-								!item.agentActive &&
-								!item.pending &&
-								item.owner !== "other"
-							}
+							offered={!!canStart && item.state === "working"}
 						/>
 						<Fix
 							project={project}
 							number={number}
 							url={item?.url ?? project.trackerUrl}
 							offered={
-								(item?.state === "drafted" ||
-									item?.state === "ready-for-merge") &&
-								item.unresolvedThreads !== null &&
-								!item.agentActive &&
-								!item.pending &&
-								item.owner !== "other"
+								!!canStart &&
+								(item.state === "drafted" ||
+									item.state === "ready-for-merge") &&
+								item.unresolvedThreads !== null
 							}
 						/>
 						{item && (
