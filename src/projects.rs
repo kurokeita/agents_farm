@@ -36,6 +36,10 @@ static TRACKER_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_millis(crate::env_or("AGENTS_FARM_TRACKER_TIMEOUT_MS", 60_000))
 });
 
+/// Long, since the first fetch of a stale clone can be slow.
+static GIT_TIMEOUT: LazyLock<Duration> =
+    LazyLock::new(|| Duration::from_millis(crate::env_or("AGENTS_FARM_GIT_TIMEOUT_MS", 300_000)));
+
 // Lock order: saving, turn, polls, planting, asked or listeners, chores, moving, line, then db or
 // halts, then removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
@@ -55,7 +59,7 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
-    /// Held while a project is stored, so that no other one takes its tracker in between.
+    /// Held while a project is stored and its polls follow, so that no other save comes in between.
     saving: Mutex<()>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
@@ -87,6 +91,7 @@ impl AppState {
     ) -> Arc<AppState> {
         // Now, since a value that cannot be read must end the start, not the first poll.
         LazyLock::force(&TRACKER_TIMEOUT);
+        LazyLock::force(&GIT_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
@@ -314,16 +319,27 @@ impl AppState {
         Err(refuse(StatusCode::CONFLICT, message))
     }
 
-    /// With no id, SQLite gives the project a new one.
+    /// With no id, SQLite gives the project a new one. The polls go on with what is stored.
     fn save(
-        &self,
+        self: &Arc<Self>,
         id: Option<i64>,
-        input: ProjectInput,
+        mut input: ProjectInput,
         repo_url: String,
     ) -> Result<Project, Failure> {
         let _saving = self.saving.lock().unwrap();
         // Again, since another save can have ended during this one's auth check.
         self.check_tracker_is_free(id, &input)?;
+        let old = id.and_then(|id| self.project(id));
+        // Both trackers ignore case in these names, so the stored spelling stays.
+        if let Some(old) = &old
+            && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+        {
+            input.tracker_url = old.tracker_url.clone();
+            let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
+            if was == is {
+                input.scope.area_path = old.scope.area_path.clone();
+            }
+        }
         let ProjectInput {
             name,
             tracker,
@@ -351,7 +367,7 @@ impl AppState {
             ],
         )
         .unwrap();
-        Ok(Project {
+        let project = Project {
             id: db.last_insert_rowid(),
             name,
             tracker,
@@ -360,7 +376,19 @@ impl AppState {
             repo_url,
             settings,
             scope,
-        })
+        };
+        drop(db);
+        let was = old.as_ref().and_then(Tracker::of);
+        match (old, Tracker::of(&project)) {
+            (None, Some(tracker)) => poll::start(self, project.id, tracker),
+            (Some(old), Some(tracker)) if was.as_ref() != Some(&tracker) => {
+                let keep_plots = old.tracker_url == project.tracker_url
+                    && old.scope.area_path == project.scope.area_path;
+                poll::reset(self, project.id, tracker, keep_plots);
+            }
+            _ => {}
+        }
+        Ok(project)
     }
 }
 
@@ -612,22 +640,41 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     output_of(program, ran)
 }
 
-/// Runs `gh` or `az`. One that never answers would hold up its project for good, so it is killed.
+/// Runs `gh` or `az`.
 pub async fn run_tracker(program: &str, args: &[&str], input: &str) -> Result<String, String> {
+    run_within(*TRACKER_TIMEOUT, program, args, input).await
+}
+
+pub async fn run_git_remote(clone_path: &str, args: &[&str]) -> Result<String, String> {
+    let args = [&["-C", clone_path], args].concat();
+    run_within(*GIT_TIMEOUT, "git", &args, "").await
+}
+
+/// A program that never answers would hold up its project for good, so it is killed.
+async fn run_within(
+    limit: Duration,
+    program: &str,
+    args: &[&str],
+    input: &str,
+) -> Result<String, String> {
     let spawned = spawn_piped(program, args);
     let pid = spawned.as_ref().ok().and_then(Child::id);
-    let mut answer = pin!(answer_of(program, spawned, input));
-    if let Ok(answer) = timeout(*TRACKER_TIMEOUT, &mut answer).await {
-        return answer;
-    }
-    // With its children: Homebrew's `az` is a shell around the Python that does the work.
-    if let Some(pid) = pid {
-        kill_tree(pid, &start_time(pid).await).await;
-    }
-    Err(format!(
-        "{program} gave no answer within {:?}, so the factory ended it",
-        *TRACKER_TIMEOUT
-    ))
+    let (program, input) = (program.to_string(), input.to_string());
+    // A task of its own, so that the limit holds too when the caller stops waiting.
+    let run = tokio::spawn(async move {
+        let mut answer = pin!(answer_of(&program, spawned, &input));
+        if let Ok(answer) = timeout(limit, &mut answer).await {
+            return answer;
+        }
+        // With its children: `git` starts `ssh`, and Homebrew's `az` is a shell around Python.
+        if let Some(pid) = pid {
+            kill_tree(pid, &start_time(pid).await).await;
+        }
+        Err(format!(
+            "{program} gave no answer within {limit:?}, so the factory ended it"
+        ))
+    });
+    run.await.unwrap_or_else(|e| Err(e.to_string()))
 }
 
 /// `input` must fit a pipe's buffer, since it is written in one go before any output is read.
@@ -755,17 +802,6 @@ async fn save(
         }
         other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     };
-    let old = id.and_then(|id| state.project(id));
-    // Both trackers ignore case in these names, so the stored spelling stays.
-    if let Some(old) = &old
-        && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-    {
-        input.tracker_url = old.tracker_url.clone();
-        let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
-        if was == is {
-            input.scope.area_path = old.scope.area_path.clone();
-        }
-    }
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
     state.check_tracker_is_free(id, &input)?;
@@ -785,15 +821,6 @@ async fn save(
         }
     };
     let project = state.save(id, input, repo_url)?;
-    match old {
-        None => poll::start(state, project.id, tracker),
-        Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {
-            let keep_plots = old.tracker_url == project.tracker_url
-                && old.scope.area_path == project.scope.area_path;
-            poll::reset(state, project.id, tracker, keep_plots);
-        }
-        Some(_) => {}
-    }
     let _ = state.changes.send(());
     Ok(Json(json!({"project": project, "warning": warning})))
 }
@@ -814,4 +841,39 @@ pub async fn edit(
         return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
     }
     save(&state, Some(id), input).await
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::sleep;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", mark.display());
+        let pid = async {
+            loop {
+                let written = std::fs::read_to_string(&mark).unwrap_or_default();
+                if let Ok(pid) = written.trim().parse::<u32>() {
+                    return pid;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (limit, args) = (Duration::from_secs(2), ["-c", &script]);
+        let pid = tokio::select! {
+            answer = run_within(limit, "sh", &args, "") => panic!("{answer:?}"),
+            pid = pid => pid,
+        };
+
+        let ended = async {
+            while !start_time(pid).await.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), ended).await.unwrap();
+    }
 }

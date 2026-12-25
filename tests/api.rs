@@ -1186,6 +1186,44 @@ async fn a_new_tracker_url_is_polled_at_once() {
 }
 
 #[tokio::test]
+async fn a_late_save_that_brings_the_old_tracker_url_back_brings_its_work_items_back_too() {
+    let (data, gates) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let [gate, asked] = ["gate", "gate.asked"].map(|name| gates.path().join(name));
+    let scenario = with_widgets_too(poll_scenario(&RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), scenario.clone());
+    let clone = add_this_repo(&host).await;
+    let [ours, theirs] = ["kurokeita/agents_farm", "acme/widgets"];
+    let shows = async |repo: &str| {
+        let url = format!("https://github.com/{repo}/issues/{TRIAGED}");
+        let is_shown = |p: &Value| item(p, TRIAGED).is_some_and(|w| w["url"] == url);
+        poll_until(&host, |p| p["status"] == "ok" && is_shown(p)).await
+    };
+    shows(ours).await;
+    let mut held = scenario;
+    let auth_check = held["gh"].as_array_mut().unwrap().iter_mut();
+    let auth_check =
+        auth_check.filter(|call| call["args"][0] == "issue" && call["args"][3] == ours);
+    auth_check.for_each(|call| call["until"] = json!(gate));
+    host.script(&held);
+
+    let another_save = async {
+        wait_for(|| asked.exists()).await;
+        let url = format!("https://github.com/{theirs}");
+        let (status, body) = edit_project(&host, 1, clone.path(), &url).await;
+        assert_eq!(status, 200, "{body}");
+        shows(theirs).await;
+        std::fs::write(&gate, "").unwrap();
+    };
+    let url = format!("https://github.com/{ours}");
+    let late_save = edit_project(&host, 1, clone.path(), &url);
+    let ((status, body), ()) = tokio::join!(late_save, another_save);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(projects(&host).await[0]["trackerUrl"], url);
+    shows(ours).await;
+}
+
+#[tokio::test]
 async fn after_a_restart_the_first_poll_fills_the_work_items() {
     let data = tempfile::tempdir().unwrap();
     let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
@@ -3171,6 +3209,31 @@ async fn a_run_start_write_that_lands_and_never_answers_is_taken_back() {
         assert_eq!(answer, (502, json!({ "error": TIMED_OUT })));
         assert_eq!(farm.host.tracker_writes(), attempted);
     }
+}
+
+const GIT_TIMEOUT: (&str, u64) = ("AGENTS_FARM_GIT_TIMEOUT_MS", 3000);
+const GIT_TIMED_OUT: &str = "git gave no answer within 3s, so the factory ended it";
+
+#[tokio::test]
+async fn a_run_start_whose_fetch_never_answers_fails_and_leaves_nothing_behind() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let scenario = triage_scenario(seed, &START_WRITES, json!({}));
+    let mut farm = TriageFarm::start(&scenario).await;
+    farm.kill_the_factory();
+    farm.host = Host::start_with_env(farm.data.path(), scenario, &[GIT_TIMEOUT]);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    farm.silence_the_remote();
+
+    let answer = farm.start_run("work", &run_settings()).await;
+
+    let fetches = Sleepers(farm.pids_of_fetches());
+    assert_eq!(answer, (502, json!({ "error": GIT_TIMED_OUT })));
+    assert_eq!(fetches.0.len(), 1);
+    wait_for(|| !fetches.0.iter().any(is_alive)).await;
+    farm.until("ready-for-agent", false).await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    assert_eq!(farm.host.tracker_writes(), [""; 0]);
+    assert!(!farm.has_a_trace_of_the_start());
 }
 
 #[tokio::test]
@@ -5618,6 +5681,37 @@ async fn a_new_iteration_is_polled_at_once_and_keeps_the_plots_but_a_new_area_do
 }
 
 #[tokio::test]
+async fn a_late_save_that_brings_the_old_area_back_polls_it_again() {
+    let scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    let farm = AzureFarm::start(scenario, 60_000).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let [gate, asked] = ["gate", "asked"].map(|name| farm.host.fakes.path().join(name));
+    let hold_the_first_auth_check = format!(
+        "#!/bin/sh\ncase \"$*\" in *'$top=1 '*) test -f '{asked}' || {{ echo > '{asked}'; while ! test -f '{gate}'; do sleep 0.02; done; }};; esac\nexec '{}/fakes/az' \"$@\"\n",
+        env!("CARGO_MANIFEST_DIR"),
+        asked = asked.display(),
+        gate = gate.display(),
+    );
+    farm.host.replace("az", &hold_the_first_auth_check);
+
+    let another_save = async {
+        wait_for(|| asked.exists()).await;
+        let edit = json!({"areaPath": "agents-farm\\Barn"});
+        let (status, body) = farm.save(reqwest::Method::PUT, "/1", edit).await;
+        assert_eq!(status, 200, "{body}");
+        // The Barn has no scripted poll.
+        poll_until(&farm.host, |p| p["status"] == "failed").await;
+        std::fs::write(&gate, "").unwrap();
+    };
+    let late_save = farm.save(reqwest::Method::PUT, "/1", json!({}));
+    let ((status, body), ()) = tokio::join!(late_save, another_save);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["areaPath"], "agents-farm\\Greenhouse");
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+}
+
+#[tokio::test]
 async fn the_iteration_of_a_named_team_is_asked_of_that_team() {
     let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
     for call in scenario["az"].as_array_mut().unwrap() {
@@ -7752,15 +7846,19 @@ async fn clip_notice(host: &Host) -> String {
     find(&snapshot).unwrap()["body"].as_str().unwrap().into()
 }
 
+const MAY_BE_THERE: &str =
+    "The clip may not be on the pull request. Look there before you add it by hand:";
+
 #[tokio::test]
-async fn a_refused_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes_on() {
+async fn a_failed_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes_on() {
     let refused = json!({"stderr": "no comment was posted: file too large", "exit": 1});
     let farm = TriageFarm::posting(json!({}), &refused).await;
 
     farm.until_run_is("finished").await;
 
     let body = clip_notice(&farm.host).await;
-    assert!(body.contains("file too large"), "{body}");
+    let error = "no comment was posted: file too large";
+    assert_eq!(body, format!("{MAY_BE_THERE} {error}"));
     assert_eq!(farm.host.calls("gh").len(), 1);
 }
 
@@ -7776,7 +7874,8 @@ async fn the_clip_goes_on_no_pull_request_of_another_repository() {
         farm.until_run_is("finished").await;
 
         let body = clip_notice(&farm.host).await;
-        assert!(body.contains("is not a pull request of"), "{body}");
+        let expected = format!("The clip is not on the pull request: `{link}` is not a pull");
+        assert!(body.starts_with(&expected), "{body}");
         assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
     }
 }
@@ -7882,6 +7981,15 @@ impl AzureRuns {
     /// A run with a clip that ends finished. `uploaded` is what `curl` prints with the login of each
     /// tenant, the default one first: the answer and its code.
     async fn finished_with_a_clip(uploaded: &[&str], tracker_writes: &str) -> AzureRuns {
+        AzureRuns::finished_after_a_post(uploaded, tracker_writes, &json!({})).await
+    }
+
+    /// The same. `answer` has the fields of how the call ends that adds the thread.
+    async fn finished_after_a_post(
+        uploaded: &[&str],
+        tracker_writes: &str,
+        answer: &Value,
+    ) -> AzureRuns {
         let seed = azure_seed("New", "ready-for-agent", "");
         let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
         let url = runs.remote.path().to_str().unwrap();
@@ -7905,10 +8013,13 @@ impl AzureRuns {
             "draft-pr": {"outcome": opened},
         }));
         let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+        let mut thread = runs.clip_thread();
+        let answer = answer.as_object().unwrap().clone();
+        thread.as_object_mut().unwrap().extend(answer);
         let mut writes = vec![
             az_update(&CLAIM_AND_COMMIT, &claimed),
             az_patch(4, &[set_tags("")], 200, &json!({})),
-            runs.clip_thread(),
+            thread,
         ];
         let attachments = "https://dev.azure.com/acme/agents-farm/_apis/git/repositories/agents-farm/pullRequests/1/attachments";
         let mut uploads = vec![];
@@ -8030,9 +8141,21 @@ async fn a_clip_that_azure_devops_refuses_raises_a_notice_and_opens_no_thread() 
     let runs = AzureRuns::finished_with_a_clip(&[refused, ATTACHED], "on").await;
 
     let body = clip_notice(&runs.farm.host).await;
-    assert!(body.contains("The attachment is too large."), "{body}");
+    let expected = "The clip is not on the pull request: The attachment is too large.";
+    assert_eq!(body, expected);
     assert_eq!(runs.logins().len(), 1);
     assert_eq!(runs.threads(), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn a_clip_whose_thread_gets_no_answer_may_be_on_the_pull_request() {
+    let lost = json!({"stdout": "", "stderr": "ERROR: Connection aborted.", "exit": 1});
+
+    let runs = AzureRuns::finished_after_a_post(&[ATTACHED], "on", &lost).await;
+
+    let body = clip_notice(&runs.farm.host).await;
+    assert_eq!(body, format!("{MAY_BE_THERE} ERROR: Connection aborted."));
+    assert_eq!(runs.threads().len(), 1);
 }
 
 #[tokio::test]
@@ -9990,6 +10113,39 @@ impl TriageFarm {
     fn has_a_trace_of_the_start(&self) -> bool {
         self.worktree().exists() || self.has_branch(BRANCH)
     }
+
+    /// From here on the remote takes each connection of the clone and never answers.
+    fn silence_the_remote(&self) {
+        let pids = self.data.path().join("fetches");
+        let hangs = format!("echo $$ >> '{}'; exec sleep 60 #", pids.display());
+        let set = ["config", "remote.origin.uploadpack", &hangs];
+        git(self.clone.path(), &set);
+    }
+
+    fn pids_of_fetches(&self) -> Vec<Value> {
+        let pids = std::fs::read_to_string(self.data.path().join("fetches"));
+        let pids = pids.unwrap_or_default();
+        pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plant_whose_fetch_never_answers_ends_in_a_notice() {
+    let mut farm = TriageFarm::waits_to("work").await;
+    farm.kill_the_factory();
+    farm.silence_the_remote();
+    let scenario = in_line("work", &[], &START_WRITES);
+    farm.host = Host::start_with_env(farm.data.path(), scenario, &[GIT_TIMEOUT]);
+    farm.stop_run(1).await;
+
+    farm.until_not_started(GIT_TIMED_OUT).await;
+
+    let fetches = Sleepers(farm.pids_of_fetches());
+    assert_eq!(fetches.0.len(), 1);
+    wait_for(|| !fetches.0.iter().any(is_alive)).await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    assert_eq!(farm.host.tracker_writes(), [""; 0]);
+    assert!(!farm.has_a_trace_of_the_start());
 }
 
 #[tokio::test]

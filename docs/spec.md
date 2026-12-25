@@ -105,6 +105,7 @@ Settled when the first Azure DevOps project shipped:
 - The two read calls are the poll's WIQL query with `$top=1` for the tracker scope, and `az repos show` for the repo.
 - Two projects can share a Tracker URL when neither area path is the other or lies under it. Iterations do not count, since they move. An overlap is refused, because each project could run an agent on the same work item.
 - A changed Tracker URL or area path clears the plots. A changed iteration or team keeps them. Another letter case is not a change, and the stored spelling stays.
+- Two saves of one project can overlap, since each waits for its auth check. The one that ends last wins with all its values. The polls always follow the Tracker URL and scope that are stored.
 
 Settled when the first GitHub project shipped:
 
@@ -1216,6 +1217,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - **Unverified:** the Azure DevOps pull request attachment size limit, and whether the clip plays inline there or only downloads.
 - Each run adds a new comment with its own clip. Earlier comments are never edited or deleted.
 - The host does not check the size of a clip first. It tries the upload, and a failed one raises a Notice with the tracker's own error.
+- The call that adds the comment can fail after the tracker took it, and its error does not tell. So after any failure of that call the Notice says that the clip may not be on the pull request, and to look there before adding it by hand. After a failure before that call, such as an attachment that Azure DevOps refuses, it says that the clip is not there. On GitHub one call does both, so every failed upload counts as the first kind.
 - The factory does no re-encoding and uses no fallback host.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7829004316), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7803245804), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834)
@@ -1441,6 +1443,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - See Agent runner for when the host kills, what a kill reaches, and the background processes no kill reaches.
 - See Pipeline for how the app survives a Stop or Pause, and for a setup stopped in flight.
+- A `git` command of the host that talks to a remote, a fetch or an `ls-remote`, has 5 minutes to answer, since the first fetch of a stale clone can be slow. After that the host kills it with its child processes, and it fails with an error that names git and the limit. A run start that fails this way is taken back like any other: the dialog shows the error, or the "not started" Notice of a waiting Plant does. A `git` command that stays in the clone has no limit. See Polling for the limit of `gh` and `az`.
 
 ### Factory restart
 
@@ -1850,6 +1853,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
 | Time limit of a `gh` or `az` call | 60 seconds | Tests reach the limit without waiting 60 seconds. A dev with a very large tracker allows a longer read. |
+| Time limit of a `git` command that talks to a remote | 5 minutes | Tests reach the limit without waiting 5 minutes. A dev with a very large repository allows a longer fetch. |
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 

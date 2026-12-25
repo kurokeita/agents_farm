@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{OF_ITS_TRACKER, Run, git, reply, start_run, teardown};
 use crate::poll;
-use crate::projects::{AppState, Failure, bad_request, refuse, run_command};
+use crate::projects::{AppState, Failure, bad_request, refuse, run_command, run_git_remote};
 use crate::review::{Finding, Judgment};
 use crate::run_settings::RunSettings;
 use crate::stages::Stage;
@@ -129,7 +129,7 @@ pub(super) async fn fetch(at: &str, worktree: &Path, source: &str) -> Result<Str
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let head = format!("refs/agents_farm/{name}");
     let fetched = format!("+{source}:{head}");
-    git(at, &["fetch", "--quiet", "origin", &fetched]).await?;
+    run_git_remote(at, &["fetch", "--quiet", "origin", &fetched]).await?;
     Ok(head)
 }
 

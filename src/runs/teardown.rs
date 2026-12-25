@@ -21,7 +21,7 @@ use super::{
 use crate::farmhands::Farmhand;
 use crate::inbox;
 use crate::poll;
-use crate::projects::{AppState, Failure, refuse, run_command};
+use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
 use crate::stages::Stage;
 use crate::stream::Status;
 use crate::work_items::WorkItem;
@@ -507,18 +507,17 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
     let clone = &run.project.clone_path;
     let branch = format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default());
-    let on_remote = ["-C", clone, "ls-remote", "origin", "HEAD", &branch];
-    let on_remote = run_command("git", &on_remote).await?;
+    let on_remote = run_git_remote(clone, &["ls-remote", "origin", "HEAD", &branch]).await?;
     let (mut saved, refs): (Vec<&str>, Vec<&str>) =
         on_remote.lines().filter_map(|l| l.split_once('\t')).unzip();
     // The clone needs the commits to compare with, but no ref to them: two teardowns at once would
     // fight over it.
     let mut fetch = vec!["fetch", "--quiet", "--no-write-fetch-head", "--refmap="];
     fetch.push("origin");
-    git(clone, &[&fetch[..], &refs].concat()).await?;
+    run_git_remote(clone, &[&fetch[..], &refs].concat()).await?;
     for head in merged {
         // The remote may not have it any more. A commit that the clone lacks is just no help.
-        let _ = git(clone, &[&fetch[..], &[head]].concat()).await;
+        let _ = run_git_remote(clone, &[&fetch[..], &[head]].concat()).await;
         saved.push(head);
     }
     let log = ["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
@@ -631,8 +630,7 @@ async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), Str
     ))
 }
 
-/// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
-// shortcut: such a command is left to end by itself; kill it once they pile up.
+/// The dev waits for the check, so it gives up long before a `git` or `gh` call reaches its limit.
 async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
     timeout(CHECK_LIMIT, check).await.unwrap_or_else(|_| {
         let limit = CHECK_LIMIT.as_secs();
