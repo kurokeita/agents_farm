@@ -395,8 +395,13 @@ function PaneTabs({
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
 	const [draft, setDraft] = useState("");
+	const paneTab = useFarm((s) => s.paneTab);
 	return (
-		<Tabs.Root defaultValue="overview" className="pane-tabs">
+		<Tabs.Root
+			value={paneTab}
+			onValueChange={(paneTab) => useFarm.setState({ paneTab })}
+			className="pane-tabs"
+		>
 			<Tabs.List className="pane-tab-list">
 				<Tabs.Tab value="overview">Overview</Tabs.Tab>
 				<Tabs.Tab value="transcript">Transcript</Tabs.Tab>

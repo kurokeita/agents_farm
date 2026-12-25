@@ -1,11 +1,13 @@
 import { Button } from "@base-ui/react/button";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
 import { FarmhandsPane } from "./FarmhandsPane";
 import { InboxPanel } from "./Inbox";
+import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
+import { useRemembered } from "./remembered";
 import {
 	activeProject,
 	type MoveAction,
@@ -17,8 +19,6 @@ import {
 } from "./store";
 
 type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
-
-const INBOX_PINNED = "inboxPinned";
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -53,22 +53,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
-	const [inboxPinned, setInboxPinned] = useState(() => {
-		try {
-			return localStorage.getItem(INBOX_PINNED) !== null;
-		} catch {
-			return false; // The browser blocks site data.
-		}
-	});
-	const pinInbox = (pinned: boolean) => {
-		setInboxPinned(pinned);
-		try {
-			if (pinned) localStorage.setItem(INBOX_PINNED, "true");
-			else localStorage.removeItem(INBOX_PINNED);
-		} catch {
-			// The browser blocks site data, so the pin lasts until a reload.
-		}
-	};
+	const [inboxPinned, pinInbox] = useRemembered("inboxPinned");
 	const [pinnedClosed, setPinnedClosed] = useState(false);
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
@@ -78,17 +63,32 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		const project = active ? ` ● ${active.name}` : "";
 		document.title = `${count}${tabTitlePrefix}${project}`;
 	}, [inbox.length, tabTitlePrefix, active]);
+	const openEntry: OpenEntry = (id, project, workItem, tab) => {
+		setPanel(inboxPinned ? null : "inbox");
+		setLastOpened(id);
+		if (workItem !== null) {
+			navigate(`/projects/${project}/work-items/${workItem}`, tab);
+		} else if (inboxPinned) setPinnedClosed(false);
+		else navigate(`/projects/${active?.id}`);
+	};
 	/** The id of the project that is edited, so its removal closes the dialog. */
 	const [dialog, setDialog] = useState<"add" | number | null>(null);
 	const edited = projects.find((p) => p.id === dialog);
+	if (typeof dialog === "number" && !edited) setDialog(null);
+	/** The entry of a clicked notification, which opens once the project dialog is closed. */
+	const [leavingFor, setLeavingFor] = useState<Parameters<OpenEntry>>();
+	const dialogClosed = useEffectEvent(() => {
+		if (leavingFor) openEntry(...leavingFor);
+		setLeavingFor(undefined);
+	});
+	useEffect(() => {
+		if (dialog === null) dialogClosed();
+	}, [dialog]);
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);
 	if (live && !wasLive) setWasLive(true);
 	const pinnedInboxOpen = inboxPinned && wasLive && !pinnedClosed;
-	const open =
-		dialog === "add" ||
-		edited !== undefined ||
-		(wasLive && projects.length === 0);
+	const open = dialog !== null || (wasLive && projects.length === 0);
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
 		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
 	const seedsLabel = counted("Seed bag", isSeed);
@@ -157,10 +157,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						if (inboxPinned) setPinnedClosed(true);
 						else setPanel(null);
 					}}
-					onOpen={(id, project, workItem) => {
-						setPanel(inboxPinned ? null : "inbox");
-						setLastOpened(id);
-						navigate(`/projects/${project}/work-items/${workItem}`);
+					onOpen={(...entry) => {
+						if (dialog !== null) setLeavingFor(entry);
+						// With no project the entry is gone too, and the add-project dialog stays.
+						else if (active) openEntry(...entry);
 					}}
 				/>
 				{!live && (
@@ -287,6 +287,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				key={edited?.id ?? "add"}
 				open={open}
 				project={edited}
+				leaving={leavingFor !== undefined}
+				onStay={() => setLeavingFor(undefined)}
 				onClose={() => setDialog(null)}
 				onWarned={() => setDialog(edited?.id ?? "add")}
 			/>

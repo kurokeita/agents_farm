@@ -1578,13 +1578,27 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 ### Desktop notifications
 
 - Desktop notifications use the browser's Notification API.
-- Every new entry of any kind notifies, only while the tab is hidden.
+- Every new entry of any kind notifies, unless the page has the keyboard focus. So one also arrives while the tab shows on a second monitor, or behind another app.
 - Nothing arrives when the tab is closed.
-- A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
-- One on/off switch sits in the inbox panel header. It is off by default and remembered in the browser.
-- Turning the switch on asks for the browser permission.
+- A click on a notification focuses the tab and opens the entry's work item on the Inbox tab of its detail pane, or the inbox for an auth-failed or poll-failed Notice.
+- One on/off switch sits in the inbox panel header. It is on by default, and the browser remembers when the dev turns it off.
+- The page asks for the browser permission at the first click or key press anywhere on it, and when the dev turns the switch on. It asks nothing while the switch is off. The switch shows on until the dev answers. When the dev refuses, or the browser blocks it, the switch flips off and says why. A question that the dev closes without an answer flips it off too, and the page asks again after the next load. In a browser without the Notification API the switch is disabled and says so.
+- The switch's hint says that nothing arrives when the tab is closed, and that the system settings must allow notifications too. The page cannot see that setting: with the browser blocked there, the switch shows on and nothing arrives. While the permission is missing, the reason takes the place of the second part.
+- The entries of the first snapshot of a stream, at start and after every reconnect, do not notify.
+- A notification names the kind of entry, the project, and the work item's number and title. While the title is not known, before the first poll returns, it has the number alone. An auth-failed or poll-failed Notice has no work item, so it names only the kind and the project. The entry's own title and body stay out, because the operating system shows a notification outside the page, possibly on a lock screen.
+- The `tag` of a notification is the entry's id, so the browser shows one when several tabs are open. An id is never used again, and the browser keeps tags apart per origin, so the id needs no prefix.
+- Turning the switch on or off in one tab does the same in every other open tab at once, through the browser's `storage` event. Clearing the site data turns it on.
+- An entry that changes in place, such as a poll-failed Notice that becomes auth-failed, does not notify again.
+- When the permission is taken away later, the switch shows off with the reason. The browser still remembers the dev's choice, so the switch is on again once the permission returns. The page learns of it from the `change` event of the browser's permission status, which [Chromium has since 43 and Firefox since 46](https://developer.mozilla.org/en-US/docs/Web/API/PermissionStatus/change_event).
+- A click closes the detail pane when an inbox that is not pinned has to show, and opens a pinned inbox that was closed.
+- A click also closes an open project dialog. When the dialog holds unsaved changes, a warning over it says that they will be lost. Leave closes the dialog and opens what the notification points to. Cancel and Escape close only the warning, and the dialog keeps what was typed. A field changed back to its saved value is not a change. While the warning shows, a click on another notification replaces the first.
+- While a save is on its way, the warning shows with Leave disabled. Once the save succeeds nothing can be lost, so the click goes on by itself, also when the auth check failed. When the save fails, the dev chooses.
+- With no project left, a click only focuses the tab, and the add-project dialog stays as it is.
 
-**Unverified:** the Notification API's behavior (a permission request needs a click, and localhost counts as a secure context) is from memory and is not checked against the docs.
+Checked against the documentation on 2026-12-25:
+
+- [Firefox allows a permission request only in response to a click or a similar gesture, since version 72](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static#browser_compatibility). [Chromium's source](https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/modules/notifications/notification.cc) only logs a violation without one. So the page waits for the first one instead of asking while it loads.
+- Both browsers need a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) for notifications, and `localhost` and `127.0.0.1` count as one.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7827954304), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29)
 
@@ -2075,7 +2089,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
-- It has four tabs: Overview, Transcript, Inbox and Threads.
+- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
 - Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
@@ -2287,7 +2301,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | The Vite development proxy does not buffer server-sent events. | Frontend stack |
 | The heartbeat watchdog recovers the stream through the Vite proxy in both failure modes. | Frontend stack |
 | An image request without a cookie fails on either tracker. | Frontend stack |
-| The Notification API needs a click for a permission request and treats localhost as a secure context. | Inbox |
 
 ### Testing
 

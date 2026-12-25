@@ -16,7 +16,7 @@ const stream = openStream({
 });
 
 addEventListener("popstate", () =>
-	useFarm.setState({ path: location.pathname }),
+	useFarm.setState({ path: location.pathname, paneTab: "overview" }),
 );
 
 createRoot(document.getElementById("root") as HTMLElement).render(

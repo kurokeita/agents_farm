@@ -6,7 +6,9 @@ import { CommandButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
+import { type OpenEntry, useNotifications } from "./notifications";
 import { RunActions } from "./RunActions";
+import { Tick } from "./RunSettingsFields";
 import {
 	answerQuestion,
 	type Draft,
@@ -17,8 +19,6 @@ import {
 	useFarm,
 } from "./store";
 import { TearDown } from "./TearDown";
-
-type OpenItem = (id: number, project: number, workItem: number) => void;
 
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
@@ -101,7 +101,7 @@ function Question({ entry }: { entry: QuestionEntry }) {
 	);
 }
 
-function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
+function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 	const { id, workItem, run } = entry;
 	const project = useFarm((s) =>
 		s.farm.projects.find((p) => p.id === entry.project),
@@ -161,7 +161,7 @@ export function InboxEntries({
 	onOpen,
 }: {
 	entries: InboxEntry[];
-	onOpen?: OpenItem;
+	onOpen?: OpenEntry;
 }) {
 	if (entries.length === 0) return <p>Nothing waits on you.</p>;
 	return (
@@ -192,8 +192,9 @@ export function InboxPanel({
 	/** The entry that gets the focus when the panel returns from the detail pane. */
 	focusEntry: number | undefined;
 	onClose: () => void;
-	onOpen: OpenItem;
+	onOpen: OpenEntry;
 }) {
+	const notifications = useNotifications(onOpen);
 	const contents = (
 		<>
 			<div className="pane-actions">
@@ -211,6 +212,17 @@ export function InboxPanel({
 				>
 					×
 				</Button>
+				<Tick
+					label="Desktop notifications"
+					checked={notifications.checked}
+					onChange={notifications.turn}
+					hint={`${notifications.missing || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
+					disabledBecause={
+						notifications.supported
+							? undefined
+							: "This browser has no desktop notifications."
+					}
+				/>
 			</div>
 			<InboxEntries entries={entries} onOpen={onOpen} />
 		</>

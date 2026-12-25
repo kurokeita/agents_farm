@@ -185,9 +185,12 @@ export type Snapshot = {
 
 export type Draft = { chosen: string[]; text: string };
 
+export type PaneTab = "overview" | "transcript" | "inbox";
+
 type FarmState = Snapshot & {
 	live: boolean;
 	path: string;
+	paneTab: PaneTab;
 	/** Unsent answers by inbox entry, so they outlive the panel or tab they were made in. */
 	drafts: Record<number, Draft>;
 };
@@ -205,16 +208,19 @@ export const useFarm = create<FarmState>(() => ({
 	tabTitlePrefix: "Agents Farm",
 	live: false,
 	path: location.pathname,
+	paneTab: "overview",
 	drafts: {},
 }));
 
 export const saveDraft = (entry: number, draft: Draft) =>
 	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
 
-export function navigate(path: string) {
-	if (path === useFarm.getState().path) return;
-	history.pushState(null, "", path);
-	useFarm.setState({ path });
+export function navigate(path: string, paneTab?: PaneTab) {
+	if (path !== useFarm.getState().path) {
+		history.pushState(null, "", path);
+		useFarm.setState({ path, paneTab: "overview" });
+	}
+	if (paneTab) useFarm.setState({ paneTab });
 }
 
 // The address names the open project, so a reload or a copied link opens the same one.

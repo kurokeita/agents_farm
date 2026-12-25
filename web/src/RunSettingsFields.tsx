@@ -14,9 +14,11 @@ export function Tick(props: {
 	label: string;
 	checked: boolean;
 	onChange: (checked: boolean) => void;
+	hint?: string;
 	disabledBecause?: string;
 }) {
 	const { disabledBecause } = props;
+	const description = disabledBecause ?? props.hint;
 	return (
 		<Field.Root disabled={disabledBecause !== undefined}>
 			<Field.Label className="tick">
@@ -29,10 +31,8 @@ export function Tick(props: {
 				</Checkbox.Root>
 				{props.label}
 			</Field.Label>
-			{disabledBecause && (
-				<Field.Description render={<small />}>
-					{disabledBecause}
-				</Field.Description>
+			{description && (
+				<Field.Description render={<small />}>{description}</Field.Description>
 			)}
 		</Field.Root>
 	);

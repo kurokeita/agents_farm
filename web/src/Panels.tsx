@@ -135,6 +135,7 @@ export function SeedBag({
 	onMove: (number: number, action: MoveAction) => void;
 }) {
 	const [asking, setAsking] = useState<WorkItem>();
+	if (asking && !props.open) setAsking(undefined);
 
 	async function start(
 		number: number,
