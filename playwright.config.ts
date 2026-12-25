@@ -1,7 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const onRelease = ["release.spec.ts", "transcript.spec.ts"];
-
 export default defineConfig({
 	testDir: "e2e",
 	forbidOnly: !!process.env.CI,
@@ -9,12 +7,12 @@ export default defineConfig({
 	projects: [
 		{
 			name: "chromium",
-			testMatch: onRelease,
+			testIgnore: "dev-restart.spec.ts",
 			use: devices["Desktop Chrome"],
 		},
 		{
 			name: "firefox",
-			testMatch: onRelease,
+			testIgnore: "dev-restart.spec.ts",
 			use: devices["Desktop Firefox"],
 		},
 		{

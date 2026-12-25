@@ -1,29 +1,7 @@
-import { execFileSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { writeFileSync } from "node:fs";
 import { expect, type Locator, test } from "@playwright/test";
-import { type Host, startHost, stop } from "./processes";
+import { type Farm, ghCalls, issue, startFarm } from "./farm";
 
-const repo = "acme/widgets";
-const issue = {
-	number: 7,
-	title: "Add a farewell",
-	url: `https://github.com/${repo}/issues/7`,
-	body: "Say **goodbye**.\n\n![Mockup](https://example.com/a.png)",
-	state: "OPEN",
-	stateReason: null,
-	labels: { nodes: [{ name: "needs-info" }] },
-	assignees: { nodes: [{ login: "me" }] },
-	closedByPullRequestsReferences: { nodes: [] },
-};
 const working = {
 	...issue,
 	number: 8,
@@ -39,63 +17,11 @@ const token = (text: string) => ({
 	event: { type: "content_block_delta", delta: { type: "text_delta", text } },
 });
 
-function scenario(replay: string, until: string) {
-	const query = readFileSync("src/github_issues.graphql", "utf8");
-	const graphql = (operation: string, options: string[], answer: unknown) => ({
-		args: [
-			...["api", "graphql", ...options, "-f", "owner=acme"],
-			...["-f", "name=widgets", "-f", `operationName=${operation}`],
-			...["-f", `query=${query}`],
-		],
-		stdout: JSON.stringify(answer),
-	});
-	const page = (repository: unknown) => ({
-		data: { viewer: { login: "me" }, repository },
-	});
-	const auth = `issue list --repo ${repo} --state all --limit 1 --json number`;
-	return {
-		gh: [
-			graphql(
-				"Issues",
-				["--paginate", "--slurp"],
-				[page({ issues: { nodes: [issue, working] } })],
-			),
-			graphql("OneIssue", ["-F", "number=7"], page({ issue })),
-			{ args: auth.split(" "), stdout: "[]" },
-			{ args: ["repo", "view", repo, "--json", "nameWithOwner"], stdout: "{}" },
-		],
-		claude: { replay, until, delay: 25 },
-	};
-}
-
-let folder: string;
-let host: Host;
-
-const post = (path: string, body: unknown) =>
-	fetch(`${host.base}/api/projects${path}`, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-	}).then((r) => r.status);
+let host: Farm["host"];
+let post: Farm["post"];
+let close: Farm["close"];
 
 test.beforeEach(async () => {
-	folder = mkdtempSync(join(tmpdir(), "agents_farm-transcript-"));
-	const at = (name: string) => join(folder, name);
-	const git = (...args: string[]) =>
-		execFileSync("git", [
-			...["-c", "user.name=t", "-c", "user.email=t@example.com"],
-			...args,
-		]);
-	git("init", "-q", "--bare", "-b", "main", at("remote"));
-	git("init", "-q", "-b", "main", at("clone"));
-	const inClone = (...args: string[]) => git("-C", at("clone"), ...args);
-	inClone("commit", "-q", "--allow-empty", "-m", "first");
-	inClone("remote", "add", "origin", `https://github.com/${repo}.git`);
-
-	mkdirSync(at("bin"));
-	for (const fake of ["gh", "az", "claude"]) {
-		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
-	}
 	const growing = Array.from({ length: 250 }, (_, i) => `growing line ${i}\n`);
 	const output = Array.from({ length: 80 }, (_, i) => `output ${i}`).join("\n");
 	const result = { type: "tool_result", tool_use_id: "a", content: output };
@@ -106,31 +32,17 @@ test.beforeEach(async () => {
 		{ type: "user", message: { content: [result] } },
 		{ type: "result" },
 	];
-	writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
-	writeFileSync(
-		at("scenario.json"),
-		JSON.stringify(scenario(at("replay"), at("go"))),
-	);
-	host = await startHost("target/release/agents_farm", at("data"), "0", {
-		PATH: `${at("bin")}:${process.env.PATH}`,
-		AGENTS_FARM_FAKE_SCENARIO: at("scenario.json"),
-		AGENTS_FARM_POLL_INTERVAL_MS: "200",
+	const farm = await startFarm((at) => {
+		writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
+		return {
+			gh: ghCalls([issue, working]),
+			claude: { replay: at("replay"), until: at("go"), delay: 25 },
+		};
 	});
-	const project = {
-		name: "Widgets",
-		tracker: "github",
-		trackerUrl: `https://github.com/${repo}`,
-		clonePath: at("clone"),
-	};
-	expect(await post("", project)).toBe(200);
-	// The project needs a github.com origin when it is saved, and git a local one from here on.
-	inClone("remote", "set-url", "origin", at("remote"));
-	inClone("push", "-q", "origin", "main");
+	({ host, post, close } = farm);
+	await farm.addProject();
 });
-test.afterEach(async () => {
-	await stop(host.child);
-	rmSync(folder, { recursive: true, force: true });
-});
+test.afterEach(() => close());
 
 const fromEnd = (log: Locator) =>
 	log.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
