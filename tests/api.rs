@@ -50,8 +50,12 @@ impl Host {
             .env("AGENTS_FARM_ENV_FILE", fakes.path().join(".env"))
             .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("start host");
+        // Printed again from here, the host's errors show only under a test that fails.
+        let errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        std::thread::spawn(|| errors.map_while(Result::ok).for_each(|e| eprintln!("{e}")));
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
