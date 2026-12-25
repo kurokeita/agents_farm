@@ -349,7 +349,15 @@ async fn remove(run: &Run, asked: bool) -> Result<(), String> {
         remove.push("--force");
     }
     remove.push(&path);
-    git(clone, &remove).await?;
+    if let Err(e) = git(clone, &remove).await {
+        if !asked || is_worktree(&run.worktree).await {
+            return Err(e);
+        }
+        // Git forgets a worktree before it has deleted all of it, and then refuses what is left.
+        tokio::fs::remove_dir_all(&run.worktree)
+            .await
+            .map_err(|left| format!("{e}\n\nCould not delete {path}: {left}"))?;
+    }
     let branch = run.branch.as_deref().unwrap_or_default();
     let deleted = match loses_commits {
         Ok(true) => return Ok(()),

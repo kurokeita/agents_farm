@@ -6124,6 +6124,33 @@ async fn the_dev_tears_down_any_worktree_that_has_no_unfinished_run() {
 }
 
 #[tokio::test]
+async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
+    let farm = TriageFarm::stopped().await;
+    let cache = farm.worktree().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("entry"), "").unwrap();
+    let allow = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&cache, mode).unwrap();
+    };
+    allow(0o555);
+    assert_eq!(farm.tear_down().await.0, 200);
+    let notice = farm.teardown_notice().await;
+    allow(0o755);
+    assert!(
+        notice["body"].as_str().unwrap().contains("failed"),
+        "{notice}"
+    );
+    assert_eq!(farm.worktrees(), 0, "git has forgotten it");
+    assert!(cache.exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn an_app_that_outlives_the_teardown_is_named_by_its_port() {
     let farm = TriageFarm::stopped().await;
     let port = farm.latest_run().await["port"].as_u64().unwrap();

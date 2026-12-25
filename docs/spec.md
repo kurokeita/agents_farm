@@ -1431,7 +1431,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Pause and Stop both end a teardown under way. The Notice then says that the dev stopped it.
 - See Commands and consent for what the factory never does.
 - **Port check:** Plain teardown stops nothing, which is why the port check exists. See Pipeline for the running app at teardown and the port check after it.
-- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself.
+- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself. Git can forget a worktree that it could not delete in full. The dev's next click then deletes the folder that is left, and the local branch stays.
 - **The folder is still there after a script or skill that ended well:** the teardown Notice says so. The host deletes nothing.
 - **The folder is gone after a script or skill that failed:** no Notice, since there is nothing left to tear down. The outcome stays in the stage's transcript.
 - **A restart ends a teardown under way:** the next poll raises the teardown Notice when the folder is still there.
