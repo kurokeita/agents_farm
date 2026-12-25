@@ -154,6 +154,14 @@ impl EventStream {
             .await
             .expect("no matching event")
     }
+
+    async fn snapshot_until(&mut self, done: impl Fn(&Value) -> bool) -> Value {
+        self.find(|name, data| {
+            let snapshot = (name == "snapshot").then(|| serde_json::from_str(data).unwrap());
+            snapshot.filter(&done)
+        })
+        .await
+    }
 }
 
 #[tokio::test]
@@ -280,25 +288,20 @@ async fn the_tab_title_prefix_reaches_open_streams_and_survives_a_restart_until_
 #[tokio::test]
 async fn hide_others_reaches_open_streams_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::start(dir.path());
-    for hide in [true, false] {
-        let mut stream = EventStream::open(&host).await;
+    let host = Host::start(dir.path());
+    let mut stream = EventStream::open(&host).await;
+    // It ends on true, since false is also what a lost row reads as.
+    for hide in [true, false, true] {
         let body = json!({"hideOthers": hide});
         let answer = send(reqwest::Method::PUT, &host, "/api/hide-others", &body).await;
         assert_eq!(answer, (200, json!({})));
-        stream
-            .find(|name, data| {
-                let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
-                (snapshot.unwrap()["hideOthers"] == hide).then_some(())
-            })
-            .await;
-        drop(host);
-        host = Host::start(dir.path());
-        assert_eq!(
-            snapshot_until(&host, |_| true).await["hideOthers"],
-            json!(hide)
-        );
+        stream.snapshot_until(|s| s["hideOthers"] == hide).await;
     }
+    drop(host);
+
+    let restarted = Host::start(dir.path());
+    let snapshot = snapshot_until(&restarted, |_| true).await;
+    assert_eq!(snapshot["hideOthers"], true);
 }
 
 async fn save_filter(host: &Host, project: i64, panel: &str, filter: &Value) -> u16 {
@@ -313,13 +316,9 @@ async fn save_filter(host: &Host, project: i64, panel: &str, filter: &Value) -> 
 
 #[tokio::test]
 async fn the_filters_of_both_panels_are_saved_apart_and_survive_a_restart() {
-    let (data, clone) = (
-        tempfile::tempdir().unwrap(),
-        clone_with_origin(Some("https://github.com/acme/widgets")),
-    );
-    let host = Host::start_with(data.path(), auth_scenario(0, 0));
-    let url = "https://github.com/acme/widgets";
-    assert_eq!(add_project(&host, clone.path(), url).await.0, 200);
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
+    let _clone = add_this_repo(&host).await;
     let of_seeds = json!({"tags": ["ui", "bug"], "match": "and", "id": "4"});
     let of_done = json!({"tags": [], "match": "or", "id": "12"});
 
@@ -329,12 +328,7 @@ async fn the_filters_of_both_panels_are_saved_apart_and_survive_a_restart() {
     assert_eq!(save_filter(&host, 1, "warehouse", &of_done).await, 200);
 
     let saved = json!({"1": {"seed-bag": of_seeds, "warehouse": of_done}});
-    stream
-        .find(|name, data| {
-            let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
-            (snapshot.unwrap()["filters"] == saved).then_some(())
-        })
-        .await;
+    stream.snapshot_until(|s| s["filters"] == saved).await;
     let neither = json!({"tags": [], "match": "xor", "id": ""});
     for (project, panel, filter, status) in [
         (1, "plots", &of_done, 400),
@@ -798,12 +792,7 @@ async fn poll_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
 }
 
 async fn snapshot_until(host: &Host, done: impl Fn(&Value) -> bool) -> Value {
-    let mut stream = EventStream::open(host).await;
-    let matching = |name: &str, data: &str| {
-        let snapshot = (name == "snapshot").then(|| serde_json::from_str(data).unwrap());
-        snapshot.filter(&done)
-    };
-    stream.find(matching).await
+    EventStream::open(host).await.snapshot_until(done).await
 }
 
 fn item(poll: &Value, number: u64) -> Option<&Value> {
