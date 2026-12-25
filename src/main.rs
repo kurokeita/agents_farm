@@ -40,6 +40,7 @@ mod setup;
 mod stages;
 mod stream;
 mod tab_title;
+mod threads;
 mod tracker_writes;
 mod transcript;
 mod work_items;
@@ -230,6 +231,10 @@ async fn main() {
         .route(
             "/api/projects/{id}/work-items/{number}/rework",
             get(rework::list).post(rework::start),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/threads",
+            get(threads::list),
         )
         .route(
             "/api/projects/{id}/work-items/{number}/transcripts",

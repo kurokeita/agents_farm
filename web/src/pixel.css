@@ -781,6 +781,16 @@ button.chip {
 	transform: translateY(4px);
 }
 
+@media (max-width: 385px) {
+	.pane-tab-list {
+		gap: 2px;
+	}
+
+	.pane-tab-list button {
+		padding-inline: 3px;
+	}
+}
+
 .run-bar {
 	margin: 0;
 	padding: 8px;
@@ -818,11 +828,11 @@ button.chip {
 	overflow-wrap: anywhere;
 }
 
-:is(.entry, .fix-row) .item-content {
+:is(.entry, .fix-row, .thread) .item-content {
 	margin: 0;
 }
 
-:is(.entry, .fix-row) .item-content > * {
+:is(.entry, .fix-row, .thread) .item-content > * {
 	margin-block: 6px;
 }
 

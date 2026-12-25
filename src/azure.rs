@@ -14,8 +14,9 @@ use crate::runs::clip;
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Comment, Facts, Format, OpenPullRequest, Owner, Place,
-    READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive, derive_shown, is_hidden,
+    Action, Category, ClosedPullRequest, Comment, Discussion, Facts, Format, ItemComment,
+    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive,
+    derive_shown, is_hidden,
 };
 
 #[cfg(test)]
@@ -166,6 +167,21 @@ impl Repo {
         format!("{organization}/{project}/_git/{name}")
     }
 
+    /// Every thread that a person wrote in, open or resolved.
+    pub async fn discussions(&self, pull_request: u64) -> Result<Vec<Discussion>, String> {
+        let repo = (&*self.project, &*self.name);
+        let threads: List<CommentThread> =
+            pull_request_threads(&self.organization, repo, pull_request, None).await?;
+        let url = format!("{}/pullrequest/{pull_request}?discussionId=", self.url());
+        let threads = threads.value.into_iter().filter(|t| !t.is_deleted);
+        let threads = threads.map(|thread| Discussion {
+            resolved: thread.is_resolved(),
+            unread: 0,
+            thread: thread.into_thread(&url),
+        });
+        Ok(threads.filter(|t| !t.thread.comments.is_empty()).collect())
+    }
+
     async fn check(&self) -> Result<(), String> {
         let args = [
             "repos",
@@ -313,6 +329,15 @@ async fn az<T: DeserializeOwned>(
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
 }
 
+fn readable(text: String, is_markdown: bool) -> (String, Format) {
+    if is_markdown {
+        // Azure DevOps hands out quotes in Markdown as entities, and code would show them so.
+        (text.replace("&quot;", "\""), Format::Markdown)
+    } else {
+        (text, Format::Html)
+    }
+}
+
 /// Reads the threads of a pull request, or adds `new` to them. The project and the repository go by
 /// name or by id.
 async fn pull_request_threads<T: DeserializeOwned>(
@@ -375,8 +400,10 @@ impl Board {
         body: Option<Value>,
     ) -> Result<T, String> {
         let project = format!("project={}", self.project);
+        let is_preview = resource == "comments";
+        let version = if is_preview { "7.1-preview" } else { "7.1" };
         let mut args = vec!["devops", "invoke", "--area", "wit", "--resource", resource];
-        args.extend(["--api-version", "7.1", "--route-parameters", &project]);
+        args.extend(["--api-version", version, "--route-parameters", &project]);
         args.extend(options);
         az(&self.organization, &args, body).await
     }
@@ -479,6 +506,32 @@ impl Board {
         Ok(Some(unresolved.map(|t| t.into_thread(&url)).collect()))
     }
 
+    /// See `Tracker::comments`.
+    pub async fn comments(&self, number: i64) -> Result<Vec<ItemComment>, String> {
+        let of_item = format!("workItemId={number}");
+        let mut comments = vec![];
+        let mut next = None;
+        loop {
+            let mut options = vec![&*of_item, "--query-parameters", "order=asc"];
+            options.extend(next.as_deref());
+            let page: CommentPage = self.invoke("comments", &options, None).await?;
+            let shown = page.comments.into_iter().filter(|c| !c.is_deleted);
+            comments.extend(shown.map(|comment| {
+                let (body, format) = readable(comment.text, comment.format == "markdown");
+                let author = comment.created_by.display_name;
+                ItemComment {
+                    comment: Comment { author, body },
+                    url: self.url_of(number),
+                    format,
+                }
+            }));
+            let Some(token) = page.continuation_token else {
+                return Ok(comments);
+            };
+            next = Some(format!("continuationToken={token}"));
+        }
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
@@ -570,12 +623,7 @@ impl Board {
         let is_markdown = formats
             .get(field)
             .is_some_and(|format| format.eq_ignore_ascii_case("markdown"));
-        let (body, body_format) = if is_markdown {
-            // Azure DevOps hands out quotes in Markdown as entities, and code would show them so.
-            (body.replace("&quot;", "\""), Format::Markdown)
-        } else {
-            (body, Format::Html)
-        };
+        let (body, body_format) = readable(body, is_markdown);
         Facts {
             number: id,
             title: fields.title,
@@ -610,6 +658,17 @@ impl Board {
                 .map(|(_, id)| ClosedPullRequest {
                     handle: id.to_string(),
                     merged: None,
+                })
+                .collect(),
+            pull_requests: pull_requests
+                .iter()
+                .map(|((project, name), id)| {
+                    let repo = Repo {
+                        organization: self.organization.clone(),
+                        project: project.clone(),
+                        name: name.clone(),
+                    };
+                    format!("{}/pullrequest/{id}", repo.url())
                 })
                 .collect(),
             place: Some(Place {
@@ -1098,9 +1157,33 @@ struct ThreadComment {
     is_deleted: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentPage {
+    comments: Vec<WorkItemComment>,
+    /// `None` on the last page.
+    continuation_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkItemComment {
+    text: String,
+    #[serde(default)]
+    format: String,
+    created_by: Account,
+    #[serde(default)]
+    is_deleted: bool,
+}
+
 impl CommentThread {
     fn is_unresolved(&self) -> bool {
         !self.is_deleted && matches!(self.status.as_deref(), Some("active" | "pending"))
+    }
+
+    fn is_resolved(&self) -> bool {
+        let status = self.status.as_deref();
+        matches!(status, Some("fixed" | "wontFix" | "closed" | "byDesign"))
     }
 
     /// `url` is what its id comes after.

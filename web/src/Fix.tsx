@@ -22,13 +22,11 @@ import {
 	useFarm,
 } from "./store";
 import { TextField } from "./TextField";
+import { at, placeOf, ThreadComments, TrackerLink } from "./Threads";
 
 type Pick = { ticked: boolean; instruction: string; details: boolean };
 
 const NOT_PICKED: Pick = { ticked: false, instruction: "", details: false };
-
-const at = (file: string, line: number | null) =>
-	line === null ? file : `${file}:${line}`;
 
 const findingRow = ({
 	run,
@@ -201,26 +199,20 @@ function FixDialog({
 							<h3>Review threads · {threads.length}</h3>
 							<ul className="cards">
 								{threads.map((thread) => {
-									const { file, line } = thread;
 									const { key, ...row } = rowProps(threadRow(thread));
-									const place = file ? at(file, line) : "the pull request";
 									return (
-										<Row key={key} name={`Thread on ${place}`} {...row}>
+										<Row
+											key={key}
+											name={`Thread on ${placeOf(thread)}`}
+											{...row}
+										>
 											<div className="chips">
 												{thread.addressed && (
 													<span className="chip passed">addressed</span>
 												)}
-												<a href={thread.url} target="_blank" rel="noopener">
-													Open it in the tracker
-												</a>
+												<TrackerLink url={thread.url} />
 											</div>
-											{thread.comments.map(({ author, body }, place) => (
-												// biome-ignore lint/suspicious/noArrayIndexKey: a comment has no id, and the list never reorders
-												<div key={place}>
-													<b>{author}</b>
-													<ItemContent body={body} url={thread.url} />
-												</div>
-											))}
+											<ThreadComments thread={thread} />
 										</Row>
 									);
 								})}

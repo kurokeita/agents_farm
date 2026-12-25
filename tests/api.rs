@@ -10002,7 +10002,7 @@ fn review_thread(id: &str, is_resolved: bool) -> Value {
     let link = format!("{PULL_REQUEST}#discussion_{id}");
     json!({
         "id": id, "isResolved": is_resolved, "path": "src/poll.rs", "line": 12,
-        "comments": {"nodes": [
+        "comments": {"totalCount": 2, "nodes": [
             {"url": link, "body": format!("{id} is wrong."), "author": {"login": "someone"}},
             {"url": format!("{link}-reply"), "body": "Still.", "author": null},
         ]},
@@ -11474,6 +11474,207 @@ async fn unresolved_azure_devops_comment_threads_outlive_a_failed_read() {
     let poll = poll_until(&runs.farm.host, |p| p["status"] == "failed").await;
     assert_eq!(unresolved(&poll), 3);
     assert_eq!(rows().await, listed);
+}
+
+async fn threads_tab(host: &Host, number: u64) -> (u16, Value) {
+    let path = format!("/api/projects/1/work-items/{number}/threads");
+    send(reqwest::Method::GET, host, &path, &json!({})).await
+}
+
+#[tokio::test]
+async fn the_threads_tab_gets_all_comments_and_threads_from_github() {
+    let link = format!("https://github.com/kurokeita/agents_farm/issues/{TRIAGED}#issuecomment");
+    let comment = |id: i64, author: Value| json!({"url": format!("{link}-{id}"), "body": format!("Comment {id}"), "author": author});
+    let someone = json!({"login": "someone"});
+    let pages = [
+        [comment(1, someone.clone()), comment(2, Value::Null)],
+        [comment(3, someone.clone()), comment(4, someone)],
+    ]
+    .map(|nodes| {
+        let comments = json!({"pageInfo": {}, "nodes": nodes});
+        json!({"data": {"viewer": {"login": "kurokeita"},
+            "repository": {"issue": {"comments": comments}}}})
+    });
+    let comments = json!({
+        "args": ["api", "graphql", "--paginate", "--slurp", "-F", format!("number={TRIAGED}"),
+                 "-f", "owner=kurokeita", "-f", "name=agents_farm",
+                 "-f", "operationName=IssueComments", "-f", format!("query={ISSUES_QUERY}")],
+        "stdout": json!(pages).to_string(),
+    });
+    let mut long = review_thread("b", false);
+    long["comments"]["totalCount"] = 102.into();
+    let first_page = [review_thread("a", true), long];
+    let open = review_threads(PULL_REQUEST, &[&first_page, &[review_thread("c", false)]]);
+    let merged_link = "https://github.com/acme/widgets/pull/5";
+    let mut merged = review_threads(merged_link, &[]);
+    merged["args"][5] = "number=5".into();
+    merged["args"][7] = "owner=acme".into();
+    merged["args"][9] = "name=widgets".into();
+    merged["stderr"] = "gh: Could not resolve to a Repository".into();
+    merged["exit"] = 1.into();
+    let mut facts = drafted(&["kurokeita"]);
+    let linked = &mut facts["closedByPullRequestsReferences"]["nodes"];
+    linked.as_array_mut().unwrap().push(
+        json!({"isDraft": false, "state": "MERGED", "url": merged_link, "headRefOid": "abc"}),
+    );
+    let mut scenario = triage_scenario(facts, &[], json!({}));
+    let show = |scenario: &mut Value, answer: &Value| {
+        scenario["gh"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, answer.clone());
+    };
+    for answer in [&comments, &open, &merged] {
+        show(&mut scenario, answer);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), scenario.clone());
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+
+    let (status, read) = threads_tab(&host, TRIAGED).await;
+
+    assert_eq!(status, 200, "{read}");
+    let listed = |id: i64, author: &str| {
+        json!({"url": format!("{link}-{id}"), "author": author,
+        "body": format!("Comment {id}"), "format": "markdown"})
+    };
+    let all = [
+        listed(1, "someone"),
+        listed(2, "ghost"),
+        listed(3, "someone"),
+    ];
+    assert_eq!(
+        read["comments"],
+        json!({"read": [all[0], all[1], all[2], listed(4, "someone")]})
+    );
+    let thread = |id: &str, resolved: bool, unread: i64| {
+        let mut thread = listed_thread(id, false);
+        thread.as_object_mut().unwrap().remove("addressed");
+        thread["resolved"] = resolved.into();
+        thread["unread"] = unread.into();
+        thread
+    };
+    let threads = [
+        thread("a", true, 0),
+        thread("b", false, 100),
+        thread("c", false, 0),
+    ];
+    let [open_one, merged_one] = &read["pullRequests"].as_array().unwrap()[..] else {
+        panic!("{read}");
+    };
+    assert_eq!(open_one, &json!({"url": PULL_REQUEST, "read": threads}));
+    assert_eq!(merged_one["url"], merged_link);
+    let error = merged_one["error"].as_str().unwrap();
+    assert!(error.contains("Could not resolve"), "{error}");
+
+    let mut refused = comments;
+    refused["stderr"] = "gh: HTTP 502".into();
+    refused["exit"] = 1.into();
+    show(&mut scenario, &refused);
+    host.script(&scenario);
+    let (_, read) = threads_tab(&host, TRIAGED).await;
+    let error = read["comments"]["error"].as_str().unwrap();
+    assert!(error.contains("HTTP 502"), "{error}");
+    assert_eq!(read["pullRequests"][0]["read"], json!(threads));
+
+    assert_eq!(threads_tab(&host, 9999).await.0, 404);
+}
+
+#[tokio::test]
+async fn the_threads_tab_gets_all_comments_and_threads_from_azure_devops() {
+    let author = json!({"displayName": "Dev Two"});
+    let comment = |id: i64, format: &str, text: &str| {
+        json!({"id": id, "text": text, "format": format,
+        "createdBy": author, "isDeleted": false})
+    };
+    let page = |token: &[&str], answer: Value| {
+        let mut args = vec![
+            "devops",
+            "invoke",
+            "--area",
+            "wit",
+            "--resource",
+            "comments",
+        ];
+        args.extend(["--api-version", "7.1-preview", "--route-parameters"]);
+        args.extend(["project=agents-farm", "workItemId=1"]);
+        args.extend(["--query-parameters", "order=asc"]);
+        args.extend(token);
+        az_call(&args, Value::Null, &answer)
+    };
+    let mut gone = comment(2, "html", "Gone");
+    gone["isDeleted"] = true.into();
+    let first = json!({"comments": [comment(1, "html", "<p>Old</p>"), gone],
+        "continuationToken": "a=b"});
+    let last = json!({"comments": [comment(3, "markdown", "Say `&quot;`")]});
+    let said =
+        |kind: &str| json!([{"id": 1, "author": author, "content": "Why?", "commentType": kind}]);
+    let thread = |id: i64, status: Value, kind: &str| {
+        json!({"id": id, "status": status, "isDeleted": false, "threadContext": null,
+            "comments": said(kind)})
+    };
+    let mut deleted = thread(1, "active".into(), "text");
+    deleted["isDeleted"] = true.into();
+    let mut threads = vec![deleted, thread(2, Value::Null, "system")];
+    let statuses = [
+        "active", "pending", "fixed", "wontFix", "closed", "byDesign",
+    ];
+    threads.extend(
+        (3..)
+            .zip(statuses)
+            .map(|(id, s)| thread(id, s.into(), "text")),
+    );
+
+    // Active in the first round, and completed in the second: a poll no longer lists it.
+    for is_open in [true, false] {
+        let mut recorded = with_pull_request(azure_seed("Committed", "", "me"), 1);
+        let active = json!([{"pullRequestId": 1, "isDraft": true}]);
+        recorded["prs"] = if is_open { active } else { json!([]) };
+        let mut scenario = azure_run_scenario(&recorded, &[], &json!({}));
+        let pages = [
+            page(&[], first.clone()),
+            page(&["continuationToken=a=b"], last.clone()),
+        ];
+        let show = |scenario: &mut Value, answers: &[Value]| {
+            let az = scenario["az"].as_array_mut().unwrap();
+            az.splice(0..0, answers.iter().cloned());
+        };
+        show(&mut scenario, &pages);
+        show(&mut scenario, &[azure_threads(&json!(threads))]);
+        let farm = AzureFarm::start(scenario.clone(), 100).await;
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+        let (status, read) = threads_tab(&farm.host, 1).await;
+
+        assert_eq!(status, 200, "{read}");
+        let url = format!("{AZURE_URL}/_workitems/edit/1");
+        let listed = |format: &str, body: &str| {
+            json!({"url": url, "author": "Dev Two",
+            "body": body, "format": format})
+        };
+        let comments = [listed("html", "<p>Old</p>"), listed("markdown", "Say `\"`")];
+        assert_eq!(read["comments"], json!({"read": comments}));
+        let link = "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_git/\
+                    00000000-0000-0000-0000-000000000002/pullrequest/1";
+        let shown = |id: i64, resolved: bool| {
+            json!({"id": id.to_string(),
+            "url": format!("{link}?discussionId={id}"), "file": null, "line": null,
+            "comments": [{"author": "Dev Two", "body": "Why?"}], "resolved": resolved, "unread": 0})
+        };
+        let shown: Vec<Value> = (3..9).map(|id| shown(id, id > 4)).collect();
+        let pull_request = json!({"url": link, "read": shown});
+        assert_eq!(read["pullRequests"], json!([pull_request]));
+
+        // The first page alone would hide that there are more.
+        let mut refused = pages[1].clone();
+        refused["exit"] = 1.into();
+        show(&mut scenario, &[refused]);
+        farm.host.script(&scenario);
+        let (_, read) = threads_tab(&farm.host, 1).await;
+        assert!(read["comments"]["error"].is_string(), "{read}");
+        assert_eq!(read["pullRequests"], json!([pull_request]));
+    }
 }
 
 fn closed(reason: &str) -> Value {

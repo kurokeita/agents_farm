@@ -226,6 +226,7 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 		path: "src/farewell.ts",
 		line: 9,
 		comments: {
+			totalCount: 1,
 			nodes: [
 				{
 					url: `${pullRequest}#discussion_a`,

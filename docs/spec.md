@@ -339,7 +339,14 @@ Tags:
 
 **Unverified:** the `multilineFieldsFormat` patch and its one-way nature; these come from a search summary of a blog post, not from a page read in full.
 
-**Unverified:** how Azure DevOps reports threading in work item comments.
+Reading comments:
+
+- The comments of a work item are one flat list. Microsoft's reference gives a comment no parent and no replies.
+- A GET of the `comments` resource answers one page, and its `continuationToken` asks for the next. The last page has none. The host reads every page, the oldest comment first with `order=asc`, and leaves out one with `isDeleted`.
+- Each comment has a `format`, `markdown` or `html`. The quotes of a Markdown one go through the same change as those of a field.
+- A comment has no web page of its own that the reference names, so the Threads tab links none.
+
+**Unverified:** this list, which comes from Microsoft's reference and was not run: that comments are flat, the paging with `continuationToken`, `order=asc`, and `&quot;` in a Markdown comment. Only `format` was seen in an answer.
 
 ### Azure DevOps: pull requests
 
@@ -363,6 +370,7 @@ Review threads and the clip:
 
 - Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke --resource pullRequestThreads`. One call returns them all. `active` and `pending` are unresolved. A deleted thread, and one that Azure DevOps wrote itself, which has no status, are left out. See Rework.
 - The call names the project and the repository by their ids, which the pull request link on the work item holds, so a new name of either breaks no poll.
+- The Threads tab also shows the resolved threads: those with the status `fixed`, `wontFix`, `closed` or `byDesign`. It leaves out deleted threads and comments, and every thread in which only Azure DevOps wrote. Its links to a pull request have the ids in place of the names. **Unverified:** that the web page opens under the ids.
 - A reply is a new comment in the thread, with comment 1 as its parent. The call sends no status, so the thread stays as open as it was. See Commands and consent.
 - The clip is uploaded through the pull request attachment endpoint and linked from the comment of a new thread with the status `closed`. See Pipeline.
 - `az` cannot send a file that is not text: `az devops invoke` reads its `--in-file` as JSON, and `az rest` as text. So `curl` uploads the clip, with a token from `az account get-access-token` that it reads from stdin. A login through `az devops login` alone has no such token.
@@ -451,7 +459,9 @@ Draft state:
 
 Review threads and the clip:
 
-- Each review thread has `isResolved`, read with `gh api graphql --paginate`, 100 threads per page with the first 100 comments of each. This was checked against the live schema. See Rework.
+- Each review thread has `isResolved`, read with `gh api graphql --paginate`, 100 threads per page with the first 100 comments of each. This was checked against the live schema. `--paginate` pages one list only, so a thread also gives its `totalCount`, and the Threads tab says how many comments it does not show. See Rework.
+- The comments of an issue are one flat list: `IssueComment` has no field for a parent or a reply in the live schema. They are read with `gh api graphql --paginate`, 100 per page, and shown in the order of the answer.
+- The comments on a pull request's conversation and the texts of its reviews are in no review thread, so the Threads tab does not have them.
 - A reply goes in with the mutation `addPullRequestReviewThreadReply`, which takes the thread's own id. The fields were checked against the live schema. `gh` reads the text from stdin with `-F body=@-`. See Commands and consent.
 - `gh pr comment --attach` uploads a clip to a pull request comment, and the clip renders as a player. See Pipeline.
 - The web editor's upload limits for a clip are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
@@ -459,8 +469,6 @@ Review threads and the clip:
 **Unverified:** the reply mutation was not run live. While the dev has a review of their own pending on the pull request, the reply may join it, and then nobody else sees it until the dev submits that review.
 
 **Unverified:** the size limit of `gh pr comment --attach`, assumed to match the web editor's.
-
-**Unverified:** how GitHub reports threading in comments. Issue comments are flat, so a work item on GitHub may show one flat list.
 
 ### GitHub: rate limits
 
@@ -1774,7 +1782,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
-- Fix is `POST` on the same path, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
+- The Threads tab reads `GET /api/projects/{id}/work-items/{number}/threads`, which asks the tracker at once. `comments` are those of the work item, each with its `author`, `body`, `format` and `url`. `pullRequests` has one entry with a `url` per linked pull request, open or closed. Each of these parts has either `read`, the list, or `error`, why it could not be read, so one that fails hides no other. A thread is as for the Fix dialog, with `resolved` in place of `addressed`, and `unread`, how many more comments the tracker has. It answers 404 for a work item that the poll does not list.
+- Fix is `POST` on the path of the Fix dialog's rows, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
@@ -2207,7 +2216,11 @@ The pane shows:
 
 - **Work item content,** rendered from the tracker's Markdown or HTML. See Frontend stack.
 - **Refresh:** a button that rereads this one work item from the tracker. See Backend.
-- **Threads tab:** the work item's comments as threads, and the comment threads of its linked pull requests. The tab is read-only. Comment bodies render the same way as the work item content. **Unverified:** how each tracker reports threading is not checked; GitHub issue comments are flat, so a work item on GitHub may show one flat list.
+- **Threads tab:** the work item's comments as one flat list, since neither tracker threads them, and the comment threads of every linked pull request, open or closed. The tab is read-only. Comment bodies render the same way as the work item content.
+  - It reads from the tracker each time it opens and after a Refresh, never with a poll. An answer that a Refresh or another work item has overtaken is dropped.
+  - It says when it is reading and when there is nothing to show. A part that could not be read says why, and the other parts stay.
+  - A thread names its file and line, links to the tracker, and says when it is resolved.
+  - It shows every comment. The one limit is the 100th comment of a GitHub review thread, where the tab says how many more the tracker has.
 - **Inbox tab:** the inbox entries of this work item. See Inbox.
 - **Transcript tab:** the transcript of each agent of the run. A Resume or a Retry stage adds to the transcript of its stage: a line says that the stage resumed or was retried, and what the agents before it did stays above. See Backend for a transcript opened late and a deleted transcript.
 - **Time since the agent's last event.**
@@ -2354,7 +2367,8 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | The error an API caller gets when a rule blocks a state transition. | Trackers, Commands and consent |
 | Whether the time of day in a `ChangedDate` literal counts when `timePrecision` is not set. | Trackers |
 | The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
-| How work item comments report threading. | Trackers, Farm view |
+| A read of work item comments: flat, paged with `continuationToken`, sorted with `order=asc`, and with `&quot;` in a Markdown one. | Trackers, Farm view |
+| The web page of a pull request opens under the ids of its project and repository. | Trackers, Farm view |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
 | A reply in a pull request thread, which leaves its status alone. | Trackers, Commands and consent |
 | The upload of a pull request attachment, and the closed thread that links it. | Trackers, Pipeline |
@@ -2373,7 +2387,6 @@ Checked by hand on the scratch project on 2026-12-23, and still cases for the li
 | A published pull request goes back to a draft with `gh pr ready --undo`. | Trackers, Commands and consent |
 | A reply in a review thread with `addPullRequestReviewThreadReply`, and where it goes while the dev has a pending review. | Trackers, Commands and consent |
 | The size limit of `gh pr comment --attach`. | Trackers, Pipeline |
-| How comments report threading. | Trackers, Farm view |
 
 The tracker research lists four more untested items that no rule in this spec relies on: the `[System.AssignedTo] = ''` unassigned filter, Azure DevOps ETag support, reading service hook events from a queue, and `gh event listen` enablement.
 

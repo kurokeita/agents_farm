@@ -27,8 +27,20 @@ query ReviewThreads($owner: String!, $name: String!, $number: Int!, $endCursor: 
           isResolved
           path
           line
-          comments(first: 100) { nodes { url body author { login } } }
+          comments(first: 100) { totalCount nodes { url body author { login } } }
         }
+      }
+    }
+  }
+}
+
+query IssueComments($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      comments(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { url body author { login } }
       }
     }
   }

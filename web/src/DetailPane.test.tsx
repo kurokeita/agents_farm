@@ -1283,6 +1283,220 @@ test("the Fix dialog says that it reads the list, and why a read failed", async 
 	expect(inFix().getByRole("status")).toBeEmptyDOMElement();
 });
 
+const comment = (body: string, changes: object = {}) => ({
+	author: "someone",
+	body,
+	format: "markdown",
+	url: `${url}#issuecomment-1`,
+	...changes,
+});
+const discussion = (id: string, changes: object = {}) => ({
+	id,
+	url: `https://github.com/acme/widgets/pull/9#discussion_${id}`,
+	file: "src/farewell.ts",
+	line: 9,
+	comments: [{ author: "someone", body: `Look at **${id}**.` }],
+	resolved: false,
+	unread: 0,
+	...changes,
+});
+const pullRequest = (number: number, part: object) => ({
+	url: `https://github.com/acme/widgets/pull/${number}`,
+	...part,
+});
+const reads = () =>
+	fetchMock.mock.calls.filter(([url]) => url.endsWith("/threads"));
+const threadsTab = () => screen.getByRole("tab", { name: "Threads" });
+const threadsPanel = () => screen.getByRole("tabpanel", { name: "Threads" });
+/** Each read of the tab waits for `answers`, in the order they were asked. */
+function holdThreads() {
+	const answers: ((body: object) => Promise<void>)[] = [];
+	loaded = (url) =>
+		url.endsWith("/threads")
+			? new Promise((resolve) => {
+					answers.push((body) => act(async () => resolve(Response.json(body))));
+				})
+			: Response.json({});
+	return answers;
+}
+
+test("the Threads tab reads the comments and threads when it opens, and never with a poll", async () => {
+	fetchMock.mockClear();
+	const answers = holdThreads();
+	show(item());
+	expect(reads()).toEqual([]);
+
+	fireEvent.click(threadsTab());
+
+	expect(within(threadsPanel()).getByRole("status")).toHaveTextContent(
+		"Reading the comments and threads…",
+	);
+	await answers[0]({
+		comments: {
+			read: [
+				comment("It says **hi**."),
+				comment("<p>From <i>Azure</i></p>", { author: "ada", format: "html" }),
+			],
+		},
+		pullRequests: [
+			pullRequest(9, {
+				read: [
+					discussion("a", { resolved: true }),
+					discussion("b", { file: null, line: null, unread: 1 }),
+				],
+			}),
+		],
+	});
+
+	const panel = within(threadsPanel());
+	expect(panel.getByRole("status")).toBeEmptyDOMElement();
+	const comments = panel.getByRole("region", {
+		name: "Work item comments · 2",
+	});
+	expect(within(comments).getByText("hi").tagName).toBe("STRONG");
+	expect(within(comments).getByText("Azure").tagName).toBe("I");
+	const threads = panel.getByRole("region", {
+		name: "Review threads of #9 · 2",
+	});
+	const [resolved, open] = within(threads).getAllByRole("listitem");
+	expect(resolved).toHaveTextContent("src/farewell.ts:9");
+	expect(resolved).toHaveTextContent("resolved");
+	expect(
+		within(resolved).getByRole("link", { name: "Open it in the tracker" }),
+	).toHaveAttribute("href", discussion("a").url);
+	expect(open).toHaveTextContent("the pull request");
+	expect(open).not.toHaveTextContent("resolved");
+	expect(open).toHaveTextContent("1 more comment is in the tracker only.");
+	// It is read-only.
+	expect(panel.queryAllByRole("button")).toEqual([]);
+	expect(panel.queryAllByRole("textbox")).toEqual([]);
+
+	pollBrings({ workItems: [item({ title: "Add a farewell", body: "New" })] });
+	expect(reads()).toHaveLength(1);
+	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	fireEvent.click(threadsTab());
+	expect(reads()).toHaveLength(2);
+});
+
+test("a part of the Threads tab that failed hides no other part", async () => {
+	const answers = holdThreads();
+	show(item());
+	fireEvent.click(threadsTab());
+	await answers[0]({
+		comments: { error: "gh: HTTP 502" },
+		pullRequests: [
+			pullRequest(9, { read: [discussion("a")] }),
+			pullRequest(5, { error: "no access" }),
+		],
+	});
+
+	const panel = within(threadsPanel());
+	expect(
+		panel.getByRole("region", { name: "Work item comments" }),
+	).toHaveTextContent("Could not read this part. gh: HTTP 502");
+	expect(
+		panel.getByRole("region", { name: "Review threads of #9 · 1" }),
+	).toHaveTextContent("Look at a.");
+	expect(
+		panel.getByRole("region", { name: "Review threads of #5" }),
+	).toHaveTextContent("Could not read this part. no access");
+});
+
+test("the Threads tab says when it is empty or failed, and Refresh reads it again", async () => {
+	loaded = () =>
+		Response.json({ error: "#7 is not on the board" }, { status: 404 });
+	show(item());
+	fireEvent.click(threadsTab());
+	expect(await within(threadsPanel()).findByRole("alert")).toHaveTextContent(
+		"Could not read the comments and threads. #7 is not on the board",
+	);
+
+	loaded = () =>
+		Response.json({
+			comments: { read: [] },
+			pullRequests: [pullRequest(9, { read: [] })],
+		});
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+	await waitFor(() =>
+		expect(within(threadsPanel()).getByRole("status")).toHaveTextContent(
+			"The work item has no comments and its pull requests have no review threads.",
+		),
+	);
+	expect(within(threadsPanel()).queryByRole("alert")).toBeNull();
+});
+
+test("the Threads tab drops an answer that comes after a Refresh or for another work item", async () => {
+	const answers = holdThreads();
+	const says = (body: string) => ({
+		comments: { read: [comment(body)] },
+		pullRequests: [],
+	});
+	show(item());
+	pollBrings({
+		workItems: [item(), item({ number: 8, title: "Add a greeting" })],
+	});
+	fireEvent.click(threadsTab());
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(answers).toHaveLength(2));
+
+	await answers[1](says("Newer"));
+	await answers[0](says("Older"));
+	expect(threadsPanel()).toHaveTextContent("Newer");
+	expect(threadsPanel()).not.toHaveTextContent("Older");
+
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(answers).toHaveLength(3));
+	act(() => useFarm.setState({ path: "/projects/1/work-items/8" }));
+	expect(answers).toHaveLength(4);
+	await answers[2](says("Of number 7"));
+	expect(threadsPanel()).not.toHaveTextContent("Of number 7");
+	await answers[3](says("Of number 8"));
+	expect(threadsPanel()).toHaveTextContent("Of number 8");
+});
+
+test("comments and threads from strangers run nothing, load nothing and submit nothing", async () => {
+	const nasty =
+		'<img src="https://evil.example/x.png" onerror="alert(1)"><script>alert(1)</script><form action="https://evil.example"><button>Go</button></form><a href="javascript:alert(1)">bad</a> <a href="https://example.com">good</a>';
+	const answers = holdThreads();
+	show(item());
+	fireEvent.click(threadsTab());
+	await answers[0]({
+		comments: { read: [comment(nasty), comment(nasty, { format: "html" })] },
+		pullRequests: [
+			pullRequest(9, {
+				read: [
+					discussion("a", { comments: [{ author: "<b>x</b>", body: nasty }] }),
+				],
+			}),
+		],
+	});
+
+	const panel = threadsPanel();
+	expect(panel.querySelectorAll("script, img, form, button")).toHaveLength(0);
+	expect(panel.innerHTML).not.toMatch(/onerror|javascript:/);
+	expect(panel).toHaveTextContent("<b>x</b>");
+	const links = within(panel).getAllByRole("link", { name: "good" });
+	expect(links).toHaveLength(3);
+	for (const link of links) expect(link).toHaveAttribute("rel", "noopener");
+});
+
+test("the keyboard reaches the Threads tab from the other three", async () => {
+	holdThreads();
+	show(item());
+	const tab = (name: string) => screen.getByRole("tab", { name });
+	await waitFor(() => expect(pane()).toContainElement(focused()));
+	act(() => tab("Overview").focus());
+	const press = async (key: string, name: string) => {
+		fireEvent.keyDown(focused(), { key });
+		await waitFor(() => expect(tab(name)).toHaveFocus());
+	};
+	await press("End", "Threads");
+	await press("ArrowRight", "Overview");
+	await press("ArrowLeft", "Threads");
+	await press("ArrowLeft", "Inbox (0)");
+});
+
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
 	openTranscriptTab();

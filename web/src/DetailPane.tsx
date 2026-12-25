@@ -33,6 +33,7 @@ import {
 	type WorkItem,
 } from "./store";
 import { TearDown } from "./TearDown";
+import { Threads } from "./Threads";
 import { type Entry, openTranscript, useTranscript } from "./transcript";
 
 function ago(since: number, now: number) {
@@ -454,6 +455,7 @@ function PaneTabs({
 	onChoose,
 	inbox,
 	missing,
+	refreshes,
 }: {
 	project: number;
 	number: number;
@@ -464,6 +466,7 @@ function PaneTabs({
 	onChoose: (choice: Choice) => void;
 	inbox: InboxEntry[];
 	missing: string;
+	refreshes: number;
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
@@ -480,6 +483,7 @@ function PaneTabs({
 				<Tabs.Tab value="overview">Overview</Tabs.Tab>
 				<Tabs.Tab value="transcript">Transcript</Tabs.Tab>
 				<Tabs.Tab value="inbox">{`Inbox (${inbox.length})`}</Tabs.Tab>
+				<Tabs.Tab value="threads">Threads</Tabs.Tab>
 			</Tabs.List>
 			<Tabs.Panel value="overview">
 				{item?.body.trim() ? (
@@ -570,6 +574,18 @@ function PaneTabs({
 			<Tabs.Panel value="inbox">
 				<InboxEntries entries={inbox} />
 			</Tabs.Panel>
+			<Tabs.Panel value="threads">
+				{item ? (
+					<Threads
+						key={`${project}/${number}/${refreshes}`}
+						project={project}
+						number={number}
+						url={item.url}
+					/>
+				) : (
+					<p>{missing}</p>
+				)}
+			</Tabs.Panel>
 		</Tabs.Root>
 	);
 }
@@ -640,6 +656,7 @@ export function DetailPane({
 		(entry) => entry.project === project.id && entry.workItem === number,
 	);
 	const [choice, setChoice] = useState<Choice>();
+	const [refreshes, setRefreshes] = useState(0);
 	const openRun = choice ? runs.find((r) => r.id === choice.run) : runs[0];
 	const stage = choice?.stage ?? openRun?.stage;
 	const reached = openRun?.stages.find((s) => s.stage === stage);
@@ -729,7 +746,15 @@ export function DetailPane({
 						<TearDown project={project} number={number} />
 						<CommandButton
 							label="Refresh"
-							send={() => postCommand(project.id, number, "refresh")}
+							send={async () => {
+								const failure = await postCommand(
+									project.id,
+									number,
+									"refresh",
+								);
+								setRefreshes((count) => count + 1);
+								return failure;
+							}}
 						/>
 						<Button className="pixel-button tiny" onClick={onClose}>
 							Close
@@ -749,6 +774,7 @@ export function DetailPane({
 								? "It is not among this project's work items."
 								: "Waiting for the tracker…"
 						}
+						refreshes={refreshes}
 					/>
 				</Dialog.Popup>
 			</Dialog.Portal>

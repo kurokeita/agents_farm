@@ -225,7 +225,7 @@ export type Filter = {
 
 export type Draft = { chosen: string[]; text: string };
 
-export type PaneTab = "overview" | "transcript" | "inbox";
+export type PaneTab = "overview" | "transcript" | "inbox" | "threads";
 
 type FarmState = Snapshot & {
 	live: boolean;
@@ -343,16 +343,34 @@ export type LeftToFix = {
 		/** Why the run did not fix it. */
 		reason: string;
 	}[];
-	threads: {
-		id: string;
+	/** An addressed one has a pushed fix of a rework run, but nobody has resolved it. */
+	threads: (ReviewThread & { addressed: boolean })[];
+};
+
+export type ReviewThread = {
+	id: string;
+	url: string;
+	/** Null for one on the whole pull request. */
+	file: string | null;
+	line: number | null;
+	comments: { author: string; body: string }[];
+};
+
+/** Either what was read or why it could not be. */
+export type Part<T> = { read?: T[]; error?: string };
+
+/** The texts in it are other people's, so never safe to show unsanitized. */
+export type ThreadsOfItem = {
+	comments: Part<{
+		author: string;
+		body: string;
+		format: WorkItem["bodyFormat"];
 		url: string;
-		/** Null for one on the whole pull request. */
-		file: string | null;
-		line: number | null;
-		comments: { author: string; body: string }[];
-		/** A rework run has pushed a fix, but nobody has resolved it. */
-		addressed: boolean;
-	}[];
+	}>;
+	/** `unread` is how many more comments the tracker has. */
+	pullRequests: ({ url: string } & Part<
+		ReviewThread & { resolved: boolean; unread: number }
+	>)[];
 };
 
 export type ReworkRow =
