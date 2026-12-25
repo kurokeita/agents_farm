@@ -579,9 +579,17 @@ function stubNotifications(answer: NotificationPermission = "granted") {
 const notifySwitch = () =>
 	screen.getByRole("checkbox", { name: "Desktop notifications" });
 
-async function turnOn() {
+async function flipSwitch() {
 	fireEvent.click(notifySwitch());
 	await act(async () => {});
+}
+
+async function showSwitchedOn(...inbox: InboxEntry[]) {
+	const hidden = stubNotifications();
+	show(inbox);
+	openInbox(inbox.length);
+	await flipSwitch();
+	return hidden;
 }
 
 const arrive = (...inbox: InboxEntry[]) =>
@@ -598,7 +606,7 @@ test("a new entry notifies a hidden tab once the switch is on, and only a new on
 	arrive(farewell, paused);
 	expect(shown()).toEqual([]);
 
-	await turnOn();
+	await flipSwitch();
 	expect(notifySwitch()).toBeChecked();
 	arrive(farewell, paused, greeting);
 	expect(shown()).toEqual([
@@ -607,10 +615,7 @@ test("a new entry notifies a hidden tab once the switch is on, and only a new on
 });
 
 test("a new entry does not notify while the tab is visible, nor once it is hidden", async () => {
-	const hidden = stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	const hidden = await showSwitchedOn();
 	hidden.mockReturnValue(false);
 	arrive(farewell);
 	hidden.mockReturnValue(true);
@@ -619,10 +624,7 @@ test("a new entry does not notify while the tab is visible, nor once it is hidde
 });
 
 test("entries that came while the stream was down do not notify, but the next one does", async () => {
-	stubNotifications();
-	show([farewell]);
-	openInbox(1);
-	await turnOn();
+	await showSwitchedOn(farewell);
 	act(() => useFarm.setState({ live: false }));
 	arrive(farewell, paused);
 	act(() => useFarm.setState({ live: true }));
@@ -632,10 +634,7 @@ test("entries that came while the stream was down do not notify, but the next on
 });
 
 test("the entries of the first snapshot do not notify when the switch is remembered", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	cleanup();
 
 	useFarm.setState({ live: false });
@@ -650,18 +649,14 @@ test("the entries of the first snapshot do not notify when the switch is remembe
 });
 
 test("a Notice that changes in place notifies once, and names no work item", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	arrive({ ...loggedOut, title: "Poll failed", reason: "poll failed" });
 	arrive(loggedOut);
 	expect(shown()).toEqual([["Notice · Gadgets", { body: "", tag: "6" }]]);
 });
 
 test("a notification has only the number of a work item whose title is not known yet", async () => {
-	stubNotifications();
-	show([]);
+	await showSwitchedOn();
 	act(() =>
 		useFarm.setState(({ farm }) => {
 			const poll = {
@@ -672,8 +667,6 @@ test("a notification has only the number of a work item whose title is not known
 			return { farm: { ...farm, polls: { ...farm.polls, 1: poll } } };
 		}),
 	);
-	openInbox(0);
-	await turnOn();
 	arrive(paused);
 	expect(shown()).toEqual([["Notice · Widgets", { body: "#7", tag: "5" }]]);
 });
@@ -685,10 +678,7 @@ function clickNotification() {
 }
 
 test("a click on a notification focuses the tab and opens the work item on its farm", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
 	arrive(greeting);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
@@ -701,10 +691,7 @@ test("a click on a notification focuses the tab and opens the work item on its f
 });
 
 test("a click on a project-level notification opens the inbox, also from a work item", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	arrive(loggedOut);
 	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
 	expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull();
@@ -714,10 +701,7 @@ test("a click on a project-level notification opens the inbox, also from a work 
 });
 
 test("a click on a project-level notification opens a pinned inbox that was closed since", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	arrive(loggedOut);
 	fireEvent.click(screen.getByRole("button", { name: "Pin" }));
 	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
@@ -733,14 +717,11 @@ test("the switch stays off and says why when the dev refuses, also after a reloa
 	show([]);
 	const inbox = openInbox(0);
 	expect(inbox).toHaveTextContent("Nothing arrives when the tab is closed.");
-	await turnOn();
-	const blocked = () => {
-		expect(notifySwitch()).not.toBeChecked();
-		expect(notifySwitch()).toHaveAccessibleDescription(
-			/browser blocks notifications.*Nothing arrives when the tab is closed/,
-		);
-	};
-	blocked();
+	await flipSwitch();
+	expect(notifySwitch()).not.toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(
+		/browser blocks notifications.*Nothing arrives when the tab is closed/,
+	);
 	arrive(farewell);
 	expect(shown()).toEqual([]);
 
@@ -756,13 +737,12 @@ test("the switch stays off and says why when the browser's question gets no answ
 	show([]);
 	openInbox(0);
 	expect(notifySwitch()).not.toHaveAccessibleDescription(/Not allowed/);
-	await turnOn();
+	await flipSwitch();
 	expect(notifySwitch()).not.toBeChecked();
 	expect(notifySwitch()).toHaveAccessibleDescription(/Not allowed/);
 });
 
 test("the switch follows a permission that is taken away and given back", async () => {
-	stubNotifications();
 	const status = new EventTarget();
 	vi.stubGlobal("navigator", {
 		...navigator,
@@ -773,9 +753,7 @@ test("the switch follows a permission that is taken away and given back", async 
 			FakeNotification.permission = permission;
 			status.dispatchEvent(new Event("change"));
 		});
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 
 	change("denied");
 	expect(notifySwitch()).not.toBeChecked();
@@ -792,12 +770,8 @@ test("the switch follows a permission that is taken away and given back", async 
 });
 
 test("turning the switch off stops the notifications, also after a reload", async () => {
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
-	fireEvent.click(notifySwitch());
-	await act(async () => {});
+	await showSwitchedOn();
+	await flipSwitch();
 	arrive(farewell);
 	expect(shown()).toEqual([]);
 	cleanup();
@@ -821,10 +795,7 @@ test("notifications work for the visit when the browser blocks site data", async
 	vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
 		throw new DOMException("denied", "SecurityError");
 	});
-	stubNotifications();
-	show([]);
-	openInbox(0);
-	await turnOn();
+	await showSwitchedOn();
 	arrive(farewell);
 	expect(FakeNotification.shown).toHaveLength(1);
 });
