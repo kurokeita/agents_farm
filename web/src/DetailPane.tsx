@@ -42,10 +42,12 @@ function ago(since: number, now: number) {
 
 function LastEvent({ run }: { run: Run }) {
 	const atStage = run.stages.find(({ stage }) => stage === run.stage);
+	// The factory alone knows whether the logs of a run that is over are still there.
+	const agents = isOver(run) ? [] : (atStage?.agents ?? []);
 	const lastEventAt = useTranscript((s) =>
 		Math.max(
 			run.lastEventAt ?? 0,
-			...(atStage?.agents ?? []).map((agent) => s.lastEvents[agent] ?? 0),
+			...agents.map((agent) => s.lastEvents[agent] ?? 0),
 		),
 	);
 	const [, tick] = useState(0);

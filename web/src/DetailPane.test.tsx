@@ -679,9 +679,11 @@ test("Delete transcripts names the runs and megabytes first, and the pane then s
 	expect(posted()).toEqual([
 		["/api/projects/1/work-items/7/delete-transcripts", {}],
 	]);
-	expect(
-		screen.getAllByRole("button", { name: /FINISHED|STOPPED/ }),
-	).toHaveLength(2);
+	const runs = [{ ...running, state: "finished" as const }, older];
+	pollBrings({ runs: { "7": runs } });
+	const headers = screen.getAllByRole("button", { name: /FINISHED|STOPPED/ });
+	expect(headers).toHaveLength(2);
+	expect(headers[0]).not.toHaveTextContent("last event");
 });
 
 test("Delete transcripts waits for every run, and shows why the factory refused", async () => {
