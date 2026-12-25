@@ -9,21 +9,24 @@ use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 
 use crate::agent::PORT_VARIABLE;
-use crate::projects::run_command;
+use crate::projects::{WorktreeSetup, run_command};
 use crate::stream::{Outcome, Status};
 
 const SHOWN_OUTPUT: usize = 4000;
 
 /// The output goes to a file, not to a pipe: an app that the script leaves behind may hold it open.
 pub fn spawn(
-    script: &str,
+    setup: &WorktreeSetup,
     worktree: &Path,
     port: Option<i64>,
     output: &Path,
 ) -> std::io::Result<Child> {
     let output = File::create(output)?;
+    // The path goes in as `$0`, so the shell reads the arguments but never the path. With `exec`
+    // the script itself gets the pause, not a shell around it.
+    let command = format!("exec \"./$0\" {}", setup.arguments);
     Command::new("sh")
-        .args(["-c", script])
+        .args(["-c", &command, &setup.name])
         .envs(port.map(|port| (PORT_VARIABLE, port.to_string())))
         .current_dir(worktree)
         .stdin(Stdio::null())

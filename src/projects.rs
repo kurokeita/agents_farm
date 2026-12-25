@@ -285,8 +285,11 @@ pub enum SetupKind {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct WorktreeSetup {
     pub kind: SetupKind,
-    /// A shell command that runs in the worktree, or a skill without its slash.
+    /// The path of a script relative to the clone, or a skill without its slash.
     pub name: String,
+    /// Of a script only, as a shell reads them.
+    #[serde(default)]
+    pub arguments: String,
 }
 
 /// What a run starts from. A run keeps a copy, so an edit of its project does not reach it.
@@ -313,6 +316,16 @@ impl Default for Settings {
     }
 }
 
+fn check_in_clone(what: &str, file: &str) -> Result<(), String> {
+    let mut parts = Path::new(file).components();
+    if parts.all(|part| matches!(part, Component::Normal(_))) {
+        return Ok(());
+    }
+    Err(format!(
+        "The {what} {file:?} must be a path inside the clone"
+    ))
+}
+
 impl Settings {
     /// `None` is a row from before there were settings.
     pub fn stored(json: Option<String>) -> Settings {
@@ -337,24 +350,28 @@ impl Settings {
                 return Err(format!("{name:?} cannot be an environment variable"));
             }
         }
-        if let Some(WorktreeSetup { kind, name }) = &mut self.worktree_setup {
+        if let Some(setup) = &mut self.worktree_setup {
+            let WorktreeSetup {
+                kind,
+                name,
+                arguments,
+            } = setup;
             *name = name.trim().into();
-            if *kind == SetupKind::Skill {
-                *name = name.trim_start_matches('/').trim().into();
-                if name.contains(char::is_whitespace) {
-                    return Err(format!("{name:?} is not the name of one skill"));
+            *arguments = arguments.trim().into();
+            match kind {
+                SetupKind::Script => check_in_clone("setup script", name)?,
+                SetupKind::Skill => {
+                    *name = name.trim_start_matches('/').trim().into();
+                    if name.contains(char::is_whitespace) {
+                        return Err(format!("{name:?} is not the name of one skill"));
+                    }
                 }
             }
         }
         self.worktree_setup = self.worktree_setup.filter(|s| !s.name.is_empty());
         for file in &mut self.instruction_files {
             *file = file.trim().into();
-            let mut parts = Path::new(file.as_str()).components();
-            if !parts.all(|part| matches!(part, Component::Normal(_))) {
-                return Err(format!(
-                    "The instruction file {file:?} must be a path inside the clone, such as docs/style.md"
-                ));
-            }
+            check_in_clone("instruction file", file)?;
         }
         let mut seen = BTreeSet::new();
         self.instruction_files

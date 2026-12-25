@@ -343,6 +343,10 @@ textarea.pixel-input {
 	flex: 1;
 }
 
+.path-row > span {
+	display: grid;
+}
+
 .folder-list ul {
 	max-height: 40vh;
 	margin: 0;

@@ -18,7 +18,8 @@ use crate::inbox::{self, Asker, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, PollResult, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, refuse, run_command,
+    AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, WorktreeSetup, refuse,
+    run_command,
 };
 use crate::run_settings::RunSettings;
 use crate::setup;
@@ -129,14 +130,14 @@ impl Run {
         }
     }
 
-    fn setup(&self, kind: SetupKind) -> Option<&str> {
+    fn setup(&self, kind: SetupKind) -> Option<&WorktreeSetup> {
         let setup = self.project.settings.worktree_setup.as_ref();
-        setup.filter(|s| s.kind == kind).map(|s| s.name.as_str())
+        setup.filter(|s| s.kind == kind)
     }
 
     fn skill(&self) -> Option<&str> {
         match self.stage {
-            Stage::Setup => self.setup(SetupKind::Skill),
+            Stage::Setup => self.setup(SetupKind::Skill).map(|s| s.name.as_str()),
             stage => stage.skill(),
         }
     }

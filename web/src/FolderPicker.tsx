@@ -1,38 +1,69 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
+import { Input } from "@base-ui/react/input";
 import { useEffect, useState } from "react";
 import { FormError } from "./FormError";
 import { request } from "./store";
 
-type Listing = { path: string; parent: string | null; folders: string[] };
+type Listing = {
+	path: string;
+	parent: string | null;
+	folders: string[];
+	files: string[];
+};
 
 export function PathField(props: {
 	label: string;
 	value: string;
 	onChange: (path: string) => void;
 }) {
-	const [open, setOpen] = useState(false);
 	return (
 		<Field.Root className="field">
 			<Field.Label>{props.label}</Field.Label>
 			<div className="path-row">
-				<Field.Control className="pixel-input" disabled value={props.value} />
-				<Button
-					type="button"
-					className="pixel-button"
-					onClick={() => setOpen(true)}
-				>
-					Browse
-				</Button>
+				<PathPicker {...props} title="Choose clone folder" />
 			</div>
+		</Field.Root>
+	);
+}
+
+/** With a `root` it picks a file in that folder, as a path relative to it. */
+export function PathPicker(props: {
+	label: string;
+	title: string;
+	value: string;
+	root?: string;
+	onChange: (path: string) => void;
+}) {
+	const { root } = props;
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Input
+				className="pixel-input"
+				aria-label={props.label}
+				disabled
+				placeholder={root === "" ? "Choose the clone path first" : undefined}
+				value={props.value}
+			/>
+			<Button
+				type="button"
+				className="pixel-button"
+				aria-label={`Browse: ${props.label}`}
+				disabled={root === ""}
+				onClick={() => setOpen(true)}
+			>
+				Browse
+			</Button>
 			<Dialog.Root open={open} onOpenChange={setOpen}>
 				<Dialog.Portal>
 					<Dialog.Backdrop className="dialog-backdrop" />
 					<Dialog.Popup className="dialog">
-						<Dialog.Title>Choose clone folder</Dialog.Title>
+						<Dialog.Title>{props.title}</Dialog.Title>
 						<FolderList
-							start={props.value}
+							start={root ?? props.value}
+							root={root}
 							onCancel={() => setOpen(false)}
 							onChoose={(path) => {
 								props.onChange(path);
@@ -42,45 +73,52 @@ export function PathField(props: {
 					</Dialog.Popup>
 				</Dialog.Portal>
 			</Dialog.Root>
-		</Field.Root>
+		</>
 	);
 }
 
 function FolderList(props: {
 	start: string;
+	root?: string;
 	onCancel: () => void;
 	onChoose: (path: string) => void;
 }) {
-	const [path, setPath] = useState(props.start);
+	const { start, root } = props;
+	const picksFile = root !== undefined;
+	const [path, setPath] = useState(start);
 	const [listing, setListing] = useState<Listing>();
 	const [error, setError] = useState<string>();
 
 	useEffect(() => {
 		let current = true;
-		request<Listing>(`/api/folders?path=${encodeURIComponent(path)}`).then(
-			({ body, error }) => {
-				if (!current) return;
-				if (body) {
-					setListing(body);
-					// The home folder is listed after a saved folder that is gone, and that error stays.
-					if (path !== "") setError(undefined);
-				} else {
-					setError(error);
-					if (path === props.start) setPath("");
-				}
-			},
-		);
+		const files = picksFile ? "&files=true" : "";
+		request<Listing>(
+			`/api/folders?path=${encodeURIComponent(path)}${files}`,
+		).then(({ body, error }) => {
+			if (!current) return;
+			if (body) {
+				setListing(body);
+				// The home folder is listed after a saved folder that is gone, and that error stays.
+				if (path !== "") setError(undefined);
+			} else {
+				setError(error);
+				if (path === start && !picksFile) setPath("");
+			}
+		});
 		return () => {
 			current = false;
 		};
-	}, [path, props.start]);
+	}, [path, start, picksFile]);
+
+	const within = (name: string) =>
+		`${listing?.path.replace(/\/$/, "")}/${name}`;
 
 	return (
 		<div className="folder-list">
 			{listing && <p className="folder-path">{listing.path}</p>}
 			<FormError error={error} />
 			<ul>
-				{listing?.parent != null && (
+				{listing?.parent != null && listing.path !== root && (
 					<li>
 						<Button
 							type="button"
@@ -97,27 +135,41 @@ function FolderList(props: {
 						<Button
 							type="button"
 							className="pixel-option"
-							onClick={() =>
-								setPath(`${listing.path.replace(/\/$/, "")}/${name}`)
-							}
+							onClick={() => setPath(within(name))}
 						>
-							{name}
+							{picksFile ? `${name}/` : name}
 						</Button>
 					</li>
 				))}
+				{picksFile &&
+					listing?.files.map((name) => (
+						<li key={name}>
+							<Button
+								type="button"
+								className="pixel-option"
+								onClick={() =>
+									props.onChoose(within(name).slice(root.length + 1))
+								}
+							>
+								{name}
+							</Button>
+						</li>
+					))}
 			</ul>
 			<div className="form-actions">
 				<Button type="button" className="pixel-button" onClick={props.onCancel}>
 					Cancel
 				</Button>
-				<Button
-					type="button"
-					className="pixel-button"
-					disabled={!listing}
-					onClick={() => listing && props.onChoose(listing.path)}
-				>
-					Choose this folder
-				</Button>
+				{!picksFile && (
+					<Button
+						type="button"
+						className="pixel-button"
+						disabled={!listing}
+						onClick={() => listing && props.onChoose(listing.path)}
+					>
+						Choose this folder
+					</Button>
+				)}
 			</div>
 		</div>
 	);
