@@ -255,7 +255,7 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<Strin
     let unsaved = unsaved_in(&run, &merged).await;
     let not_started = match unsaved {
         Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run) {
-            Ok(own) => return tear_down(&state, &run, own, Some(unsaved)).await,
+            Ok(own) => return tear_down(&state, &run, own, false).await,
             Err((_, Json(refusal))) => {
                 let why = refusal["error"].as_str().unwrap_or_default();
                 format!("the teardown could not start: {why}")
@@ -272,13 +272,13 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<Strin
     state.end_chore(&run);
 }
 
-/// Takes the project's own teardown, or else the plain one, and ends the claim. `checked` found no
-/// unsaved work. It is `None` after the dev's click, which takes uncommitted work along.
+/// Takes the project's own teardown, or else the plain one, and ends the claim. `asked` is after the
+/// dev's click, which takes uncommitted work along. Unasked, a check has just found no unsaved work.
 async fn tear_down(
     state: &AppState,
     run: &Run,
     own: Option<mpsc::UnboundedReceiver<Halt>>,
-    checked: Option<Unsaved>,
+    asked: bool,
 ) {
     poll::refresh(state, run.project.id);
     let (problem, halts) = if let Some(commands) = own {
@@ -293,7 +293,7 @@ async fn tear_down(
         };
         (problem, halts)
     } else {
-        let removed = remove(run, checked).await;
+        let removed = remove(run, asked).await;
         let e = removed.err().unwrap_or_default();
         (format!("The teardown failed. {e}"), vec![])
     };
@@ -335,11 +335,11 @@ async fn check_port(state: &AppState, run: &Run) {
 }
 
 /// The branch stays when a commit of it would be lost, or when nobody can tell.
-async fn remove(run: &Run, checked: Option<Unsaved>) -> Result<(), String> {
-    let asked = checked.is_none();
-    let unsaved = match checked {
-        Some(unsaved) => Ok(unsaved),
-        None => unsaved_now(run).await,
+async fn remove(run: &Run, asked: bool) -> Result<(), String> {
+    let loses_commits = if asked {
+        unsaved_now(run).await.map(|u| !u.commits.is_empty())
+    } else {
+        Ok(false)
     };
     let clone = &run.project.clone_path;
     let path = run.worktree.to_string_lossy();
@@ -350,9 +350,9 @@ async fn remove(run: &Run, checked: Option<Unsaved>) -> Result<(), String> {
     remove.push(&path);
     git(clone, &remove).await?;
     let branch = run.branch.as_deref().unwrap_or_default();
-    let deleted = match unsaved {
-        Ok(unsaved) if !unsaved.commits.is_empty() => return Ok(()),
-        Ok(_) => git(clone, &["branch", "-D", branch]).await,
+    let deleted = match loses_commits {
+        Ok(true) => return Ok(()),
+        Ok(false) => git(clone, &["branch", "-D", branch]).await,
         Err(e) => Err(e),
     };
     if let Err(e) = deleted {
@@ -440,6 +440,6 @@ pub async fn start(
     let own = state
         .start_own_teardown(&mut run)
         .inspect_err(|_| state.end_chore(&run))?;
-    tokio::spawn(async move { tear_down(&state, &run, own, None).await });
+    tokio::spawn(async move { tear_down(&state, &run, own, true).await });
     Ok(Json(json!({})))
 }
