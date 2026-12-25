@@ -43,7 +43,18 @@ beforeEach(() => {
 
 const listings: Record<string, unknown> = {
 	"": { path: "/work", parent: "/", folders: ["widgets", "gadgets"] },
-	"/work/widgets": { path: "/work/widgets", parent: "/work", folders: [] },
+	"/work/widgets": {
+		path: "/work/widgets",
+		parent: "/work",
+		folders: ["docs"],
+		files: ["setup.sh"],
+	},
+	"/work/widgets/docs": {
+		path: "/work/widgets/docs",
+		parent: "/work/widgets",
+		folders: [],
+		files: ["style.md"],
+	},
 	"/": { path: "/", parent: null, folders: ["work"] },
 };
 
@@ -62,12 +73,25 @@ function stubFetch(status: number, body: unknown) {
 }
 
 async function pickWidgetsFolder() {
-	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	browse("Clone path");
 	fireEvent.click(await screen.findByRole("button", { name: "widgets" }));
 	await screen.findByText("/work/widgets");
 	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
 	await waitFor(() =>
 		expect(screen.getByLabelText("Clone path")).toHaveValue("/work/widgets"),
+	);
+}
+
+function browse(label: string) {
+	fireEvent.click(screen.getByRole("button", { name: `Browse: ${label}` }));
+}
+
+async function pickFile(label: string, ...names: string[]) {
+	browse(label);
+	for (const name of names)
+		fireEvent.click(await screen.findByRole("button", { name }));
+	await waitFor(() =>
+		expect(screen.getByLabelText(label)).toHaveValue(names.join("")),
 	);
 }
 
@@ -175,7 +199,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 	fill("Variable 1 name", "CI");
 	fill("Variable 1 value", "1");
 	fireEvent.click(screen.getByRole("button", { name: "Add instruction file" }));
-	fill("Instruction file 1", "docs/style.md");
+	await pickFile("Instruction file 1", "docs/", "style.md");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -190,7 +214,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
-			worktreeSetup: { kind: "script", name: "" },
+			worktreeSetup: { kind: "script", name: "", arguments: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
@@ -250,12 +274,16 @@ test("the worktree setup is a script or a skill, and the dialog says what it mus
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
 	showProjects("/projects/1", {
 		...widgets,
-		worktreeSetup: { kind: "skill", name: "start-app" },
+		worktreeSetup: { kind: "skill", name: "start-app", arguments: "" },
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
-	const entry = screen.getByLabelText("Setup script or skill");
-	expect(entry).toHaveValue("start-app");
-	expect(entry).not.toBeRequired();
+	const skill = screen.getByLabelText("Setup skill");
+	expect(skill).toHaveValue("start-app");
+	expect(skill).not.toBeRequired();
+	expect(screen.queryByLabelText("Arguments (optional)")).toBeNull();
+	const entry = screen.getByRole("group", {
+		name: "Worktree setup (optional)",
+	});
 	const contract = [
 		/WORKTREE_PORT/,
 		/in the background/,
@@ -267,13 +295,76 @@ test("the worktree setup is a script or a skill, and the dialog says what it mus
 	const kind = screen.getByRole("combobox", { name: "Setup type" });
 	expect(kind).toHaveTextContent("Skill");
 	await choose("Setup type", "Script");
-	fill("Setup script or skill", "./scripts/setup.sh");
+	expect(screen.getByLabelText("Setup script")).toHaveValue("");
+	expect(screen.getByLabelText("Arguments (optional)")).toBeDisabled();
+	await pickFile("Setup script", "setup.sh");
+	fill("Arguments (optional)", "--fast");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-	expect(sentTo(fetchMock, "/api/projects/1")).toMatchObject({
-		body: { worktreeSetup: { kind: "script", name: "./scripts/setup.sh" } },
+	expect(sentTo(fetchMock, "/api/projects/1").body.worktreeSetup).toEqual({
+		kind: "script",
+		name: "setup.sh",
+		arguments: "--fast",
 	});
+});
+
+test("a setup script is removed with its arguments", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	showProjects("/projects/1", {
+		...widgets,
+		worktreeSetup: { kind: "script", name: "setup.sh", arguments: "--fast" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	await choose("Setup type", "Script");
+	expect(screen.getByLabelText("Setup script")).toHaveValue("setup.sh");
+	expect(screen.getByLabelText("Arguments (optional)")).toHaveValue("--fast");
+	const remove = screen.getByRole("button", { name: "Remove setup script" });
+	remove.focus();
+	fireEvent.click(remove);
+	expect(screen.getByRole("dialog")).toHaveFocus();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1").body.worktreeSetup).toEqual({
+		kind: "script",
+		name: "",
+		arguments: "",
+	});
+});
+
+test("files are picked inside the clone, never typed", async () => {
+	stubFetch(200, {});
+	render(<App reconnect={() => {}} />);
+	fireEvent.click(screen.getByRole("button", { name: "Add instruction file" }));
+	for (const label of ["Instruction file 1", "Setup script"]) {
+		expect(screen.getByLabelText(label)).toBeDisabled();
+		const button = screen.getByRole("button", { name: `Browse: ${label}` });
+		expect(button).toBeDisabled();
+	}
+	await pickWidgetsFolder();
+
+	browse("Setup script");
+	await screen.findByRole("dialog", { name: "Choose setup script" });
+	fireEvent.click(await screen.findByRole("button", { name: "docs/" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Up one folder" }));
+	await screen.findByRole("button", { name: "setup.sh" });
+	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+	expect(
+		screen.queryByRole("button", { name: "Choose this folder" }),
+	).toBeNull();
+});
+
+test("the file picker of a clone that is gone shows no other folder", async () => {
+	const fetchMock = stubFetch(200, {});
+	showProjects("/projects/1", { ...widgets, clonePath: "/gone" });
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	browse("Setup script");
+
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"/gone is not a folder",
+	);
+	expect(fetchMock).toHaveBeenCalledOnce();
 });
 
 function sentTo(fetchMock: ReturnType<typeof stubFetch>, route: string) {
@@ -339,7 +430,7 @@ test("the clone path is chosen in a folder browser, never typed", async () => {
 	expect(screen.getByLabelText("Clone path")).toBeDisabled();
 	expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 
-	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	browse("Clone path");
 	const picker = await screen.findByRole("dialog", {
 		name: "Choose clone folder",
 	});
@@ -353,7 +444,7 @@ test("a clone folder that is gone opens the folder browser at the home folder", 
 	stubFetch(200, {});
 	showProjects("/projects/1", { ...widgets, clonePath: "/gone" });
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
-	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	browse("Clone path");
 
 	expect(await screen.findByRole("button", { name: "widgets" })).toBeVisible();
 	expect(screen.getByRole("alert")).toHaveTextContent("/gone is not a folder");
@@ -367,7 +458,7 @@ test("closing the folder browser keeps the earlier clone path", async () => {
 	render(<App reconnect={() => {}} />);
 	await pickWidgetsFolder();
 
-	fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+	browse("Clone path");
 	await screen.findByRole("dialog", { name: "Choose clone folder" });
 	fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
