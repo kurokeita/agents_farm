@@ -3173,6 +3173,31 @@ async fn a_run_start_write_that_lands_and_never_answers_is_taken_back() {
     }
 }
 
+const GIT_TIMEOUT: (&str, u64) = ("AGENTS_FARM_GIT_TIMEOUT_MS", 3000);
+const GIT_TIMED_OUT: &str = "git gave no answer within 3s, so the factory ended it";
+
+#[tokio::test]
+async fn a_run_start_whose_fetch_never_answers_fails_and_leaves_nothing_behind() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let scenario = triage_scenario(seed, &START_WRITES, json!({}));
+    let mut farm = TriageFarm::start(&scenario).await;
+    farm.kill_the_factory();
+    farm.host = Host::start_with_env(farm.data.path(), scenario, &[GIT_TIMEOUT]);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    farm.silence_the_remote();
+
+    let answer = farm.start_run("work", &run_settings()).await;
+
+    let fetches = Sleepers(farm.pids_of_fetches());
+    assert_eq!(answer, (502, json!({ "error": GIT_TIMED_OUT })));
+    assert_eq!(fetches.0.len(), 1);
+    wait_for(|| !fetches.0.iter().any(is_alive)).await;
+    farm.until("ready-for-agent", false).await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    assert_eq!(farm.host.tracker_writes(), [""; 0]);
+    assert!(!farm.has_a_trace_of_the_start());
+}
+
 #[tokio::test]
 async fn a_triage_with_no_ready_tag_releases_only_the_claim_the_run_made() {
     for (assignees, writes) in [(vec![], vec![CLAIM, RELEASE]), (vec!["kurokeita"], vec![])] {
@@ -9990,6 +10015,39 @@ impl TriageFarm {
     fn has_a_trace_of_the_start(&self) -> bool {
         self.worktree().exists() || self.has_branch(BRANCH)
     }
+
+    /// From here on the remote takes each connection of the clone and never answers.
+    fn silence_the_remote(&self) {
+        let pids = self.data.path().join("fetches");
+        let hangs = format!("echo $$ >> '{}'; exec sleep 60 #", pids.display());
+        let set = ["config", "remote.origin.uploadpack", &hangs];
+        git(self.clone.path(), &set);
+    }
+
+    fn pids_of_fetches(&self) -> Vec<Value> {
+        let pids = std::fs::read_to_string(self.data.path().join("fetches"));
+        let pids = pids.unwrap_or_default();
+        pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plant_whose_fetch_never_answers_ends_in_a_notice() {
+    let mut farm = TriageFarm::waits_to("work").await;
+    farm.kill_the_factory();
+    farm.silence_the_remote();
+    let scenario = in_line("work", &[], &START_WRITES);
+    farm.host = Host::start_with_env(farm.data.path(), scenario, &[GIT_TIMEOUT]);
+    farm.stop_run(1).await;
+
+    farm.until_not_started(GIT_TIMED_OUT).await;
+
+    let fetches = Sleepers(farm.pids_of_fetches());
+    assert_eq!(fetches.0.len(), 1);
+    wait_for(|| !fetches.0.iter().any(is_alive)).await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    assert_eq!(farm.host.tracker_writes(), [""; 0]);
+    assert!(!farm.has_a_trace_of_the_start());
 }
 
 #[tokio::test]

@@ -1441,6 +1441,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - See Agent runner for when the host kills, what a kill reaches, and the background processes no kill reaches.
 - See Pipeline for how the app survives a Stop or Pause, and for a setup stopped in flight.
+- A `git` command of the host that talks to a remote, a fetch or an `ls-remote`, has 5 minutes to answer, since the first fetch of a stale clone can be slow. After that the host kills it with its child processes, and it fails with an error that names git and the limit. A run start that fails this way is taken back like any other: the dialog shows the error, or the "not started" Notice of a waiting Plant does. A `git` command that stays in the clone has no limit. See Polling for the limit of `gh` and `az`.
 
 ### Factory restart
 
@@ -1850,6 +1851,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
 | Time limit of a `gh` or `az` call | 60 seconds | Tests reach the limit without waiting 60 seconds. A dev with a very large tracker allows a longer read. |
+| Time limit of a `git` command that talks to a remote | 5 minutes | Tests reach the limit without waiting 5 minutes. A dev with a very large repository allows a longer fetch. |
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 

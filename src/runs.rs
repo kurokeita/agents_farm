@@ -25,6 +25,7 @@ use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
     AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, refuse, run_command,
+    run_git_remote,
 };
 use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
@@ -1230,8 +1231,8 @@ async fn cut_worktree(
             return git(clone_path, &["worktree", "add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
-        let list = ["-C", clone_path, "ls-remote", "origin", &on_remote];
-        if !run_command("git", &list).await?.is_empty() {
+        let list = ["ls-remote", "origin", &on_remote];
+        if !run_git_remote(clone_path, &list).await?.is_empty() {
             source = on_remote;
         }
     }
