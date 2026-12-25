@@ -597,14 +597,14 @@ function StartWork({
 	number: number;
 	/** Going false leaves an open dialog alone, with what the dev chose in it. */
 	offered: boolean;
-	onError: (error: string | undefined) => void;
+	onError: (error: string | undefined, startOf?: number) => void;
 }) {
 	const [asking, setAsking] = useState(false);
 	async function start(command: StartCommand, settings: RunSettings) {
 		setAsking(false);
 		onError(undefined);
 		const failure = await postCommand(project.id, number, command, settings);
-		if (failure) onError(`Start work failed. #${number}: ${failure}`);
+		if (failure) onError(`Start work failed. #${number}: ${failure}`, number);
 	}
 	return (
 		<>
@@ -645,7 +645,7 @@ export function DetailPane({
 	container: RefObject<HTMLElement | null>;
 	/** Of the last move or start. The caller holds it, since one can fail after the pane is closed. */
 	error: string | undefined;
-	onError: (error: string | undefined) => void;
+	onError: (error: string | undefined, startOf?: number) => void;
 	onMove: (number: number, action: MoveAction) => void;
 	onClose: () => void;
 }) {

@@ -1142,6 +1142,40 @@ test.each([
 });
 
 test.each([
+	["Start work", "working"],
+	["Plant", "ready-for-agent"],
+	["Move", "ready-for-agent"],
+] as const)("a new run ends the error of a start: %s", async (what, state) => {
+	loaded = () => Promise.reject(new Error("The factory has ended"));
+	const earlier: Run = { ...running, state: "finished" };
+	const plant = what === "Plant";
+	show(item({ state, owner: "mine" }), {
+		run: earlier,
+		path: plant ? "/projects/1" : undefined,
+	});
+	const press = (name: string | RegExp) =>
+		fireEvent.click(screen.getAllByRole("button", { name })[0]);
+	if (what === "Move") {
+		press("Move to… #7");
+		fireEvent.click(await screen.findByRole("menuitem", { name: "New" }));
+	} else {
+		if (plant) press("Seed bag · 1");
+		press(plant ? /^Plant.* #7$/ : what);
+		press("Start run");
+	}
+	const says = `${what} failed. #7: Could not reach the factory.`;
+	expect(await screen.findByText(says)).toBeVisible();
+	pollBrings({ runs: { "7": [{ ...earlier, lastEventAt: 9 }] } });
+	expect(screen.getByText(says)).toBeVisible();
+
+	const taken: Run = { ...running, id: earlier.id + 1 };
+	pollBrings({ runs: { "7": [taken, earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
+	pollBrings({ runs: { "7": [earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
+});
+
+test.each([
 	{ agentActive: true },
 	{ owner: "other" },
 	{ state: "drafted" },

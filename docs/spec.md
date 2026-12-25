@@ -590,6 +590,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A command never sets a local state. It issues a tracker write or a run start, and the work item settles where the next derivation puts it.
 - The work item shows as pending in the target state until that derivation.
 - A failed write returns the work item to where it was and shows the error.
+- The error of a Plant or Start work goes away once the work item has a newer run: the factory can take up a start whose answer never reached the page.
 - The host makes every tracker write of a command itself. No agent is involved.
 - See Work items and local state for the work items that take no command.
 - The dev gives commands in these places:

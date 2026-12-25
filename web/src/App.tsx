@@ -45,13 +45,20 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
 	const [commandErrors, setCommandErrors] = useState<
-		Record<number, string | undefined>
+		Record<number, { text?: string; startOf?: number; lastRun: number }>
 	>({});
 	const projectId = active?.id ?? 0;
-	const commandError = commandErrors[projectId];
+	const failed = commandErrors[projectId];
+	const commandError = failed?.text;
+	const lastRunOf = (number = 0) => poll?.runs[number]?.[0]?.id ?? 0;
 	// A command keeps the one it was sent with, so a late error reaches its own project.
-	const setCommandError = (error: string | undefined) =>
+	const setCommandError = (text: string | undefined, startOf?: number) => {
+		const error = { text, startOf, lastRun: lastRunOf(startOf) };
 		setCommandErrors((errors) => ({ ...errors, [projectId]: error }));
+	};
+	// The factory can take up a start whose answer never came, as after a restart.
+	if (failed && lastRunOf(failed.startOf) > failed.lastRun)
+		setCommandError(undefined);
 	// The seed bag and the detail pane show the error themselves, and one banner fits on the farm.
 	const commandFailed =
 		live &&
