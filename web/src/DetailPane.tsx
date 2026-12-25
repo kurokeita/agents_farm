@@ -154,6 +154,20 @@ const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
 	finished: [],
 };
 
+function runActions(run: Run, runs: Run[], inbox: InboxEntry[]): RunCommand[] {
+	const continues = inbox.some(
+		(entry) =>
+			entry.kind === "notice" &&
+			entry.run === run.id &&
+			entry.actions.includes("continue"),
+	);
+	const actions: RunCommand[] =
+		run.state === "paused" && continues
+			? ["continue", "stop"]
+			: RUN_ACTIONS[run.state];
+	return canSetUpAgain(run, runs) ? [...actions, "setup"] : actions;
+}
+
 /** A run that is paused at its setup has Retry stage for it. */
 function canSetUpAgain(run: Run, runs: Run[]) {
 	const newestWithApp = runs.find((r) => r.port !== null);
@@ -494,11 +508,7 @@ function PaneTabs({
 								) : (
 									<RunActions
 										run={run.id}
-										actions={
-											canSetUpAgain(run, runs)
-												? [...RUN_ACTIONS[run.state], "setup"]
-												: RUN_ACTIONS[run.state]
-										}
+										actions={runActions(run, runs, inbox)}
 										interrupted={run.interrupted}
 										note={latest ? note : undefined}
 										onNote={latest ? setNote : undefined}

@@ -113,6 +113,9 @@ impl AppState {
         // And for one from before the waiting line.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN requested_at INTEGER", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN note TEXT", []);
+        // And for one from before restart recovery.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN cut_branch TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN teardown_asked INTEGER", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,7 +142,7 @@ impl AppState {
             .expect("tie runs to their tracker");
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
             .expect("free the farmhands of paused runs");
-        let state = Arc::new(AppState {
+        Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,
             changes: broadcast::channel(16).0,
@@ -157,14 +160,16 @@ impl AppState {
             listeners: Mutex::default(),
             poll_interval,
             grace,
-        });
-        for project in state.list() {
+        })
+    }
+
+    pub fn start_polls(self: &Arc<Self>) {
+        for project in self.list() {
             match Tracker::of(&project) {
-                Some(tracker) => poll::start(&state, project.id, tracker),
+                Some(tracker) => poll::start(self, project.id, tracker),
                 None => eprintln!("project {} has an unreadable tracker URL", project.id),
             }
         }
-        state
     }
 
     /// Every row of a query that only a bug can make fail. `read` must not use the database.

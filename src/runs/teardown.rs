@@ -21,11 +21,9 @@ use super::{
 use crate::farmhands::Farmhand;
 use crate::inbox;
 use crate::poll;
-use crate::processes::kill_tree;
 use crate::projects::{AppState, Failure, refuse, run_command};
 use crate::stages::Stage;
 use crate::stream::Status;
-use crate::transcript::AgentFiles;
 use crate::work_items::WorkItem;
 
 /// The merges that a teardown was due for, by the pull requests of the work item. A `past` one was
@@ -202,6 +200,9 @@ impl AppState {
         if !run.needs_farmhand(Stage::Teardown) {
             return (None, None);
         }
+        if asked {
+            self.mark_teardown(run.id, true);
+        }
         let mut farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
         if let Ok(farmhand) = farmhand.try_recv() {
@@ -217,6 +218,15 @@ impl AppState {
         self.take_latest_teardown(run);
         let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
         (farmhand, agreed)
+    }
+
+    /// For a click that may have to wait for a farmhand: a restart finds the mark, but not the line.
+    pub(super) fn mark_teardown(&self, run: i64, asked: bool) {
+        let mark = "UPDATE runs SET teardown_asked = ?1 WHERE id = ?2";
+        let marked = self.db.lock().unwrap().execute(mark, params![asked, run]);
+        if let Err(e) = marked {
+            eprintln!("could not store the asked teardown of run {run}: {e}");
+        }
     }
 
     fn take_latest_teardown(&self, run: &mut Run) {
@@ -258,27 +268,26 @@ impl AppState {
     }
 }
 
-/// Before the first request. A teardown from before a restart would still delete its worktree, and
-/// nothing would keep a new run out of it.
-// shortcut: only teardowns, until the restart recovery ticket ends every agent that is left over.
-pub async fn end_left_over(state: &AppState) {
-    let last = "SELECT id, run_id, pid, pid_started FROM agents
-         WHERE stage = 'teardown' AND pid IS NOT NULL
-            AND id IN (SELECT MAX(id) FROM agents GROUP BY run_id)";
-    let last: Vec<(i64, i64, u32, String)> = state.rows(last, [], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-    });
-    for (agent, run, pid, started) in last {
-        if AgentFiles::of(state, run, agent).outcome.exists() {
-            continue;
-        }
-        kill_tree(pid, &started).await;
-        let Some(run) = state.run(run) else { continue };
-        let latest = state.last_working_run(run.project.id, run.number);
-        if run.worktree.exists() && latest.is_some_and(|latest| latest.id == run.id) {
-            let body = "The factory restarted before the teardown ended, so the worktree may be torn down in part.";
+/// After a restart that ended the teardown of the run.
+pub(super) fn report_cut_off(state: &AppState, run: i64) {
+    let Some(run) = state.run(run) else { return };
+    let latest = state.last_working_run(run.project.id, run.number);
+    if run.worktree.exists() && latest.is_some_and(|latest| latest.id == run.id) {
+        let body = "The factory restarted before the teardown ended, so the worktree may be torn down in part.";
+        state.report_teardown(&run, body);
+    }
+}
+
+/// After a restart. What the dev agreed to lose at the click can be out of date by now.
+pub(super) fn drop_waiting(state: &AppState) {
+    let waited = "SELECT id FROM runs WHERE teardown_asked";
+    let waited: Vec<i64> = state.rows(waited, [], |r| r.get(0));
+    for id in waited {
+        if let Some(run) = state.run(id).filter(|run| run.worktree.exists()) {
+            let body = "The factory restarted before the teardown began, and dropped it. Nothing was deleted.";
             state.report_teardown(&run, body);
         }
+        state.mark_teardown(id, false);
     }
 }
 
@@ -321,10 +330,20 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let known = merge
             .as_ref()
             .and_then(|m| state.known_merge(id, number, m));
-        if let (Some(item), Some(merge), None) = (item, merge, known) {
+        let due = known == Some(false);
+        // Every teardown that ends with its worktree there leaves a Notice, so a restart cut this off.
+        let cut_off = due && !noticed.contains(&number) && !state.is_partly_torn_down(run.id);
+        if let (Some(item), Some(merge)) = (item, merge)
+            && (known.is_none() || cut_off)
+        {
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 if state.claim_worktree(&run).is_err() {
+                    continue;
+                }
+                // Another teardown can have ended since the Notices were read.
+                if cut_off && state.teardown_notices(id).contains(&number) {
+                    state.end_chore(&run);
                     continue;
                 }
                 match state.store_merge(&run, &merge, false) {
@@ -342,7 +361,6 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 continue;
             }
         }
-        let due = known == Some(false);
         if (over || due) && !noticed.contains(&number) {
             state.report_teardown(
                 &run,

@@ -493,6 +493,25 @@ test("a Notice has no Retry stage while its run waits for a farmhand", () => {
 	expect(panel.getByRole("button", { name: "Stop" })).toBeVisible();
 });
 
+test("a Notice before a stage that never began offers Continue, but not while its run waits", async () => {
+	show([
+		{
+			...paused,
+			reason: "interrupted by a restart",
+			actions: ["continue", "stop"],
+		},
+	]);
+	const panel = within(openInbox(1));
+	expect(panel.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	fireEvent.click(panel.getByRole("button", { name: "Continue" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/continue", {}]]);
+
+	pollBrings({ runs: { "7": [{ ...running, state: "waiting" }] } });
+	expect(panel.queryByRole("button", { name: "Continue" })).toBeNull();
+	expect(panel.getByRole("button", { name: "Stop" })).toBeVisible();
+});
+
 test("a refused Notice button shows why", async () => {
 	fetchMock.mockResolvedValueOnce(
 		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),

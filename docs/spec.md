@@ -1386,13 +1386,17 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Factory restart
 
 - Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
-- **Orphans:** at startup the host kills any agent left from before the restart, by the kill rule in Agent runner.
-- **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent.
+- **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
+- **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent. In Review it starts only the reviewers that were not done.
 - **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: a run the dev paused takes Resume, and every other paused run takes Retry stage.
+- **A last stage that finished while the factory was down:** there is no next stage to continue with, so the run finishes with its usual Notice.
+- **A stage that failed or was blocked while the factory was down:** the run comes up paused with the Notice of that outcome.
+- **A run between two stages,** such as one whose next stage still waited for a farmhand: it also comes up paused with Continue.
 - **A Question that was open:** its inbox entry is closed as lost and the run comes up paused. Retry stage resumes that agent's session, as above.
 - **Setup that was in flight:** the app may have died with it. The run comes up paused, and Retry stage reruns setup.
-- **The waiting line:** its entries start as farmhands free up, because the dev already asked for each of them. Runs that were in flight still come up paused.
-- **A merge first seen after a restart:** the clean teardown still runs unasked.
+- **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A waiting Plant that was cut off in the middle of its start starts again, and its own claim does not count as someone else's.
+- **A clicked Tear down that waited for a farmhand:** the restart drops it and deletes nothing. The teardown Notice says so and offers Tear down.
+- **A merge first seen after a restart:** the clean teardown still runs unasked. So does an unasked teardown that waited for a farmhand at the restart.
 - What the factory stores to make this possible is in Backend.
 
 ### Worktree setup
@@ -1544,7 +1548,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request of a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
-| A teardown fails, cannot start, is stopped by the dev, or leaves the worktree folder | teardown due | the error, or which of these happened | Tear down | the worktree is gone |
+| A teardown fails, cannot start, is stopped by the dev, is ended or dropped by a factory restart, or leaves the worktree folder | teardown due | the error, or which of these happened | Tear down | the worktree is gone |
 | A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
@@ -1644,7 +1648,8 @@ The SQLite file holds:
 - The farmhand limit, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
-- The waiting line, with the request time and the run settings of each entry.
+- The waiting line, with the request time and the run settings of each entry. For a waiting Plant also how far its start came: the branch it cut and its claim.
+- Whether the dev asked for a teardown that waits or runs.
 - Open inbox entries. See Inbox.
 - Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
 
@@ -1705,7 +1710,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
-- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. When no farmhand is free, `/retry` returns once the run waits. `/stop` on a waiting Plant is the un-plant. A run in the wrong state for the action answers 409, and so does `/pause` on a waiting Plant.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop`, `/retry` and `/continue`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. `/continue` does the same as `/retry`, for a run whose Notice has the action `continue`. When no farmhand is free, `/retry` returns once the run waits. `/stop` on a waiting Plant is the un-plant. A run in the wrong state for the action answers 409, and so does `/pause` on a waiting Plant.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 

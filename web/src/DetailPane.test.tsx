@@ -17,7 +17,13 @@ import {
 	runSettings,
 	widgets,
 } from "./fixtures";
-import { type Poll, type Run, useFarm, type WorkItem } from "./store";
+import {
+	type NoticeEntry,
+	type Poll,
+	type Run,
+	useFarm,
+	type WorkItem,
+} from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
 const url = "https://github.com/acme/widgets/issues/7";
@@ -905,6 +911,48 @@ test("a run the dev paused offers Resume, and one that failed offers Retry stage
 	becomes("paused");
 	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
 	expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
+});
+
+test("a run bar offers Continue in place of Retry stage when the run's Notice does", async () => {
+	show(item(), { run: { ...working, state: "paused" } });
+	const notice = (run: number, actions: NoticeEntry["actions"]) =>
+		act(() =>
+			useFarm.setState({
+				inbox: [
+					{
+						id: 5,
+						kind: "notice",
+						project: 1,
+						workItem: 7,
+						run,
+						stage: "implement",
+						agent: 5,
+						createdAt: 0,
+						title: "Run paused",
+						body: "",
+						reason: "interrupted by a restart",
+						actions,
+					},
+				],
+			}),
+		);
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	for (const [run, actions] of [
+		[3, ["retry", "stop"]],
+		[2, ["continue", "stop"]],
+	] as const) {
+		notice(run, [...actions]);
+		expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
+		expect(bar.queryByRole("button", { name: "Continue" })).toBeNull();
+	}
+
+	notice(3, ["continue", "stop"]);
+	expect(bar.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(bar.getByRole("button", { name: "Stop" })).toBeVisible();
+	fireEvent.click(bar.getByRole("button", { name: "Continue" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/continue", {}]]);
 });
 
 test("a waiting run says so, offers Pause and Stop, and still takes feedback", async () => {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -32,6 +32,7 @@ use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, State as LocalState, WorkItem};
 
+pub mod restart;
 pub mod teardown;
 
 /// The prompt of an agent that goes on in the session of the one before.
@@ -54,7 +55,9 @@ pub const TABLES: &str = "
         run_settings TEXT,
         port INTEGER,
         requested_at INTEGER,
-        note TEXT
+        note TEXT,
+        cut_branch TEXT,
+        teardown_asked INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -508,6 +511,7 @@ impl AppState {
     }
 
     fn end_chore(&self, run: &Run) {
+        self.mark_teardown(run.id, false);
         self.chores.lock().unwrap().remove(&run.of());
         poll::refresh(self, run.project.id);
     }
@@ -669,6 +673,30 @@ impl AppState {
                 return Ok(port.into());
             }
         }
+    }
+
+    /// Stores what a start is about to do on the run that waited for it, before it does so. Without
+    /// that run there is nowhere to store it.
+    fn remember_start(
+        &self,
+        waited: Option<i64>,
+        column: &str,
+        value: impl ToSql,
+    ) -> rusqlite::Result<()> {
+        let sql = format!("UPDATE runs SET {column} = ?1 WHERE id = ?2");
+        self.db
+            .lock()
+            .unwrap()
+            .execute(&sql, params![value, waited])?;
+        Ok(())
+    }
+
+    /// How far a start of the run came that a restart cut off: the branch of the worktree that it cut,
+    /// and whether it claimed the work item.
+    fn cut_off_start(&self, waited: Option<i64>) -> (Option<String>, bool) {
+        let start = "SELECT cut_branch, claimed FROM runs WHERE id = ?1";
+        let start = self.rows(start, [waited], |r| Ok((r.get(0)?, r.get(1)?)));
+        start.into_iter().next().unwrap_or_default()
     }
 
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
@@ -982,7 +1010,7 @@ impl AppState {
     fn pause_run(
         self: &Arc<Self>,
         run: &Run,
-        notice: Option<(Status, &str)>,
+        notice: Option<(&str, &str)>,
     ) -> rusqlite::Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -990,8 +1018,10 @@ impl AppState {
         tx.execute("UPDATE runs SET state = 'paused' WHERE id = ?1", [run.id])?;
         tx.execute(PAUSED_HOLD_NO_FARMHAND, [])?;
         if let Some((reason, body)) = notice {
+            // A Stop that a restart cut off leaves the Notice of the pause before it.
+            inbox::delete_notices_of(&tx, run.id)?;
             let asker = run.asker(run.agents[0].id);
-            inbox::insert_notice(&tx, &asker, reason.name(), body)?;
+            inbox::insert_notice(&tx, &asker, reason, body)?;
         }
         tx.commit()?;
         drop(db);
@@ -1352,10 +1382,14 @@ async fn prepare_run(
     let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
+    let (cut_branch, claimed) = state.cut_off_start(start.waited);
+    let is_ours = |item: &WorkItem| claimed && item.owner == Owner::Mine;
     let read_startable = async || {
         let item = tracker.read_one(number, on_board).await.map_err(failed)?;
         let why = match item {
-            Some(item) if item.can_start(triages) => return Ok(item),
+            Some(item) if item.can_start(triages) || is_ours(&item) && item.can_start(false) => {
+                return Ok(item);
+            }
             Some(item) if item.is_done() => ": it is done",
             Some(item) if item.owner == Owner::Other => ": it is assigned to someone else",
             Some(_) => " in its present state",
@@ -1372,7 +1406,13 @@ async fn prepare_run(
     } else {
         state.last_working_run(project.id, number)
     };
-    let kept = !triages && worktree.exists();
+    if let Some(branch) = &cut_branch
+        && earlier.is_none()
+        && worktree.exists()
+    {
+        undo_cut(&project.clone_path, &worktree, Some(branch)).await;
+    }
+    let kept = !triages && cut_branch.is_none() && worktree.exists();
     if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
         let path = worktree.display();
         let message = format!(
@@ -1413,6 +1453,9 @@ async fn prepare_run(
     let new_branch = if kept {
         false
     } else {
+        state
+            .remember_start(start.waited, "cut_branch", branch)
+            .map_err(not_stored)?;
         cut_worktree(&project.clone_path, &worktree, branch, earlier.is_some())
             .await
             .map_err(failed)?
@@ -1421,8 +1464,14 @@ async fn prepare_run(
     let started = async {
         // Again, since the fetch before the cut can take long enough for someone to take the item.
         item = read_startable().await?;
-        let writes = tracker.start_writes(&item, triages, &mut written);
-        writes.await.map_err(failed)?;
+        if item.owner == Owner::Unassigned {
+            state
+                .remember_start(start.waited, "claimed", true)
+                .map_err(not_stored)?;
+        }
+        let wrote = tracker.start_writes(&item, triages, &mut written).await;
+        written.claimed |= is_ours(&item);
+        wrote.map_err(failed)?;
         let id = state
             .add_run(
                 &project,
@@ -1679,33 +1728,14 @@ async fn run_stages(
         outcome.status,
         Status::Failed | Status::Blocked | Status::MissingSkill
     );
-    let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
+    let notice = ended_badly.then_some((outcome.status.name(), outcome.summary.as_str()));
     let result = if stopped {
         stop_run(&state, &run, notice).await
-    } else {
+    } else if outcome.status == Status::Done {
         // A stage that got done before the dev's Pause reached it goes on.
-        let stored = if outcome.status == Status::Done {
-            match wind_up(&state, &run, false).await {
-                Ok(()) => {
-                    let summary = run.branch.is_some().then_some(&*outcome.summary);
-                    state.end_run(&run, "finished", summary)
-                }
-                Err(e) => {
-                    let summary = &outcome.summary;
-                    let e = format!(
-                        "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
-                    );
-                    // The prompt of a retry reads it from here.
-                    let file = AgentFiles::of(&state, run.id, run.agents[0].id).outcome;
-                    if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
-                        eprintln!("could not write the outcome of run {}: {e}", run.id);
-                    }
-                    state.pause_run(&run, Some((Status::Failed, &e)))
-                }
-            }
-        } else {
-            state.pause_run(&run, notice)
-        };
+        finish(&state, &run, &outcome).await
+    } else {
+        let stored = state.pause_run(&run, notice);
         stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
     };
     if let Err(e) = &result {
@@ -1717,12 +1747,35 @@ async fn run_stages(
     }
 }
 
+/// Ends a run whose last stage got done.
+async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(), String> {
+    let stored = match wind_up(state, run, false).await {
+        Ok(()) => {
+            let summary = run.branch.is_some().then_some(&*outcome.summary);
+            state.end_run(run, "finished", summary)
+        }
+        Err(e) => {
+            let summary = &outcome.summary;
+            let e = format!(
+                "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
+            );
+            // The prompt of a retry reads it from here.
+            let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
+            if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
+                eprintln!("could not write the outcome of run {}: {e}", run.id);
+            }
+            state.pause_run(run, Some((Status::Failed.name(), &e)))
+        }
+    };
+    stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
+}
+
 /// An error leaves the run paused, so it still remembers a claim that was not released. `notice` is
 /// for that case.
 async fn stop_run(
     state: &Arc<AppState>,
     run: &Run,
-    notice: Option<(Status, &str)>,
+    notice: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let ended = wind_up(state, run, true).await;
     let stored = match &ended {
@@ -1853,16 +1906,18 @@ pub async fn retry(
         go_on(&state, id, farmhand)?;
     } else {
         poll::refresh(&state, run.project.id);
-        tokio::spawn(async move {
-            // Nobody gives one to a run that the dev took out of the line.
-            if let Ok(farmhand) = farmhand.await
-                && let Err((_, Json(e))) = go_on(&state, id, farmhand)
-            {
-                eprintln!("could not go on with run {id}: {e}");
-            }
-        });
+        tokio::spawn(go_on_from_line(state, id, farmhand));
     }
     Ok(Json(json!({})))
+}
+
+async fn go_on_from_line(state: Arc<AppState>, id: i64, farmhand: oneshot::Receiver<Farmhand>) {
+    // Nobody gives one to a run that the dev took out of the line.
+    if let Ok(farmhand) = farmhand.await
+        && let Err((_, Json(e))) = go_on(&state, id, farmhand)
+    {
+        eprintln!("could not go on with run {id}: {e}");
+    }
 }
 
 /// The end of a run's wait for its Resume or Retry stage. A failure puts it back to paused.

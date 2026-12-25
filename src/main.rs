@@ -43,7 +43,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
-use runs::teardown;
+use runs::{restart, teardown};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -162,7 +162,7 @@ async fn main() {
         config.grace,
         max_farmhands,
     );
-    teardown::end_left_over(&state).await;
+    restart::recover(&state).await;
     tokio::spawn(tracker_writes::watch(state.changes.clone()));
     let app = Router::new()
         .route(
@@ -217,6 +217,7 @@ async fn main() {
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))
         .route("/api/runs/{id}/retry", post(runs::retry))
+        .route("/api/runs/{id}/continue", post(runs::retry))
         .route("/api/runs/{id}/setup", post(runs::set_up_again))
         .route("/api/runs/{id}/feedback", post(feedback::send))
         .route("/api/agents/{agent}/transcript", get(transcript::load))

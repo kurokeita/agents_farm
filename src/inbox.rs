@@ -89,14 +89,17 @@ enum KindFields {
 
 pub const RUN_FINISHED: &str = "run finished";
 pub const SETUP_FAILED: &str = "setup failed";
+pub const INTERRUPTED: &str = "interrupted by a restart";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
 
-/// The commands a Notice offers as buttons, or `dismiss` when it just informs.
-fn actions(reason: &str) -> &'static [&'static str] {
+/// The commands a Notice offers as buttons, or `dismiss` when it just informs. `continues` is before a
+/// stage that never began.
+fn actions(reason: &str, continues: bool) -> &'static [&'static str] {
     match reason {
-        "failed" | "blocked" | "missing skill" => &["retry", "stop"],
+        INTERRUPTED if continues => &["continue", "stop"],
+        "failed" | "blocked" | "missing skill" | INTERRUPTED => &["retry", "stop"],
         RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
@@ -218,13 +221,15 @@ impl AppState {
     pub fn inbox(&self) -> Vec<Entry> {
         self.rows(
             "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
-                    title, body, options, multi_select, reason
+                    title, body, options, multi_select, reason,
+                    EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id
+                        AND a.unread_prompt IS NOT NULL AND a.interrupted IS NULL)
              FROM inbox ORDER BY id",
             [],
             |r| {
                 let kind_fields = match r.get::<_, Option<String>>(12)? {
                     Some(reason) => KindFields::Notice {
-                        actions: actions(&reason),
+                        actions: actions(&reason, r.get(13)?),
                         reason,
                     },
                     None => KindFields::Question {
