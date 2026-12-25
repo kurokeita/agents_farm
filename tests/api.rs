@@ -6959,6 +6959,32 @@ async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alon
 }
 
 #[tokio::test]
+async fn retry_stage_without_the_worktree_folder_names_the_folder() {
+    let failed = json!({"verify": {"outcome": {"status": "failed", "summary": "No."}}});
+    for farm in [
+        TriageFarm::held(failed).await,
+        TriageFarm::with_setup("script", "exit 1", json!({})).await,
+    ] {
+        assert_eq!(farm.work().await.0, 200);
+        farm.until_run_is("paused").await;
+        let first = farm.inbox_of(1).await[0]["id"].clone();
+        let folder = farm.worktree().canonicalize().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+        let raised = |s: &Value| s["inbox"][0]["id"].is_i64() && s["inbox"][0]["id"] != first;
+        let snapshot = snapshot_until(&farm.host, raised).await;
+        let body = snapshot["inbox"][0]["body"].as_str().unwrap();
+        assert!(
+            body.contains("worktree folder of this run is gone"),
+            "{body}"
+        );
+        assert!(body.contains(folder.to_str().unwrap()), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn git_refuses_a_branch_that_another_worktree_has_checked_out() {
     let farm = TriageFarm::stopped().await;
     std::fs::remove_dir_all(farm.worktree()).unwrap();
