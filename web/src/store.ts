@@ -66,7 +66,7 @@ export type Run = {
 	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
-	/** Where the run's app listens, or null when its worktree has no setup. */
+	/** Where the run's app listens, or null when its worktree has no setup or is gone. */
 	port: number | null;
 	/** What the dev sent and no agent has read, oldest first. */
 	feedback: string[];

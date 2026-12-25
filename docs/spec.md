@@ -1646,7 +1646,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
-- A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry.
+- A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry or is gone.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
 - Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way or when a teardown skill finds no free farmhand.
 - The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`, and `commits`, those missing from the remote. It answers 502 when the host cannot check.
