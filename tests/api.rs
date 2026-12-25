@@ -2398,7 +2398,7 @@ async fn a_clicked_teardown_that_waited_keeps_work_that_came_since_the_click() {
     farm.stop_run(2).await;
 
     let work_comes_in = async {
-        for n in 0.. {
+        for n in 0..=u32::MAX {
             std::fs::write(farm.worktree().join(format!("new-{n}.md")), "mine").unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
