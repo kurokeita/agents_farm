@@ -60,9 +60,11 @@ pub struct CriterionResult {
 }
 
 impl CriterionResult {
+    /// On one line, since the text of a work item could otherwise read as a prompt's own.
     pub fn line(&self) -> String {
         let reason = self.reason.as_deref().unwrap_or("no reason given");
-        format!("- {}: {reason}\n", self.criterion)
+        let line = format!("- {}: {reason}", self.criterion);
+        line.split_whitespace().collect::<Vec<_>>().join(" ") + "\n"
     }
 }
 

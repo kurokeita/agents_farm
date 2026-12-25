@@ -589,7 +589,7 @@ pub fn outcome_request(stage: Stage, file: &Path) -> String {
             "\n- fixes: a list with one object per finding you were given: `finding`, its number; `fixed`, true or false; and `reason`, what you changed or why you did not."
         }
         Stage::BrowserCheck | Stage::FinalBrowserCheck => {
-            "\n- criteria: a list with one object per acceptance criterion: `criterion`, its text; `passed`, true or false, as your last check of it showed; and `reason`, what you saw."
+            "\n- criteria: a list with one object per acceptance criterion: `criterion`, its text; `passed`, true or false, as your last check of it showed; and `reason`, what you saw. Leave out a criterion that you could not check, and then end blocked and say why in the summary."
         }
         _ => "",
     };

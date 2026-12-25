@@ -1070,7 +1070,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - Structured extras exist only where the host or a later stage reads them.
 - A finding has a title, a file, a line or null, and a body. The Judge adds a score, a verdict (confirmed, refuted or unchecked) and a reason. The Judge and Fix refer to a finding by its place in the Judge's list, from 1.
 - A result of Fix names its finding and says whether it is fixed, with a reason.
-- A result of a browser check holds the text of its criterion and says whether it passed, with a reason. A done browser check without any result counts as failed, and so does one with a result that the host cannot read.
+- A result of a browser check holds the text of its criterion and says whether it passed, with a reason. A done browser check without any result counts as failed, and so does one with a result that the host cannot read. A criterion that the agent could not check has no result, and the check ends blocked with the reason in its summary.
 - Summary gets the results of the last browser check of the run, not those of the one before it.
 
 | Stage | Extras |

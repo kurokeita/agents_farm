@@ -6947,8 +6947,9 @@ async fn browser_checks_come_after_implement_and_on_the_final_code() {
 #[tokio::test]
 async fn a_browser_check_goes_on_only_when_every_criterion_holds() {
     let holds = criterion("It opens", true, "It opened.");
-    let fails = criterion("It closes", false, "Escape does nothing.");
+    let fails = criterion("It\n\ncloses", false, "Escape does\nnothing.");
     let unreadable = json!({"criterion": "It closes", "passed": "no"});
+    let unchecked = json!({"criterion": "It closes", "passed": null});
     let still_fails = "- It closes: Escape does nothing.";
     for (stage, status, criteria, reason, body) in [
         (
@@ -6992,6 +6993,13 @@ async fn a_browser_check_goes_on_only_when_every_criterion_holds() {
             json!([holds, unreadable]),
             "failed",
             "is not valid",
+        ),
+        (
+            "browser-check",
+            "blocked",
+            json!([unchecked]),
+            "blocked",
+            "What the check found.",
         ),
     ] {
         let outcome = browser_outcome(status, criteria);

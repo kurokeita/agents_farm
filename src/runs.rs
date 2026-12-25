@@ -1994,7 +1994,11 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
         // may use the names for something else.
         if let Some(fields) = written.as_object_mut() {
             fields.remove("findings");
-            if !stage.is_browser_check() {
+            // A check that could not check anything has a reason to show, which a bad entry must not hide.
+            let readable = |c: &Value| Vec::<CriterionResult>::deserialize(c).is_ok();
+            let is_done = fields.get("status") == Some(&json!(Status::Done));
+            let needed = is_done || fields.get("criteria").is_some_and(readable);
+            if !stage.is_browser_check() || !needed {
                 fields.remove("criteria");
             }
         }
