@@ -6562,10 +6562,13 @@ async fn a_stash_in_a_submodule_keeps_the_worktree() {
 #[tokio::test]
 async fn a_file_that_git_settings_hide_in_a_submodule_keeps_the_worktree() {
     let work = |library: &Path| {
-        git(library, &["config", "status.showUntrackedFiles", "no"]);
+        let worktree = library.parent().unwrap();
+        git(worktree, &["mv", "library", "a|w b;$(c)"]);
+        let library = worktree.join("a|w b;$(c)");
+        git(&library, &["config", "status.showUntrackedFiles", "no"]);
         std::fs::write(library.join("notes.md"), "mine").unwrap();
     };
-    a_submodule_keeps_its_worktree(work, "library: ?? notes.md").await;
+    a_submodule_keeps_its_worktree(work, "a|w b;$(c): ?? notes.md").await;
 }
 
 #[tokio::test]

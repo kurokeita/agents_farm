@@ -446,7 +446,8 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let mut uncommitted = lines(run_command("git", &own).await?);
     let in_submodule = format!(
         "changed=$(git {status}) || exit
-        test -z \"$changed\" || printf '%s\\n' \"$changed\" | sed \"s|^|$displaypath: |\""
+        test -z \"$changed\" || printf '%s\\n' \"$changed\" |
+            while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
     Ok(Unsaved {
