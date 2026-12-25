@@ -3838,6 +3838,9 @@ async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
 
     assert_eq!(farm.worktrees(), 0);
     assert!(!farm.has_branch(BRANCH));
+    farm.inbox_of(0).await;
+    let poll = poll_until(&farm.host, |_| true).await;
+    assert_eq!(poll["runs"], json!({}), "the dialog has the error");
 
     std::fs::remove_file(&hook).unwrap();
     git(farm.clone.path(), &["branch", BRANCH]);
@@ -8903,10 +8906,14 @@ async fn an_unfinished_run_under_an_earlier_tracker_url_blocks_a_removal_too() {
 #[tokio::test]
 async fn a_removal_is_refused_while_a_move_or_a_run_start_is_on_its_way() {
     let farm = TriageFarm::held(json!({})).await;
-    let moving = format!("#{TRIAGED} is being moved");
-    let starting = format!("a run on #{TRIAGED} is starting");
-    let blocks = async |reason: &str| {
-        farm.removal_is_blocked_by(&[reason]).await;
+    let moving = [format!("#{TRIAGED} is being moved")];
+    let starting = [
+        format!("a run on #{TRIAGED} is starting"),
+        format!("#{TRIAGED} has an unfinished run"),
+    ];
+    let blocks = async |reasons: &[String]| {
+        let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
+        farm.removal_is_blocked_by(&reasons).await;
         farm.host.let_gh_go();
     };
 
@@ -9813,6 +9820,43 @@ async fn a_waiting_plant_cut_off_after_its_claim_is_taken_back_and_starts_afresh
 }
 
 #[tokio::test]
+async fn a_plant_with_a_free_farmhand_that_is_cut_off_is_taken_back_and_starts_afresh() {
+    for (command, stage, labels, writes) in [
+        ("triage", "triage", vec![], vec![RELEASE, CLAIM]),
+        (
+            "work",
+            "verify",
+            vec!["ready-for-agent"],
+            vec![RELEASE, RETAG, CLAIM, UNREADY],
+        ),
+    ] {
+        let live = json!({"until": "/never"});
+        let scenario = triage_scenario(facts(&labels, &[]), &START_WRITES, live);
+        let farm = TriageFarm::start(&scenario).await;
+        farm.host.hang_after("gh", "--add-assignee");
+        let settings = run_settings();
+        tokio::select! {
+            answer = farm.start_run(command, &settings) => panic!("{answer:?}"),
+            () = wait_for(|| farm.host.tracker_writes() == [CLAIM]) => {}
+        }
+        let poll = poll_until(&farm.host, |_| true).await;
+        assert_eq!(item(&poll, TRIAGED).unwrap()["pending"], true);
+        assert_eq!(poll["runs"], json!({}), "it waits for no farmhand");
+
+        let farm = farm.restarted(scenario);
+
+        farm.until_run_is_at("running", stage).await;
+        farm.until_agents_started(1).await;
+        farm.inbox_of(0).await;
+        assert_eq!(farm.host.tracker_writes(), writes);
+        assert_eq!(farm.worktrees(), 1);
+        farm.stop_run(1).await;
+        let writes = farm.host.tracker_writes();
+        assert_eq!(writes[writes.len() - 1], RELEASE, "the claim is its own");
+    }
+}
+
+#[tokio::test]
 async fn an_un_plant_takes_back_what_a_cut_off_start_left_on_its_own_tracker_or_says_why_not() {
     let farm = TriageFarm::hangs_after_the_claim("work").await;
     let farm = farm.restarted(in_line("work", &["kurokeita"], &[]));
@@ -9939,18 +9983,17 @@ async fn a_cut_off_start_on_azure_devops_gives_back_the_owner_the_state_and_the_
     let taken = with_rev(azure_seed("New", "ready-for-agent", "octocat"), 6);
     let scenario = |now: &Value, writes: &[Value]| azure_run_scenario(now, writes, &json!({}));
     let mut runs = AzureRuns::start(scenario(&seed, &[])).await;
-    let waits = "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url)
-         VALUES (1, 1, 'verify', 'waiting', 0, ?1)";
-    let db = rusqlite::Connection::open(runs.farm.data.path().join("agents_farm.sqlite"));
-    db.unwrap().execute(waits, [AZURE_URL]).unwrap();
-    runs.restart_without_a_tracker();
     runs.farm.host.hang_after("az", "--resource batch");
     let writes = [
         az_update(&CLAIM_AND_COMMIT, &claimed),
         az_patch(4, &[set_tags("")], 200, &json!({})),
     ];
     runs.farm.host.script(&scenario(&seed, &writes));
-    wait_for(|| runs.writes().len() == 2).await;
+    let settings = run_settings();
+    tokio::select! {
+        answer = runs.command("work", &settings) => panic!("{answer:?}"),
+        () = wait_for(|| runs.writes().len() == 2) => {}
+    }
 
     runs.restart_without_a_tracker();
     runs.put("taken.json", &scenario(&taken, &[]));
