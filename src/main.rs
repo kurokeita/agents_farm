@@ -26,6 +26,7 @@ mod plots;
 mod poll;
 mod processes;
 mod projects;
+mod review;
 mod run_settings;
 mod runs;
 mod setup;

@@ -17,9 +17,9 @@ const url = "https://github.com/acme/widgets/issues/7";
 const running: Run = {
 	id: 3,
 	stage: "triage",
-	stages: [{ stage: "triage", agent: 5 }],
+	stages: [{ stage: "triage", agents: [5] }],
+	reviewers: 0,
 	state: "running",
-	agent: 5,
 	interrupted: false,
 	lastEventAt: null,
 	port: null,
@@ -29,9 +29,15 @@ const working: Run = {
 	...running,
 	stage: "implement",
 	stages: [
-		{ stage: "verify", agent: 4 },
-		{ stage: "implement", agent: 5 },
+		{ stage: "verify", agents: [4] },
+		{ stage: "implement", agents: [5] },
 	],
+};
+const reviewing: Run = {
+	...working,
+	stage: "review",
+	stages: [...working.stages, { stage: "review", agents: [7, 8, 9] }],
+	reviewers: 3,
 };
 const pausedByDev: Run = { ...running, state: "paused", interrupted: true };
 
@@ -236,9 +242,9 @@ test("every run has a header, and only the latest is open until another is click
 	const old: Run = {
 		id: 2,
 		stage: "implement",
-		stages: [{ stage: "implement", agent: 4 }],
+		stages: [{ stage: "implement", agents: [4] }],
+		reviewers: 0,
 		state: "stopped",
-		agent: 4,
 		interrupted: false,
 		feedback: [],
 		lastEventAt: Date.now() - 3_600_000,
@@ -504,12 +510,12 @@ test("a working run's bar has its five stages, and only those it reached are pre
 const withApp: Run = {
 	...working,
 	port: 4711,
-	stages: [{ stage: "setup", agent: 3 }, ...working.stages],
+	stages: [{ stage: "setup", agents: [3] }, ...working.stages],
 };
 
 test("a run whose worktree was set up starts with a setup chip and links to its app", () => {
 	show(item({ state: "working" }), {
-		run: { ...withApp, stage: "setup", stages: [withApp.stages[0]], agent: 3 },
+		run: { ...withApp, stage: "setup", stages: [withApp.stages[0]] },
 	});
 	const app = screen.getByRole("link", { name: "app on port 4711" });
 	expect(app).toHaveAttribute("href", "http://localhost:4711");
@@ -604,8 +610,7 @@ test("Tear down waits for an unfinished run and for a teardown under way", () =>
 	const tornDown: Run = {
 		...withApp,
 		stage: "teardown",
-		stages: [...withApp.stages, { stage: "teardown", agent: 9 }],
-		agent: 9,
+		stages: [...withApp.stages, { stage: "teardown", agents: [9] }],
 	};
 	pollBrings({
 		runs: { "7": [tornDown] },
@@ -637,8 +642,7 @@ test("a stage's chip shows its transcript until the current stage's chip follows
 	const simplify: Run = {
 		...working,
 		stage: "simplify",
-		stages: [...working.stages, { stage: "simplify", agent: 6 }],
-		agent: 6,
+		stages: [...working.stages, { stage: "simplify", agents: [6] }],
 	};
 	pollBrings({ runs: { "7": [simplify] } });
 	expect(log()).toHaveTextContent("verify started");
@@ -651,8 +655,7 @@ test("a stage's chip shows its transcript until the current stage's chip follows
 				{
 					...simplify,
 					stage: "draft-pr",
-					stages: [...simplify.stages, { stage: "draft-pr", agent: 8 }],
-					agent: 8,
+					stages: [...simplify.stages, { stage: "draft-pr", agents: [8] }],
 				},
 			],
 		},
@@ -661,16 +664,75 @@ test("a stage's chip shows its transcript until the current stage's chip follows
 	expect(chip("draft-pr")).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a run with reviewers has a chip for Review, Judge and Fix too", () => {
+	show(item({ state: "working" }), { run: reviewing });
+	openTranscriptTab();
+	const bar = screen.getByRole("group", { name: "Run" });
+	const chips = [...bar.querySelectorAll(".chip")].map((c) => c.textContent);
+	expect(chips).toEqual([
+		"verify",
+		"implement",
+		"simplify",
+		"review",
+		"judge",
+		"fix",
+		"draft-pr",
+		"summary",
+	]);
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+
+	pollBrings({ runs: { "7": [{ ...reviewing, stage: "judge" }] } });
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+	pollBrings({ runs: { "7": [{ ...reviewing, stage: "fix" }] } });
+	expect(screen.getByRole("button", { name: "Interrupt now" })).toBeVisible();
+});
+
+test("a stage with several agents shows the one that is picked, also after a Resume", async () => {
+	show(item({ state: "working" }), { run: reviewing });
+	openTranscriptTab();
+	const shows = (agent: number) =>
+		waitFor(() =>
+			expect(fetchMock).toHaveBeenLastCalledWith(
+				`/api/agents/${agent}/transcript`,
+				undefined,
+			),
+		);
+	const picked = () =>
+		within(screen.getByRole("group", { name: "Reviewers" }))
+			.getAllByRole("button")
+			.map((button) => [button.textContent, button.ariaPressed]);
+	await shows(7);
+	expect(picked()).toEqual([
+		["Reviewer 1", "true"],
+		["Reviewer 2", "false"],
+		["Reviewer 3", "false"],
+	]);
+
+	fireEvent.click(screen.getByRole("button", { name: "Reviewer 3" }));
+	await shows(9);
+	expect(picked()[2]).toEqual(["Reviewer 3", "true"]);
+
+	const stages: Run["stages"] = [
+		...working.stages,
+		{ stage: "review", agents: [7, 10, 11] },
+	];
+	pollBrings({ runs: { "7": [{ ...reviewing, stages }] } });
+	await shows(11);
+
+	fireEvent.click(screen.getByRole("button", { name: "implement" }));
+	await shows(5);
+	expect(screen.queryByRole("group", { name: "Reviewers" })).toBeNull();
+});
+
 test("a chip of a closed run opens it at that stage", async () => {
 	const old: Run = {
 		...working,
 		id: 2,
 		state: "stopped",
 		stages: [
-			{ stage: "verify", agent: 1 },
-			{ stage: "implement", agent: 2 },
+			{ stage: "verify", agents: [1] },
+			{ stage: "implement", agents: [2] },
 		],
-		agent: 2,
 	};
 	show(item(), { run: running, older: [old] });
 	openTranscriptTab();
@@ -782,7 +844,7 @@ test("a paused run takes a note that outlives a look at another tab", async () =
 });
 
 test("the transcript tab has each run's own actions, and a note for the latest only", async () => {
-	const old: Run = { ...pausedByDev, id: 2, agent: 4 };
+	const old: Run = { ...pausedByDev, id: 2 };
 	show(item(), {
 		run: pausedByDev,
 		older: [old, { ...old, id: 1, state: "stopped" }],

@@ -40,8 +40,13 @@ function ago(since: number, now: number) {
 }
 
 function LastEvent({ run }: { run: Run }) {
-	const seen = useTranscript((s) => s.lastEvents[run.agent]);
-	const lastEventAt = Math.max(run.lastEventAt ?? 0, seen ?? 0);
+	const atStage = run.stages.find(({ stage }) => stage === run.stage);
+	const lastEventAt = useTranscript((s) =>
+		Math.max(
+			run.lastEventAt ?? 0,
+			...(atStage?.agents ?? []).map((agent) => s.lastEvents[agent] ?? 0),
+		),
+	);
 	const [, tick] = useState(0);
 	useEffect(() => {
 		const timer = setInterval(() => tick((n) => n + 1), 1000);
@@ -59,13 +64,20 @@ const RUN_STATES = {
 	finished: { label: "✔ FINISHED", chip: "passed" },
 };
 
-const WORKING_STAGES: Stage[] = [
-	"verify",
-	"implement",
-	"simplify",
-	"draft-pr",
-	"summary",
-];
+function workingStages({ stages, reviewers }: Run): Stage[] {
+	const reached = (chore: Stage) =>
+		stages.some(({ stage }) => stage === chore) ? [chore] : [];
+	return [
+		...reached("setup"),
+		"verify",
+		"implement",
+		"simplify",
+		...(reviewers > 0 ? (["review", "judge", "fix"] as const) : []),
+		"draft-pr",
+		"summary",
+		...reached("teardown"),
+	];
+}
 
 function StageChips({
 	run,
@@ -76,14 +88,8 @@ function StageChips({
 	shownStage: Stage | undefined;
 	onShow: (stage: Stage) => void;
 }) {
-	const reached = (chore: Stage) =>
-		run.stages.some(({ stage }) => stage === chore) ? [chore] : [];
-	const working: Stage[] = [
-		...reached("setup"),
-		...WORKING_STAGES,
-		...reached("teardown"),
-	];
-	const stages: Stage[] = run.stage === "triage" ? ["triage"] : working;
+	const stages: Stage[] =
+		run.stage === "triage" ? ["triage"] : workingStages(run);
 	return (
 		<div className="chips">
 			{stages.map((stage) => {
@@ -104,6 +110,32 @@ function StageChips({
 					</span>
 				);
 			})}
+		</div>
+	);
+}
+
+function Reviewers({
+	agents,
+	shown,
+	onShow,
+}: {
+	agents: number[];
+	shown: number;
+	onShow: (place: number) => void;
+}) {
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields
+		<div className="chips" role="group" aria-label="Reviewers">
+			{agents.map((agent, place) => (
+				<Button
+					key={agent}
+					className="chip"
+					aria-pressed={place === shown}
+					onClick={() => onShow(place)}
+				>
+					Reviewer {place + 1}
+				</Button>
+			))}
 		</div>
 	);
 }
@@ -314,9 +346,7 @@ function TranscriptList({ stage }: { stage: string }) {
 	);
 }
 
-type ShownStage = Pick<Run, "stage" | "agent">;
-
-function StageTranscript({ stage, agent }: ShownStage) {
+function StageTranscript({ stage, agent }: { stage: Stage; agent: number }) {
 	const status = useTranscript((s) =>
 		s.agent === agent ? s.status : "loading",
 	);
@@ -330,8 +360,13 @@ function StageTranscript({ stage, agent }: ShownStage) {
 	);
 }
 
-/** Undefined follows the latest run, a null run is none open, and no stage follows the run. */
-type Choice = { run: number | null; stage?: Stage } | undefined;
+/**
+ * Undefined follows the latest run, a null run is none open, and no stage follows the run. `place`
+ * is the agent's among those of the stage, since a Resume gives the place a new agent.
+ */
+type Choice = { run: number | null; stage?: Stage; place?: number } | undefined;
+
+type Shown = Run["stages"][number] & { place: number };
 
 function PaneTabs({
 	item,
@@ -345,7 +380,7 @@ function PaneTabs({
 	item?: WorkItem;
 	runs: Run[];
 	openRun?: Run;
-	shown?: ShownStage;
+	shown?: Shown;
 	onChoose: (choice: Choice) => void;
 	inbox: InboxEntry[];
 	missing: string;
@@ -415,8 +450,20 @@ function PaneTabs({
 									onNote={latest ? setNote : undefined}
 								/>
 							</div>
+							{open && shown && shown.agents.length > 1 && (
+								<Reviewers
+									agents={shown.agents}
+									shown={shown.place}
+									onShow={(place) =>
+										onChoose({ run: run.id, stage: shown.stage, place })
+									}
+								/>
+							)}
 							{open && shown && (
-								<StageTranscript stage={shown.stage} agent={shown.agent} />
+								<StageTranscript
+									stage={shown.stage}
+									agent={shown.agents[shown.place]}
+								/>
 							)}
 							{latest && (
 								<FeedbackBox run={run} draft={draft} onDraft={setDraft} />
@@ -496,9 +543,10 @@ export function DetailPane({
 	);
 	const [choice, setChoice] = useState<Choice>();
 	const openRun = choice ? runs.find((r) => r.id === choice.run) : runs[0];
-	const shown =
-		openRun?.stages.find((s) => s.stage === choice?.stage) ?? openRun;
-	const agent = shown?.agent;
+	const stage = choice?.stage ?? openRun?.stage;
+	const reached = openRun?.stages.find((s) => s.stage === stage);
+	const shown = reached && { ...reached, place: choice?.place ?? 0 };
+	const agent = shown?.agents[shown.place];
 	const port = runs.find((r) => r.port !== null)?.port;
 	useEffect(() => {
 		openTranscript(agent);

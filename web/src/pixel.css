@@ -710,7 +710,8 @@ button.chip {
 	box-shadow: 4px 4px 0 var(--ink);
 }
 
-.transcript .run-bar {
+.transcript .run-bar,
+.transcript > .chips {
 	flex-shrink: 0;
 	margin-bottom: 10px;
 }

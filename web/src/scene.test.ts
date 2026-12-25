@@ -106,9 +106,9 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	const run = (stage: Run["stage"], state: Run["state"]): Run => ({
 		id: 3,
 		stage,
-		stages: [{ stage, agent: 5 }],
+		stages: [{ stage, agents: [5] }],
+		reviewers: 3,
 		state,
-		agent: 5,
 		interrupted: false,
 		lastEventAt: null,
 		port: null,
@@ -117,9 +117,12 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	const views = plotViews(
 		{
 			status: "ok",
-			plots: [4, 7, 8, 9, 10],
+			plots: [4, 7, 8, 9, 10, 11, 12, 13],
 			worktrees: {},
 			runs: {
+				"11": [run("review", "running")],
+				"12": [run("judge", "running")],
+				"13": [run("fix", "running")],
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
@@ -132,6 +135,9 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				workItem(8, "working"),
 				workItem(9, "working"),
 				workItem(10, "drafted"),
+				workItem(11, "working"),
+				workItem(12, "working"),
+				workItem(13, "working"),
 			],
 		},
 		[],
@@ -142,6 +148,9 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		{ step: "verify", state: "Working · no agent" },
 		{ step: "verify", state: "Working · no agent" },
 		{ step: "drafted", state: "Drafted" },
+		{ step: "review" },
+		{ step: "judge" },
+		{ step: "fix" },
 	]);
 });
 

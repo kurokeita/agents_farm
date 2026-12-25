@@ -11,7 +11,8 @@
 // a Bash tool call has. "stuck" ignores the interrupt and a closed stdin. "run" is a shell command
 // that runs in the agent's folder just before the last line. "outcome" is written to the outcome
 // file that the prompt names. "stages" holds the same fields by stage name, and those of the stage
-// that the prompt names win; a resumed agent's prompt names none.
+// that the prompt names win; a resumed agent's prompt names none. "review-2" in "stages" is for the
+// second reviewer alone and wins over "review".
 // Feedback is echoed when it is read, as CLI 2.1.357 does: after an answer or just before the last
 // line, so in the same turn. With "late" the turn ends first, and the feedback gets a turn of its
 // own, whose result has the fields of "late", and with `null` that turn never ends. An interrupt
@@ -83,7 +84,9 @@ const nextLine = async () => {
 
 const prompt = String((await nextLine()).message?.content);
 const stage = prompt.match(/You are the (\S+) agent of a factory run/)?.[1];
-Object.assign(scenario, scenario.stages?.[stage]);
+const reviewer = prompt.match(/You are reviewer (\d+) of/)?.[1];
+const { stages } = scenario;
+Object.assign(scenario, stages?.[stage], stages?.[`${stage}-${reviewer}`]);
 for (const detached of scenario.children ? [false, true] : []) {
 	const child = spawn("sleep", ["60"], { detached, stdio: "ignore" });
 	child.unref();

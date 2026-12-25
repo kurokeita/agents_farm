@@ -281,7 +281,7 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<Strin
     let unsaved = unsaved_in(&run, &merged).await;
     let not_started = match unsaved {
         Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run) {
-            Ok(own) => return tear_down(&state, &run, own, false).await,
+            Ok(own) => return tear_down(&state, run, own, false).await,
             Err((_, Json(refusal))) => {
                 let why = refusal["error"].as_str().unwrap_or_default();
                 format!("the teardown could not start: {why}")
@@ -301,11 +301,12 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<Strin
 /// Takes the project's own teardown, or else the plain one, and ends the claim. `asked` is after the
 /// dev's click, which takes uncommitted work along. Unasked, a check has just found no unsaved work.
 async fn tear_down(
-    state: &AppState,
-    run: &Run,
+    state: &Arc<AppState>,
+    run: Run,
     own: Option<mpsc::UnboundedReceiver<Halt>>,
     asked: bool,
 ) {
+    let run = &Arc::new(run);
     poll::refresh(state, run.project.id);
     let (problem, halts) = if let Some(commands) = own {
         let (outcome, halts) = run_chore(state, run, commands).await;
@@ -480,6 +481,6 @@ pub async fn start(
     let own = state
         .start_own_teardown(&mut run)
         .inspect_err(|_| state.end_chore(&run))?;
-    tokio::spawn(async move { tear_down(&state, &run, own, true).await });
+    tokio::spawn(async move { tear_down(&state, run, own, true).await });
     Ok(Json(json!({})))
 }

@@ -52,6 +52,9 @@ export type Stage =
 	| "verify"
 	| "implement"
 	| "simplify"
+	| "review"
+	| "judge"
+	| "fix"
 	| "draft-pr"
 	| "summary"
 	| "teardown";
@@ -59,11 +62,12 @@ export type Stage =
 export type Run = {
 	id: number;
 	stage: Stage;
-	/** The stages the run has reached, in run order, each with its latest agent. */
-	stages: { stage: Stage; agent: number }[];
+	/** The stages the run has reached, in run order. Only Review can have several agents. */
+	stages: { stage: Stage; agents: number[] }[];
+	/** 0 leaves Review, Judge and Fix out. */
+	reviewers: number;
 	state: "running" | "paused" | "stopped" | "finished";
-	agent: number;
-	/** The dev's Pause or Stop ended the agent, so a paused run goes on with Resume. */
+	/** The dev's Pause or Stop ended an agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
 	/** Where the run's app listens, or null when its worktree has no setup or is gone. */

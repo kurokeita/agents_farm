@@ -116,7 +116,7 @@ function bedOf(farmhand: number): Place {
 
 function besidePlot(plot: number, rank: number): Place {
 	const { x, y } = plotAt(plot);
-	return { x: x - 11, y: y + 8 + (rank % 4) * 10 };
+	return { x: x - 11, y: y + 8 + (rank % 5) * 10 };
 }
 
 function shedDoor(limit: number): Place {

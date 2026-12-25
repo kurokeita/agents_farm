@@ -894,6 +894,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - Feedback belongs to the run.
 - When a stage has several agents, feedback goes only to the agent whose transcript the dev is viewing. See Farm view.
+- Until that is built, feedback sent during Review waits.
+- The Judge takes no feedback either, since it changes nothing. What the dev sends during Review or Judge goes to the stage after them: Fix, or Draft PR when there is nothing to fix.
 - With a live agent, feedback is one user message line on stdin:
 
 ```json
@@ -1020,7 +1022,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | 4 | Simplify | 1 | always |
 | 5 | Review | N in parallel, read-only | reviewer count above 0 |
 | 6 | Judge | 1, read-only | reviewer count above 0 |
-| 7 | Fix | 1 | reviewer count above 0 |
+| 7 | Fix | 1 | reviewer count above 0, and the Judge left something to fix |
 | 8 | Final browser check | 1 | browser checks on for this run |
 | 9 | Draft PR | 1 | always |
 | 10 | Summary | 1 | always |
@@ -1054,6 +1056,8 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 - See Agent runner for what every outcome file holds and Backend for the file's place.
 - Structured extras exist only where the host or a later stage reads them.
+- A finding has a title, a file, a line or null, and a body. The Judge adds a score, a verdict (confirmed, refuted or unchecked) and a reason. The Judge and Fix refer to a finding by its place in the Judge's list, from 1.
+- A result of Fix names its finding and says whether it is fixed, with a reason.
 
 | Stage | Extras |
 | - | - |
@@ -1069,10 +1073,15 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The reviewer count is the number of reviewers that run in parallel in one pass. There is no second pass after the fixes.
 - A reviewer count of 0 skips Review, Judge and Fix.
 - **Review:** each reviewer works alone and read-only. Its findings go into its own outcome file, which the host writes. See Agent runner.
+- Each reviewer invokes the CLI's own `/code-review` skill at high effort, on the changes of the run's branch. That the skill runs inline, live and headless and still ends with a structured outcome was tested once, on CLI 2.1.358, on a small change.
+- The CLI reads the skill's options, such as `--fix`, anywhere in the prompt. The host puts any that a summary or a note mentions in backticks, so that they stay text.
 - Review at the farmhand limit: see Run lifecycle.
 - **Judge:** one read-only agent. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code.
+- A Judge that leaves a finding at 50 or higher unchecked, or drops every finding, counts as failed.
 - **Fix:** one agent. It fixes each verified finding at 80 or higher, with one commit per finding.
-- Every other finding is parked for the summary, with its score and reason.
+- With nothing to fix there is no Fix stage: the run goes from Judge to Draft PR.
+- Every other finding is parked for the summary, with its score and reason. So is one that Fix left alone, with the reason that Fix gave.
+- The host derives the parked findings from the outcome files of Judge and Fix. Nothing else stores them.
 - The thresholds 50 and 80 are fixed in the code. They are not settings.
 - Parked findings feed the Fix dialog. See Rework.
 
@@ -1287,6 +1296,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
+- Until the waiting line is built, the reviewers that did not fit take over the farmhands of this run's own reviewers as those end.
+- The farmhands of a parallel stage stay with the run until the stage ends.
 - A rework run or a teardown skill's agent started at the limit waits in the same line. The line serves the oldest request first, whatever its kind.
 - Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant. A Waiting run has no Pause.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
@@ -1306,6 +1317,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The dev's choices are Retry stage or Stop.
 - Review is done if at least one reviewer is done. The Judge gets the findings that exist, and the summary says how many reviewers failed.
 - Review fails, and the run pauses, only when every reviewer fails.
+- Resume and Retry stage at Review start only the reviewers that are not done. A done one keeps its findings, a paused one goes on in its own session, and a failed one or one that never began starts fresh. When every reviewer failed, all start again.
 - A stage whose skill is missing pauses the run with the reason "missing skill". See Agent runner.
 - A browser stage ends blocked when nothing answers on the run's port. See Pipeline.
 
@@ -1330,6 +1342,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Pause and Stop
 
 - Pause and Stop are separate actions.
+- Both reach every live agent of the stage.
 - **Pause** interrupts the agent and leaves the run paused. The dev continues it with **Resume**.
 - Resume continues the paused agent's session with a short "continue" message and the dev's optional note, since that agent had not failed. A fresh agent after a Pause takes a Stop and a new Plant.
 - An agent that was paused before it showed anything may not have read its prompt. Resume then sends that whole prompt again, with the note added. It goes to a new session, unless the paused agent was itself a resumed one.
@@ -1630,7 +1643,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
-- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked on the same stage of the run before this one, the oldest first. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
+- The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked at the same place of the same stage of the run before this one, the oldest first. Only a parallel stage has more than one place, so a reviewer never gets the events of another. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading.
 - An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent`, `stage` and `line`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `thinking`, `tool-call`, `tool-result`, `activity` or `stage-end`, which carries the outcome.
 - `line` is the event's line in the stream log: 0 for `stage-start`, one past the last line for `stage-end`. The page uses it to drop events that the load already returned.
@@ -1671,7 +1684,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Removing a project stops its polling.
 - On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, latest `agent`, and `lastEventAt`, which is null when it has no stream log: its agent never started, or the log was deleted. They are there from the start, so a stored run's transcript opens before the first poll returns.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
 ### Refresh of one work item
@@ -1748,8 +1761,6 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - There is no factory-wide disk usage view in v1.
 
 **Unverified:** a size of 10 to 100 MB of stream logs per run is an estimate from local Claude session file sizes, not from a real factory run.
-
-**Unverified:** where parked findings are stored. Keeping outcome files covers both cases.
 
 ### What project removal deletes
 
@@ -2053,7 +2064,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix.
+- For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
@@ -2260,7 +2272,6 @@ The tracker research lists four more untested items that no rule in this spec re
 | - | - |
 | No Rust crate was checked for SQLite or server-sent events, and `rust-embed` was never run. | Backend |
 | Stream logs take 10 to 100 MB per run. | Backend |
-| Where parked findings are stored. | Backend |
 | The Vite development proxy does not buffer server-sent events. | Frontend stack |
 | The heartbeat watchdog recovers the stream through the Vite proxy in both failure modes. | Frontend stack |
 | An image request without a cookie fails on either tracker. | Frontend stack |

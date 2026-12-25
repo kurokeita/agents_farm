@@ -198,6 +198,7 @@ fn starting_defaults() -> Value {
 
 fn run_settings() -> Value {
     let mut settings = starting_defaults();
+    settings["reviewerCount"] = 0.into();
     settings["instructionFiles"] = json!([]);
     settings
 }
@@ -2495,9 +2496,9 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     let second = reqwest::get(format!("{}/api/agents/2/transcript", farm.host.base));
     let second: Value = second.await.unwrap().json().await.unwrap();
     let run = |id: i64, last_event_at: &Value| {
-        json!({"id": id, "stage": "triage", "state": "finished", "agent": id,
+        json!({"id": id, "stage": "triage", "state": "finished",
             "interrupted": false, "lastEventAt": last_event_at, "port": null, "feedback": [],
-            "stages": [{"stage": "triage", "agent": id}]})
+            "stages": [{"stage": "triage", "agents": [id]}], "reviewers": 0})
     };
     let runs = json!({TRIAGED.to_string():
         [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
@@ -2604,6 +2605,7 @@ async fn refresh_rereads_one_work_item_outside_the_polls() {
     assert!(answer["error"].as_str().unwrap().contains("unscripted"));
 }
 
+/// Of a run without reviewers.
 const STAGES: [&str; 5] = ["verify", "implement", "simplify", "draft-pr", "summary"];
 const PULL_REQUEST: &str = "https://github.com/kurokeita/agents_farm/pull/7";
 const BRANCH: &str = "feat/41-detail-pane-with-live-transcript";
@@ -2612,14 +2614,19 @@ const UNREADY: &str = "--remove-label ready-for-agent";
 /// A `claude` whose every stage ends done with a summary of its own. `stages` changes that.
 fn working(stages: Value) -> Value {
     let mut all = json!({});
-    for stage in ["setup", "teardown"].into_iter().chain(STAGES) {
+    for stage in ["setup", "fix", "teardown"].into_iter().chain(STAGES) {
         let summary = format!("What {stage} found.");
         all[stage] = json!({"outcome": {"status": "done", "summary": summary}});
     }
     all["draft-pr"]["outcome"]["pullRequest"] = PULL_REQUEST.into();
+    for stage in ["review", "judge"] {
+        all[stage] = found(json!([]));
+    }
     for (stage, fields) in stages.as_object().unwrap() {
         let fields = fields.as_object().unwrap().clone();
-        all[stage].as_object_mut().unwrap().extend(fields);
+        let all = all.as_object_mut().unwrap();
+        let stage = all.entry(stage).or_insert(json!({}));
+        stage.as_object_mut().unwrap().extend(fields);
     }
     json!({"result": {"structured_output": null}, "stages": all})
 }
@@ -2627,8 +2634,27 @@ fn working(stages: Value) -> Value {
 fn stage_list(count: i64) -> Value {
     let agents = STAGES.iter().zip(1..=count);
     agents
-        .map(|(stage, agent)| json!({"stage": stage, "agent": agent}))
+        .map(|(stage, agent)| json!({"stage": stage, "agents": [agent]}))
         .collect()
+}
+
+/// How a reviewer or the Judge ends.
+fn found(findings: Value) -> Value {
+    let outcome = json!({"status": "done", "summary": "Looked.", "findings": findings});
+    json!({"result": {"structured_output": outcome}})
+}
+
+fn finding(title: &str) -> Value {
+    let body = format!("{title} goes wrong.");
+    json!({"title": title, "file": "src/runs.rs", "line": 7, "body": body})
+}
+
+fn scored(title: &str, score: u8, verdict: &str) -> Value {
+    let mut finding = finding(title);
+    finding["score"] = score.into();
+    finding["verdict"] = verdict.into();
+    finding["reason"] = format!("Why {title} has {score}.").into();
+    finding
 }
 
 impl TriageFarm {
@@ -2643,6 +2669,24 @@ impl TriageFarm {
 
     async fn work(&self) -> (u16, Value) {
         self.start_run("work", &run_settings()).await
+    }
+
+    async fn work_with_reviewers(&self, count: u64) {
+        let mut settings = run_settings();
+        settings["reviewerCount"] = count.into();
+        let (status, body) = self.start_run("work", &settings).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    fn prompts_of(&self, stage: &str) -> Vec<String> {
+        let named = format!("You are the {stage} agent of a factory run");
+        let prompts = self.prompts().into_iter();
+        prompts.filter(|prompt| prompt.contains(&named)).collect()
+    }
+
+    async fn until_agents_started(&self, count: usize) {
+        wait_for(|| self.host.calls("stdin").len() >= count).await;
+        assert_eq!(self.host.calls("claude").len(), count);
     }
 
     /// Saving a project needs its github.com origin back for a moment.
@@ -2808,7 +2852,8 @@ async fn a_planted_work_item_goes_through_every_stage_to_a_draft_pull_request() 
 async fn every_stage_gets_the_settings_that_the_run_started_with() {
     let farm = TriageFarm::held(json!({})).await;
     let begin = farm.fake_file("begin");
-    let claude = json!({"verify": {"until": begin}});
+    let to_fix = found(json!([scored("At 80", 80, "confirmed")]));
+    let claude = json!({"verify": {"until": begin}, "judge": to_fix});
     farm.host.script(&TriageFarm::held_scenario(claude));
     let offered = json!({"instructionFiles": ["AGENTS.md", "docs/style.md", "docs/api.md"]});
     assert_eq!(farm.save_settings(offered).await.0, 200);
@@ -2838,7 +2883,9 @@ async fn every_stage_gets_the_settings_that_the_run_started_with() {
         .map(|a| (option_value(a, "--model"), option_value(a, "--effort")))
         .collect();
     let (judging, doing) = ((Some("fable"), Some("xhigh")), (Some("haiku"), None));
-    assert_eq!(options, [judging, doing, doing, doing, doing]);
+    let [review, judge] = [vec![judging; 5], vec![judging]];
+    let expected = [vec![judging, doing, doing], review, judge, vec![doing; 3]];
+    assert_eq!(options, expected.concat());
     for prompt in farm.prompts() {
         assert!(
             prompt.contains("\n- AGENTS.md\n- docs/api.md\n"),
@@ -3061,6 +3108,304 @@ async fn a_working_stage_without_its_skill_pauses_and_a_stage_with_no_skill_is_n
         assert_eq!(farm.command("retry", &json!({})).await.0, 200);
         farm.until_run_is("finished").await;
         assert_eq!(farm.host.calls("claude").len(), STAGES.len() + 1);
+    }
+}
+
+#[tokio::test]
+async fn reviewers_work_at_once_and_what_they_find_is_fixed_or_parked() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let farm = TriageFarm::start(&triage_scenario(seed.clone(), &[], json!({}))).await;
+    let [reviewed, judged] = ["reviewed", "judged"].map(|f| farm.fake_file(f));
+    let mut judge = found(json!([
+        scored("At 49", 49, "unchecked"),
+        scored("At 50", 50, "confirmed"),
+        scored("At 79", 79, "confirmed"),
+        scored("At 80", 80, "confirmed"),
+        scored("Refuted at 90", 90, "refuted"),
+        scored("Left at 95", 95, "confirmed"),
+    ]));
+    judge["until"] = judged.clone().into();
+    let fixed = json!({"status": "done", "summary": "What fix found.", "fixes": [
+        {"finding": 4, "fixed": true},
+        {"finding": 6, "fixed": false, "reason": "The dev has to decide."},
+        {"finding": "4"},
+    ]});
+    let checked = json!({"status": "done", "summary": "Still to do.", "findings": ["A note."]});
+    let claude = working(json!({
+        "verify": {"outcome": checked},
+        "review": {"until": reviewed},
+        "review-1": found(json!([finding("First")])),
+        "review-2": found(json!([finding("Second")])),
+        "judge": judge,
+        "fix": {"outcome": fixed},
+    }));
+    let ready = triage_scenario(seed, &[CLAIM, UNREADY], claude);
+    farm.host.script(&ready);
+    let gates = json!({"qualityGateCommands": ["pnpm lint", "cargo test"]});
+    assert_eq!(farm.save_settings(gates).await.0, 200);
+
+    farm.work_with_reviewers(3).await;
+
+    farm.until_agents_started(6).await;
+    let farmhand = |number: u64, planted: bool| {
+        json!({"farmhand": number, "project": 1, "workItem": TRIAGED,
+            "waitingOnDev": false, "planted": planted})
+    };
+    let reviewers = [farmhand(0, true), farmhand(1, false), farmhand(2, false)];
+    assert_eq!(busy_farmhands(&farm.host).await, json!(reviewers));
+    let review = farm.latest_run().await["stages"][3].clone();
+    assert_eq!(review, json!({"stage": "review", "agents": [4, 5, 6]}));
+    assert_eq!(farm.feedback("Mind the cache.", false).await.0, 200);
+    farm.until_unread(&["Mind the cache."]).await;
+    std::fs::write(&reviewed, "").unwrap();
+
+    farm.until_run_is_at("running", "judge").await;
+    let left = TriageFarm::farmhand(false);
+    assert_eq!(busy_farmhands(&farm.host).await, left);
+    std::fs::write(&judged, "").unwrap();
+    farm.until_run_is("finished").await;
+
+    let calls = farm.host.calls("claude");
+    let sessions: BTreeSet<_> = calls
+        .iter()
+        .map(|call| option_value(call, "--session-id").expect("a session of its own"))
+        .collect();
+    assert_eq!(sessions.len(), 10);
+    for (place, call) in calls.iter().enumerate() {
+        assert_eq!(call["cwd"], calls[0]["cwd"]);
+        let args = call["claude"].as_array().unwrap();
+        for denied in ["Edit", "Write"] {
+            let is_denied = args.contains(&json!(denied));
+            assert_eq!(is_denied, (3..=6).contains(&place), "{denied} at {place}");
+        }
+    }
+    let reviews = farm.prompts_of("review");
+    assert_eq!(reviews.len(), 3);
+    for number in 1..=3 {
+        let named = format!("You are reviewer {number} of 3.");
+        assert_eq!(reviews.iter().filter(|p| p.contains(&named)).count(), 1);
+    }
+    for review in &reviews {
+        assert!(review.starts_with("/code-review high "), "{review}");
+        assert!(!review.contains("Mind the cache."), "{review}");
+    }
+    let first = std::fs::read(farm.run_file("agent-4.outcome.json")).unwrap();
+    let first: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(first["findings"], json!([finding("First")]));
+
+    let has = |prompt: &str, text: &str| assert!(prompt.contains(text), "no {text}: {prompt}");
+    let judge = &farm.prompts_of("judge")[0];
+    has(judge, "What simplify found.");
+    has(judge, "0 of the 3 reviewers did not get done");
+    has(judge, "First goes wrong.");
+    has(judge, "Second goes wrong.");
+    assert!(!judge.contains("Mind the cache."), "{judge}");
+    let fix = &farm.prompts_of("fix")[0];
+    has(fix, "Mind the cache.");
+    has(fix, "At 80 goes wrong.");
+    has(fix, "Left at 95 goes wrong.");
+    has(fix, "  pnpm lint\n  cargo test\n");
+    for parked in ["At 49", "At 50", "At 79", "Refuted at 90"] {
+        assert!(!fix.contains(parked), "{parked}: {fix}");
+    }
+    has(&farm.prompts_of("draft-pr")[0], "What fix found.");
+    let summary = &farm.prompts_of("summary")[0];
+    has(
+        summary,
+        "At 49 (src/runs.rs:7), score 49, unchecked: Why At 49 has 49.",
+    );
+    has(summary, "At 50 (src/runs.rs:7), score 50, confirmed: ");
+    has(summary, "At 79 (src/runs.rs:7), score 79, confirmed: ");
+    has(
+        summary,
+        "Refuted at 90 (src/runs.rs:7), score 90, refuted: ",
+    );
+    has(summary, "score 95, confirmed: The dev has to decide.");
+    assert!(!summary.contains("At 80"), "{summary}");
+}
+
+fn lost() -> Value {
+    let outcome = json!({"status": "failed", "summary": "Lost my way.", "findings": []});
+    json!({"result": {"structured_output": outcome}})
+}
+
+#[tokio::test]
+async fn one_failed_reviewer_holds_nothing_up_and_with_nothing_to_fix_there_is_no_fix_stage() {
+    let simplified = json!({"status": "done", "summary": "Ran biome check --fix twice."});
+    let stages = json!({"simplify": {"outcome": simplified}, "review-2": lost()});
+    let farm = TriageFarm::held(stages).await;
+
+    farm.work_with_reviewers(3).await;
+
+    farm.until_run_is("finished").await;
+    let review = &farm.prompts_of("review")[0];
+    assert!(
+        review.contains("Ran biome check `--fix` twice."),
+        "{review}"
+    );
+    let run = farm.latest_run().await;
+    let stages = run["stages"].as_array().unwrap().iter();
+    let stages: Vec<_> = stages.map(|s| s["stage"].as_str().unwrap()).collect();
+    assert_eq!(stages[3..], ["review", "judge", "draft-pr", "summary"]);
+    let judge = &farm.prompts_of("judge")[0];
+    let told = "1 of the 3 reviewers did not get done";
+    assert!(judge.contains(told), "{judge}");
+    let summary = &farm.prompts_of("summary")[0];
+    let told = "1 of the run's 3 reviewers did not get done";
+    assert!(summary.contains(told), "{summary}");
+}
+
+#[tokio::test]
+async fn what_fix_did_before_a_retry_still_counts_as_fixed() {
+    let fix = |status: &str, finding: u8| {
+        let fixes = json!([{"finding": finding, "fixed": true, "reason": "In a commit."}]);
+        json!({"outcome": {"status": status, "summary": "Fixed one.", "fixes": fixes}})
+    };
+    let judged = ["First", "Second"].map(|title| scored(title, 90, "confirmed"));
+    let judge = found(json!(judged));
+    let farm = TriageFarm::held(json!({"judge": judge, "fix": fix("failed", 1)})).await;
+    farm.work_with_reviewers(1).await;
+    farm.until_run_is("paused").await;
+
+    let retried = TriageFarm::held_scenario(json!({"fix": fix("done", 2)}));
+    farm.host.script(&retried);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let summary = &farm.prompts_of("summary")[0];
+    assert!(!summary.contains("score 90"), "{summary}");
+}
+
+#[tokio::test]
+async fn a_run_pauses_when_every_reviewer_fails_and_retry_stage_starts_them_all_again() {
+    let farm = TriageFarm::held(json!({"review": lost()})).await;
+    farm.work_with_reviewers(2).await;
+
+    let entry = farm.inbox_of(1).await.remove(0);
+
+    assert_eq!(entry["title"], "Run paused: review failed");
+    let body = "Every reviewer failed:\n- Lost my way.\n- Lost my way.";
+    assert_eq!(entry["body"], body);
+    farm.until_run_is("paused").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let reviews = farm.prompts_of("review");
+    let retried = reviews.iter().filter(|p| p.contains("Lost my way."));
+    assert_eq!((reviews.len(), retried.count()), (4, 2));
+    assert_eq!(
+        farm.latest_run().await["stages"][3]["agents"],
+        json!([6, 7])
+    );
+    let load = async |agent: i64| -> Value {
+        let url = format!("{}/api/agents/{agent}/transcript", farm.host.base);
+        reqwest::get(url).await.unwrap().json().await.unwrap()
+    };
+    let before = load(5).await["events"].clone();
+    assert_eq!(load(7).await["earlier"], before, "none of the other's");
+}
+
+#[tokio::test]
+async fn a_pause_reaches_every_reviewer_and_resume_goes_on_with_the_unfinished_ones() {
+    let hangs = json!({"until": "/never"});
+    let farm = TriageFarm::held(json!({
+        "review-1": found(json!([finding("Kept")])),
+        "review-2": hangs,
+        "review-3": hangs,
+    }))
+    .await;
+    farm.work_with_reviewers(3).await;
+    farm.until_agent_spoke(5).await;
+    farm.until_agent_spoke(6).await;
+    wait_for(|| farm.run_file("agent-4.outcome.json").exists()).await;
+
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+
+    assert_eq!(farm.host.calls("interrupt").len(), 2);
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.latest_run().await["interrupted"], true);
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    scenario["claude"]["result"] = found(json!([finding("Resumed")]))["result"].clone();
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.inbox_of(1).await;
+    let calls = farm.host.calls("claude");
+    let sessions = |calls: &[Value], option| -> BTreeSet<String> {
+        let values = calls.iter().map(|call| option_value(call, option).unwrap());
+        values.map(String::from).collect()
+    };
+    let resumed = sessions(&calls[6..8], "--resume");
+    assert_eq!(resumed.len(), 2);
+    assert!(resumed.is_subset(&sessions(&calls[3..6], "--session-id")));
+    let review = farm.latest_run().await["stages"][3].clone();
+    assert_eq!(review["agents"], json!([4, 7, 8]));
+    let judge = &farm.prompts_of("judge")[0];
+    assert!(judge.contains("Kept goes wrong."), "{judge}");
+    assert_eq!(judge.matches("Resumed goes wrong.").count(), 2, "{judge}");
+}
+
+#[tokio::test]
+async fn a_stop_ends_every_reviewer() {
+    let farm = TriageFarm::held(json!({"review": {"until": "/never"}})).await;
+    farm.work_with_reviewers(3).await;
+    farm.until_agents_started(6).await;
+
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+
+    assert_eq!(farm.host.calls("interrupt").len(), 3);
+    farm.until_run_is("stopped").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_reviewer_without_a_farmhand_takes_over_that_of_one_that_ended() {
+    let others = claimed_with_items(json!({"until": "/never"}), 100..110);
+    let farm = TriageFarm::start(&others).await;
+    for number in 100..110 {
+        assert_eq!(farm.plant_item(number).await.0, 200);
+    }
+    farm.until_agents_started(10).await;
+    let [first, rest] = ["first", "rest"].map(|f| farm.fake_file(f));
+    farm.host.script(&TriageFarm::held_scenario(json!({
+        "review": {"until": rest},
+        "review-1": {"until": first},
+    })));
+
+    farm.work_with_reviewers(3).await;
+
+    let busy = async || {
+        let busy = busy_farmhands(&farm.host).await;
+        busy.as_array().unwrap().len()
+    };
+    farm.until_agents_started(15).await;
+    assert_eq!(farm.prompts_of("review").len(), 2);
+    assert_eq!(busy().await, 12);
+    std::fs::write(&first, "").unwrap();
+    farm.until_agents_started(16).await;
+    assert_eq!(farm.prompts_of("review").len(), 3);
+    assert_eq!(busy().await, 12);
+    std::fs::write(&rest, "").unwrap();
+    farm.inbox_of(1).await;
+    assert_eq!(busy().await, 10);
+}
+
+#[tokio::test]
+async fn a_judge_that_leaves_findings_out_or_unchecked_did_not_get_done() {
+    for judged in [json!([scored("At 50", 50, "unchecked")]), json!([])] {
+        let farm = TriageFarm::held(json!({
+            "review": found(json!([finding("Real")])),
+            "judge": found(judged),
+        }))
+        .await;
+        farm.work_with_reviewers(1).await;
+
+        let entry = farm.inbox_of(1).await.remove(0);
+
+        assert_eq!(entry["title"], "Run paused: judge failed");
     }
 }
 
@@ -5248,7 +5593,7 @@ async fn a_setup_script_runs_before_verify_and_every_stage_gets_its_port() {
     let run = farm.latest_run().await;
     let port = run["port"].as_i64().unwrap();
     assert_eq!(farm.setups(), [format!("port {port}")]);
-    assert_eq!(run["stages"][0], json!({"stage": "setup", "agent": 1}));
+    assert_eq!(run["stages"][0], json!({"stage": "setup", "agents": [1]}));
     let agents = farm.host.calls("claude");
     assert_eq!(agents.len(), STAGES.len(), "the script has no agent");
     for agent in &agents {
@@ -5694,13 +6039,13 @@ async fn setup_runs_again_on_a_finished_run_and_nothing_else_starts_meanwhile() 
     assert_eq!(farm.command("setup", &json!({})).await.0, 200);
 
     let run = farm.until_run_is_at("running", "setup").await;
-    assert_eq!(run["agent"], 7);
+    let of_setup = json!({"stage": "setup", "agents": [7]});
+    assert_eq!(run["stages"][0], of_setup);
     assert_eq!(busy_farmhands(&farm.host).await, json!([]));
     assert_eq!(farm.work().await.0, 409);
     assert_eq!(farm.command("setup", &json!({})).await.0, 409);
     std::fs::remove_file(farm.worktree().join("hold")).unwrap();
-    let run = farm.until_run_is_at("finished", "summary").await;
-    assert_eq!(run["agent"], 6);
+    farm.until_run_is_at("finished", "summary").await;
     let setups = farm.setups();
     assert_eq!(setups.len(), 2);
     assert_eq!(setups[0], setups[1]);
@@ -5795,7 +6140,7 @@ async fn a_second_setup_skill_of_a_paused_run_takes_a_free_farmhand_too() {
     let all_busy = json!({"error": "all 12 farmhands are busy"});
     assert_eq!(body, all_busy);
     let run = farm.until_run_is_at("paused", "implement").await;
-    assert_eq!(run["agent"], 3);
+    assert_eq!(run["stages"][0]["agents"], json!([1]), "none was started");
     assert_eq!(farm.command_of(6, "stop", &json!({})).await.0, 200);
     wait_for(|| farm.host.calls("claude").len() == 15).await;
     let replay = farm.fake_file("replay");
@@ -6272,7 +6617,7 @@ async fn a_failed_teardown_script_shows_its_error_and_runs_again_on_the_devs_cli
     );
     assert_eq!(
         run["stages"][5],
-        json!({"stage": "teardown", "agent": 8}),
+        json!({"stage": "teardown", "agents": [8]}),
         "{run}"
     );
 }

@@ -31,11 +31,12 @@ export function FeedbackBox({
 	const [error, setError] = useState<string>();
 	const unreadLabel = useId();
 	const blocked = busy || !draft.trim();
-	/** A setup reads no feedback, so it waits as on a paused run. After a teardown nothing reads it. */
+	/** These read no feedback, so it waits as on a paused run. After a teardown nothing reads it. */
+	const readsNone = ["setup", "review", "judge"].includes(run.stage);
 	const state =
 		run.stage === "teardown"
 			? "finished"
-			: run.state === "running" && run.stage === "setup"
+			: run.state === "running" && readsNone
 				? "paused"
 				: run.state;
 
