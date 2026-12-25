@@ -517,7 +517,8 @@ impl Board {
             let page: CommentPage = self.invoke("comments", &options, None).await?;
             let shown = page.comments.into_iter().filter(|c| !c.is_deleted);
             comments.extend(shown.map(|comment| {
-                let (body, format) = readable(comment.text, comment.format == "markdown");
+                let is_markdown = comment.format.eq_ignore_ascii_case("markdown");
+                let (body, format) = readable(comment.text, is_markdown);
                 let author = comment.created_by.display_name;
                 ItemComment {
                     comment: Comment { author, body },
@@ -525,7 +526,7 @@ impl Board {
                     format,
                 }
             }));
-            let Some(token) = page.continuation_token else {
+            let Some(token) = page.continuation_token.filter(|t| !t.is_empty()) else {
                 return Ok(comments);
             };
             next = Some(format!("continuationToken={token}"));

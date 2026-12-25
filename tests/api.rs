@@ -11596,7 +11596,8 @@ async fn the_threads_tab_gets_all_comments_and_threads_from_azure_devops() {
     gone["isDeleted"] = true.into();
     let first = json!({"comments": [comment(1, "html", "<p>Old</p>"), gone],
         "continuationToken": "a=b"});
-    let last = json!({"comments": [comment(3, "markdown", "Say `&quot;`")]});
+    let last = json!({"comments": [comment(3, "Markdown", "Say `&quot;`")],
+        "continuationToken": ""});
     let said =
         |kind: &str| json!([{"id": 1, "author": author, "content": "Why?", "commentType": kind}]);
     let thread = |id: i64, status: Value, kind: &str| {
