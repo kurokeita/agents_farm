@@ -120,6 +120,10 @@ impl AppState {
         // And for one from before restart recovery.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN begun TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN teardown_asked INTEGER", []);
+        // And for one from before an outside edit stopped a run.
+        let seen = "ALTER TABLE runs ADD COLUMN seen_not_for_human INTEGER";
+        let _ = db.execute(seen, []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN stopped_by TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

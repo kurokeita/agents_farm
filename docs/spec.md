@@ -554,7 +554,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
-- A work item owned by another person is read-only: it takes no command. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
+- A work item owned by another person is read-only: it takes no command, Run setup again and Delete transcripts included. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
 - The Hide others' items filter removes work items owned by others from view. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
 
@@ -1374,7 +1374,12 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
 - When the work item of a working or rework run becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a "stopped outside" Notice, which the dev dismisses. See Inbox.
 - A triage run has no teardown Notice, so any outside edit that stops it, Done and Hidden included, posts the "stopped outside" Notice.
+- A triage run does not stop for `wontfix` or `ready-for-human`: its own agent sets the triage tags, and the tracker does not tell who set one.
 - A run stopped by an outside edit keeps its claim. See Commands and consent.
+- Only a good poll that began after the run stops it, after a restart too. Before the stop the host reads the work item once more on its own, which also covers one that is missing from the list. When that read fails, the run goes on until the next poll. An Azure DevOps work item that is gone counts as Hidden. A GitHub issue that is gone cannot be read, so its run goes on.
+- `ready-for-human` stops a run only when it was not there at the start, or when a poll has seen the work item without it since. A run from before the factory stored this counts as one that started with the tag.
+- A waiting Plant is not stopped. Its work item is checked when its turn comes.
+- An outside edit wins over a Pause and a Stop that still wait for the agent.
 - See Farm view for the plot of a work item that goes to another assignee.
 - An edit of the title, the description or a comment does not touch the run.
 - When the last stage finishes before a Pause reaches the agent, the run finishes. A Stop always wins.
@@ -1560,7 +1565,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
 | The clip upload fails or the clip is oversized | clip failed | the reason | Dismiss | the dev dismisses it |
-| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
+| The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run, or a run whose worktree folder is gone, it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
@@ -1658,6 +1663,7 @@ The SQLite file holds:
 - The waiting line, with the request time and the run settings of each entry. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
 - The path of the data folder at the last start. See Run lifecycle.
 - Whether the dev asked for a teardown that waits or runs.
+- With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries. See Inbox.
 - Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
 
@@ -1976,7 +1982,8 @@ The farm is the v1 view of a project.
 
 - A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
 - Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
-- One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. See Run lifecycle.
+- One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
+- The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
 - Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.

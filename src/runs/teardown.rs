@@ -250,8 +250,12 @@ impl AppState {
     }
 
     fn report_teardown(&self, run: &Run, body: &str) {
+        let stopped_by = "SELECT stopped_by FROM runs WHERE id = ?1 AND stopped_by IS NOT NULL";
+        let mut paragraphs: Vec<String> = self.rows(stopped_by, [run.id], |r| r.get(0));
+        paragraphs.push(body.into());
+        let body = paragraphs.join("\n\n");
         let mut db = self.db.lock().unwrap();
-        if let Err(e) = inbox::set_teardown_notice(&mut db, run.project.id, run.number, body) {
+        if let Err(e) = inbox::set_teardown_notice(&mut db, run.project.id, run.number, &body) {
             eprintln!(
                 "could not store the teardown notice of #{}: {e}",
                 run.number

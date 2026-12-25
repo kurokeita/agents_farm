@@ -13,7 +13,7 @@ use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
-use crate::runs::teardown;
+use crate::runs::{outside, teardown};
 use crate::tracker_writes;
 use crate::work_items::{
     Facts, Owner, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
@@ -133,11 +133,14 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
     tokio::spawn(async move {
         while let Some(tracker) = state.tracker(id) {
             let replaced = replaced(&state, id);
+            let begun = state.begun_runs(id);
             let result = tracker.read_all(&kept(&state, id)).await;
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
             if record(&state, id, &tracker, replaced, result) {
+                // First, since the teardown Notice says why the run was stopped.
+                outside::stop_edited(&state, id, begun).await;
                 teardown::look_after(&state, id).await;
                 tokio::select! {
                     () = tokio::time::sleep(state.poll_interval) => {}
@@ -182,7 +185,11 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
     let Some(items) = poll.work_items.clone() else {
         return;
     };
-    let holders = plot_holders(&with_runs(state, id, items), &state.torn_down(id));
+    let holders = plot_holders(
+        &with_runs(state, id, items),
+        &state.torn_down(id),
+        &state.worktrees(id),
+    );
     let plots = settle(&poll.plots, &holders);
     if plots != poll.plots {
         store_plots(state, id, &plots);
@@ -234,6 +241,12 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
 /// `None` for a project that is not polled.
 pub fn status(state: &AppState, id: i64) -> Option<Status> {
     state.polls.lock().unwrap().get(&id).map(|p| p.status)
+}
+
+pub fn owner(state: &AppState, id: i64, number: i64) -> Option<Owner> {
+    let polls = state.polls.lock().unwrap();
+    let mut items = polls.get(&id)?.work_items.iter().flatten();
+    Some(items.find(|w| w.number == number)?.owner.clone())
 }
 
 /// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker

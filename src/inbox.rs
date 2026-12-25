@@ -89,6 +89,7 @@ enum KindFields {
 
 pub const RUN_FINISHED: &str = "run finished";
 pub const SETUP_FAILED: &str = "setup failed";
+pub const STOPPED_OUTSIDE: &str = "stopped outside";
 pub const INTERRUPTED: &str = "interrupted by a restart";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
@@ -100,7 +101,7 @@ fn actions(reason: &str, continues: bool) -> &'static [&'static str] {
     match reason {
         INTERRUPTED if continues => &["continue", "stop"],
         "failed" | "blocked" | "missing skill" | INTERRUPTED => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED => &["dismiss"],
+        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED | STOPPED_OUTSIDE => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
@@ -116,6 +117,7 @@ pub fn insert_notice(
     let title = match reason {
         RUN_FINISHED => "Run finished".into(),
         SETUP_FAILED => "Worktree setup failed".into(),
+        STOPPED_OUTSIDE => "Run stopped".into(),
         _ => format!("Run paused: {} {reason}", from.stage),
     };
     db.execute(
@@ -364,8 +366,15 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5)";
-    let dismissible = params![id, RUN_FINISHED, SETUP_FAILED, PORT_IN_USE, NOT_STARTED];
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5, ?6)";
+    let dismissible = params![
+        id,
+        RUN_FINISHED,
+        SETUP_FAILED,
+        PORT_IN_USE,
+        NOT_STARTED,
+        STOPPED_OUTSIDE
+    ];
     let deleted = state
         .db
         .lock()
