@@ -1211,7 +1211,7 @@ async fn prepare_run(
             .map_err(|e| failed(format!("could not store the run: {e}")))?;
         let unreadable = || failed("could not read the stored run".into());
         let run = state.run(id).ok_or_else(unreadable)?;
-        if !triages && let Err(e) = state.leave_merges_behind(&run, &item) {
+        if !triages && let Err(e) = state.leave_merges_behind(&run, &item).await {
             eprintln!("could not store the merges before run {id}: {e}");
         }
         Ok(run)

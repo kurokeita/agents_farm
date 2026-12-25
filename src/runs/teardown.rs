@@ -119,12 +119,21 @@ impl AppState {
     }
 
     /// For a new run in the worktree: what was merged before it does not end its worktree.
-    pub(super) fn leave_merges_behind(&self, run: &Run, item: &WorkItem) -> rusqlite::Result<()> {
+    pub(super) async fn leave_merges_behind(
+        &self,
+        run: &Run,
+        item: &WorkItem,
+    ) -> rusqlite::Result<()> {
         inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number)?;
-        match merge_of(item) {
-            Some(merge) => self.store_merge(run, &merge, true),
-            None => Ok(()),
+        let Some(merge) = merge_of(item) else {
+            return Ok(());
+        };
+        // One that was closed without a merge can still be merged for this run.
+        let heads = run.tracker.merges(item).await;
+        if heads.is_ok_and(|heads| heads.contains(&None)) {
+            return Ok(());
         }
+        self.store_merge(run, &merge, true)
     }
 
     /// Whether a teardown came after the run's last setup, so the app's data may be gone.

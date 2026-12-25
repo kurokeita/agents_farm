@@ -1418,7 +1418,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - Teardown is due when every pull request of a work item with a factory worktree is merged. See Backend for how the host detects it.
 - A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
-- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work.
+- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work. A pull request that was only closed when the later run began, and is merged after it, counts for that run.
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
 - An untracked file is uncommitted work. A file that git ignores is not.
 - A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.

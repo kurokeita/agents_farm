@@ -6619,6 +6619,20 @@ async fn an_app_that_outlives_the_teardown_is_named_by_its_port() {
 }
 
 #[tokio::test]
+async fn a_pull_request_that_was_closed_before_a_run_and_merged_after_it_ends_the_worktree() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut closed = facts(&[], &["kurokeita"]);
+    closed["closedByPullRequestsReferences"] = json!({"nodes": [
+        {"isDraft": false, "state": "CLOSED", "url": PULL_REQUEST, "headRefOid": ""}]});
+    farm.show(closed);
+    farm.work_again().await;
+
+    farm.squash_merge(json!({}));
+
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+#[tokio::test]
 async fn an_old_merge_does_not_end_the_worktree_of_a_later_run() {
     let farm = TriageFarm::drafted(json!({})).await;
     let mut reopened = merged(&farm.head_commit());
