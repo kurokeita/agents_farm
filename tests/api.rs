@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -677,8 +678,27 @@ async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
 }
 
 const ISSUES_QUERY: &str = include_str!("../src/github_issues.graphql");
-// Recorded from this repository with a page size of 20, so the replay spans three pages.
-const RECORDED_ISSUES: &str = include_str!("../fakes/fixtures/github-issues-paged.json");
+/// Recorded from this repository with a page size of 20, so the replay spans three pages. The states
+/// that the tests lean on are set here, since a new recording has those of its own day.
+static RECORDED_ISSUES: LazyLock<String> = LazyLock::new(|| {
+    let recorded = include_str!("../fakes/fixtures/github-issues-paged.json");
+    let issue = |state: &str, label: &str, assignees: &[&str]| {
+        let mut issue = facts(&[label], assignees);
+        issue["state"] = state.into();
+        issue["stateReason"] = Value::Null;
+        issue["closedByPullRequestsReferences"] = json!({"nodes": []});
+        issue
+    };
+    let changes: Vec<(u64, Value)> = (1..=45)
+        .map(|number| match number {
+            2 => (number, issue("CLOSED", "research", &["kurokeita"])),
+            1..38 => (number, issue("CLOSED", "research", &[])),
+            45 => (number, issue("OPEN", "ready-for-human", &[])),
+            _ => (number, issue("OPEN", "ready-for-agent", &[])),
+        })
+        .collect();
+    with_changes(recorded, &changes)
+});
 
 fn poll_scenario(issues: &str, exit: i32) -> Value {
     let repo = "kurokeita/agents_farm";
@@ -730,7 +750,7 @@ async fn add_this_repo(host: &Host) -> tempfile::TempDir {
 #[tokio::test]
 async fn a_poll_derives_work_items_and_follows_changes_between_polls() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     let _clone = add_this_repo(&host).await;
 
     let poll = poll_until(&host, |p| p["workItems"].is_array()).await;
@@ -776,11 +796,11 @@ async fn a_poll_derives_work_items_and_follows_changes_between_polls() {
 #[tokio::test]
 async fn a_failed_poll_marks_the_data_stale_until_a_good_poll() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     let _clone = add_this_repo(&host).await;
     poll_until(&host, |p| p["status"] == "ok").await;
 
-    host.script(&poll_scenario(RECORDED_ISSUES, 1));
+    host.script(&poll_scenario(&RECORDED_ISSUES, 1));
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
     assert_eq!(
         poll["workItems"].as_array().unwrap().len(),
@@ -788,14 +808,14 @@ async fn a_failed_poll_marks_the_data_stale_until_a_good_poll() {
         "items stay while stale"
     );
 
-    host.script(&poll_scenario(RECORDED_ISSUES, 0));
+    host.script(&poll_scenario(&RECORDED_ISSUES, 0));
     poll_until(&host, |p| p["status"] == "ok").await;
 }
 
 #[tokio::test]
 async fn a_failing_poll_keeps_one_notice_until_the_next_good_poll() {
     let failing = |stderr: &str| {
-        let mut scenario = poll_scenario(RECORDED_ISSUES, 1);
+        let mut scenario = poll_scenario(&RECORDED_ISSUES, 1);
         scenario["gh"][0]["stderr"] = stderr.into();
         scenario
     };
@@ -838,14 +858,14 @@ async fn a_failing_poll_keeps_one_notice_until_the_next_good_poll() {
     notice("auth failed").await;
 
     drop(host);
-    let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let restarted = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     snapshot_until(&restarted, |s| s["inbox"] == json!([])).await;
 }
 
 #[tokio::test]
 async fn a_failed_first_poll_is_failed_not_waiting() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 1));
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 1));
     let _clone = add_this_repo(&host).await;
 
     let poll = poll_until(&host, |p| p["status"] == "failed").await;
@@ -855,7 +875,7 @@ async fn a_failed_first_poll_is_failed_not_waiting() {
 #[tokio::test]
 async fn a_new_tracker_url_drops_the_old_work_items() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     let clone = add_this_repo(&host).await;
     poll_until(&host, |p| p["status"] == "ok").await;
 
@@ -871,7 +891,7 @@ async fn a_new_tracker_url_drops_the_old_work_items() {
 #[tokio::test]
 async fn a_new_tracker_url_is_polled_at_once() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_polling(data.path(), poll_scenario(RECORDED_ISSUES, 0), 60_000);
+    let host = Host::start_polling(data.path(), poll_scenario(&RECORDED_ISSUES, 0), 60_000);
     let clone = add_this_repo(&host).await;
     poll_until(&host, |p| p["status"] == "ok").await;
 
@@ -886,19 +906,23 @@ async fn a_new_tracker_url_is_polled_at_once() {
 #[tokio::test]
 async fn after_a_restart_the_first_poll_fills_the_work_items() {
     let data = tempfile::tempdir().unwrap();
-    let host = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     let _clone = add_this_repo(&host).await;
     poll_until(&host, |p| p["workItems"].is_array()).await;
     drop(host);
 
-    let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 0));
+    let restarted = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     let poll = poll_until(&restarted, |p| p["workItems"].is_array()).await;
     assert_eq!(poll["status"], "ok");
 }
 
 /// The recorded issues with some fields of some issues replaced.
 fn issues_with(changes: &[(u64, Value)]) -> String {
-    let mut pages: Value = serde_json::from_str(RECORDED_ISSUES).unwrap();
+    with_changes(&RECORDED_ISSUES, changes)
+}
+
+fn with_changes(issues: &str, changes: &[(u64, Value)]) -> String {
+    let mut pages: Value = serde_json::from_str(issues).unwrap();
     for page in pages.as_array_mut().unwrap() {
         for issue in page["data"]["repository"]["issues"]["nodes"]
             .as_array_mut()
@@ -942,7 +966,7 @@ async fn work_items_in_progress_get_plots_that_keep_their_place_across_a_restart
     poll_until(&host, |p| p["plots"] == json!([null, 41])).await;
     drop(host);
 
-    let restarted = Host::start_with(data.path(), poll_scenario(RECORDED_ISSUES, 1));
+    let restarted = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 1));
     let poll = poll_until(&restarted, |p| p["status"] == "failed").await;
     assert_eq!(poll["plots"], json!([null, 41]));
     assert_eq!(poll["workItems"], Value::Null);
@@ -1375,6 +1399,12 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
     let entries = farm.inbox_of(1).await;
 
     let entry = &entries[0];
+    let recording = std::fs::read_to_string(CLAUDE_RECORDING).unwrap();
+    let mut lines = recording.lines().map(|l| serde_json::from_str(l).unwrap());
+    let asked: Value = lines
+        .find(|l: &Value| l["type"] == "control_request")
+        .unwrap();
+    let question = &asked["request"]["input"]["questions"][0];
     assert!(entry["createdAt"].as_u64().unwrap() > 1_700_000_000_000);
     assert_eq!(
         *entry,
@@ -1382,12 +1412,8 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
             "id": entry["id"], "createdAt": entry["createdAt"],
             "kind": "question", "project": 1, "workItem": TRIAGED,
             "run": 1, "stage": "triage", "agent": 1,
-            "title": "Question from triage · Farewell", "body": "Should the farewell say Bye or Goodbye?",
-            "options": [
-                {"label": "Bye", "description": "Short, informal farewell."},
-                {"label": "Goodbye", "description": "Fuller, more formal farewell."},
-            ],
-            "multiSelect": false,
+            "title": "Question from triage · Farewell", "body": question["question"],
+            "options": question["options"], "multiSelect": question["multiSelect"],
         })
     );
     let poll = farm.until("triaging", true).await;
@@ -1404,15 +1430,12 @@ async fn a_question_waits_in_the_inbox_until_the_dev_answers_it() {
 
     farm.inbox_of(0).await;
     farm.until("needs-info", false).await;
-    let asked = json!({"questions": [{
-        "question": "Should the farewell say Bye or Goodbye?", "header": "Farewell",
-        "options": entry["options"], "multiSelect": false}]});
     assert_eq!(
         farm.control_responses(),
         [allowed(
-            "f742aa99-304e-449a-8e10-7bdad5473fc4",
-            &asked,
-            json!({"Should the farewell say Bye or Goodbye?": "Bye"})
+            asked["request_id"].as_str().unwrap(),
+            &asked["request"]["input"],
+            json!({(question["question"].as_str().unwrap()): "Bye"})
         )]
     );
     assert_eq!(farm.answer(entry, &["Bye"]).await, 404, "it closed");
@@ -2162,7 +2185,8 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
     let outcome = std::fs::read_to_string(farm.run_file("agent-1.outcome.json")).unwrap();
     let outcome: Value = serde_json::from_str(&outcome).unwrap();
     assert_eq!(outcome["status"], "blocked");
-    assert!(outcome["summary"].as_str().unwrap().starts_with("Dry run"));
+    let result: Value = serde_json::from_str(recording.lines().last().unwrap()).unwrap();
+    assert_eq!(outcome["summary"], result["structured_output"]["summary"]);
 }
 
 #[tokio::test]
