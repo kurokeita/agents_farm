@@ -1,7 +1,11 @@
 // Runs the live cases whose name holds the first argument, or every one. AGENTS.md says what to set
 // up first. The names of the fixture refreshes begin with `live::refresh_`.
 import { spawn, spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+
+// So a switch of the tracker writes in the file counts during the run too.
+process.env.AGENTS_FARM_ENV_FILE ??= resolve(".env");
 
 const filter = process.argv[2] ?? "live::";
 const refreshes = filter.includes("refresh_");
