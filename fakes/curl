@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+// Fake `curl`, for the upload of a clip to Azure DevOps. Reads the same scenario file as the fake `gh`:
+//   {"curl": [{"args": ["--silent", "https://..."], "stdout": "{}\n201", "stderr": "", "exit": 0}]}
+// A call replays the first entry whose args equal its own, exactly, and whose `input`, if it has
+// one, equals what the call got on stdin. Any other call exits 99.
+// Every call also lands in calls.jsonl beside the scenario, with its stdin as `input`.
+import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const scenario = process.env.AGENTS_FARM_FAKE_SCENARIO;
+const argv = process.argv.slice(2);
+const call = { curl: argv, input: readFileSync(0, "utf8") };
+const calls = scenario ? (JSON.parse(readFileSync(scenario, "utf8")).curl ?? []) : [];
+if (scenario) {
+	appendFileSync(join(dirname(scenario), "calls.jsonl"), `${JSON.stringify(call)}\n`);
+}
+const hit = calls.find(
+	(c) =>
+		JSON.stringify(c.args) === JSON.stringify(argv) && (c.input ?? call.input) === call.input,
+);
+
+if (!hit) {
+	process.stderr.write(`fake curl: unscripted call: curl ${argv.join(" ")}\n`);
+	process.exit(99);
+}
+process.stdout.write(hit.stdout ?? "");
+process.stderr.write(hit.stderr ?? "");
+process.exit(hit.exit ?? 0);

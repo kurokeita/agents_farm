@@ -717,6 +717,82 @@ test("Delete transcripts names the runs and megabytes first, and the pane then s
 	expect(headers[0]).not.toHaveTextContent("last event");
 });
 
+const checked: Run = {
+	...running,
+	state: "finished",
+	stage: "summary",
+	stages: [
+		{ stage: "final-browser-check", agents: [5] },
+		{ stage: "summary", agents: [6] },
+	],
+	browserChecks: true,
+};
+const checkEnds = (outcome: object): LoggedEvent[] => [
+	start,
+	{
+		line: 1,
+		event: {
+			type: "stage-end",
+			outcome: { status: "done", summary: "All hold.", ...outcome },
+		},
+	},
+];
+const openFinalCheck = async () => {
+	openTranscriptTab();
+	fireEvent.click(screen.getByRole("button", { name: "final-browser-check" }));
+	return screen.findByRole("log");
+};
+const player = () => screen.queryByLabelText("Clip of the final browser check");
+
+test("the clip plays above the transcript of its stage, and a snapshot leaves it alone", async () => {
+	transcriptOf(checkEnds({ clip: "walk.webm" }));
+	show(item({ state: "drafted" }), { run: checked });
+	const log = await openFinalCheck();
+
+	const video = player() as HTMLVideoElement;
+	expect(video.compareDocumentPosition(log)).toBe(
+		Node.DOCUMENT_POSITION_FOLLOWING,
+	);
+	expect(video).toHaveAttribute("src", "/api/agents/5/clip");
+	expect(video).toHaveAttribute("controls");
+	expect(video).toHaveAttribute("preload", "metadata");
+	expect(video).not.toHaveAttribute("autoplay");
+
+	pollBrings({ runs: { "7": [{ ...checked }] } });
+	await act(loadTranscript);
+	expect(player()).toBe(video);
+
+	fireEvent.click(screen.getByRole("button", { name: "summary" }));
+	await screen.findByRole("log");
+	expect(player()).toBeNull();
+});
+
+test("a final browser check without a clip has no player", async () => {
+	transcriptOf(checkEnds({ clipFailed: "the agent named no clip" }));
+	show(item({ state: "drafted" }), { run: checked });
+	await openFinalCheck();
+	expect(player()).toBeNull();
+});
+
+test("the player goes with the transcripts, and the run stays listed", async () => {
+	transcriptOf(checkEnds({ clip: "walk.webm" }));
+	show(item({ state: "done" }), { run: checked });
+	await openFinalCheck();
+	expect(player()).toBeVisible();
+
+	loaded = (url) =>
+		url.startsWith("/api/agents/")
+			? Response.json({ error: "transcript deleted" }, { status: 410 })
+			: Response.json({ runs: 1, bytes: 3_449_000 });
+	fireEvent.click(deleteTranscripts());
+	const confirm = within(await confirmDelete());
+	fireEvent.click(await confirm.findByRole("button", { name: "Delete" }));
+
+	expect(await screen.findByText("transcript deleted")).toBeVisible();
+	expect(player()).toBeNull();
+	expect(screen.getByRole("button", { name: /FINISHED/ })).toBeVisible();
+});
+
 test("Delete transcripts waits for every run, and shows why the factory refused", async () => {
 	show(item(), {
 		run: { ...running, state: "stopped" },

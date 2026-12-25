@@ -44,7 +44,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
-use runs::{restart, teardown};
+use runs::{clip, restart, teardown};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -242,6 +242,7 @@ async fn main() {
         .route("/api/runs/{id}/setup", post(runs::set_up_again))
         .route("/api/runs/{id}/feedback", post(feedback::send))
         .route("/api/agents/{agent}/transcript", get(transcript::load))
+        .route("/api/agents/{agent}/clip", get(clip::play))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))
         .fallback(bundle_file)

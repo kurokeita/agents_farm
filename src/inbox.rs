@@ -94,6 +94,15 @@ pub const INTERRUPTED: &str = "interrupted by a restart";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
+const CLIP_FAILED: &str = "clip failed";
+const DISMISSIBLE: [&str; 6] = [
+    RUN_FINISHED,
+    SETUP_FAILED,
+    PORT_IN_USE,
+    NOT_STARTED,
+    CLIP_FAILED,
+    STOPPED_OUTSIDE,
+];
 
 /// The commands a Notice offers as buttons, or `dismiss` when it just informs. `continues` is before a
 /// stage that never began.
@@ -101,7 +110,7 @@ fn actions(reason: &str, continues: bool) -> &'static [&'static str] {
     match reason {
         INTERRUPTED if continues => &["continue", "stop"],
         "failed" | "blocked" | "missing skill" | INTERRUPTED => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED | STOPPED_OUTSIDE => &["dismiss"],
+        _ if DISMISSIBLE.contains(&reason) => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
@@ -180,6 +189,17 @@ pub fn insert_not_started_notice(
 ) -> rusqlite::Result<()> {
     let title = "Run not started";
     insert_without_run(db, project, work_item, title, body, NOT_STARTED)
+}
+
+/// It names no run, so a later stage of the run does not close it.
+pub fn insert_clip_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let title = "Clip failed";
+    insert_without_run(db, project, work_item, title, body, CLIP_FAILED)
 }
 
 fn insert_without_run(
@@ -366,20 +386,13 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5, ?6)";
-    let dismissible = params![
-        id,
-        RUN_FINISHED,
-        SETUP_FAILED,
-        PORT_IN_USE,
-        NOT_STARTED,
-        STOPPED_OUTSIDE
-    ];
+    let reasons = DISMISSIBLE.join("', '");
+    let delete = format!("DELETE FROM inbox WHERE id = ?1 AND reason IN ('{reasons}')");
     let deleted = state
         .db
         .lock()
         .unwrap()
-        .execute(delete, dismissible)
+        .execute(&delete, [id])
         .map_err(not_stored)?;
     if deleted == 0 {
         let message = "This entry cannot be dismissed, or is closed";

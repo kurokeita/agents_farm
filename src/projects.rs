@@ -120,6 +120,8 @@ impl AppState {
         // And for one from before restart recovery.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN begun TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN teardown_asked INTEGER", []);
+        // And for one from before clips.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN clip TEXT", []);
         // And for one from before an outside edit stopped a run.
         let seen = "ALTER TABLE runs ADD COLUMN seen_not_for_human INTEGER";
         let _ = db.execute(seen, []);
@@ -150,6 +152,7 @@ impl AppState {
             .expect("tie runs to their tracker");
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
             .expect("free the farmhands of paused runs");
+        runs::clip::give_up_on_cut_off_posts(&db).expect("give up on cut off clip posts");
         Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::projects::{AppState, Failure, refuse};
+use crate::runs::clip::clips_in;
 use crate::stream::{Event, Line, Outcome, parse};
 
 pub struct AgentFiles {
@@ -126,16 +127,33 @@ pub async fn load(
     })
 }
 
-/// A work item counts only the runs that still have a stream log, which Delete transcripts would
+/// The stream logs and the clips, each with its run. They need not exist.
+fn files_of(state: &AppState, agents: &[(i64, i64)]) -> Vec<(i64, PathBuf)> {
+    let (mut files, mut folders) = (vec![], BTreeMap::new());
+    for &(run, agent) in agents {
+        let of_agent = AgentFiles::of(state, run, agent);
+        files.push((run, of_agent.log));
+        folders.insert(run, of_agent.folder);
+    }
+    for (run, folder) in folders {
+        files.extend(clips_in(&folder).into_iter().map(|clip| (run, clip)));
+    }
+    files
+}
+
+/// A work item counts only the runs that still have such a file, which Delete transcripts would
 /// delete. A project counts every run, since a removal takes those without one too.
 fn size(state: &AppState, project_id: i64, number: Option<i64>) -> Json<Value> {
+    let agents = state.agents_of(project_id, number);
     let (mut runs, mut bytes) = (BTreeSet::new(), 0);
-    for (run, agent) in state.agents_of(project_id, number) {
-        let log = std::fs::metadata(AgentFiles::of(state, run, agent).log);
-        if number.is_none() || log.is_ok() {
+    for (run, file) in files_of(state, &agents) {
+        if let Ok(file) = std::fs::symlink_metadata(file) {
             runs.insert(run);
+            bytes += file.len();
         }
-        bytes += log.map_or(0, |log| log.len());
+    }
+    if number.is_none() {
+        runs.extend(agents.iter().map(|(run, _)| run));
     }
     Json(json!({"runs": runs.len(), "bytes": bytes}))
 }
@@ -165,18 +183,17 @@ pub async fn delete(
     }
     state.check_not_others(project_id, number)?;
     // Read before the check, so an agent that starts right after it keeps its log.
-    let agents = state.agents_of(project_id, Some(number));
+    let files = files_of(&state, &state.agents_of(project_id, Some(number)));
     state.check_idle(project_id, number)?;
-    let deleted = agents.into_iter().try_for_each(|(run, agent)| {
-        let log = AgentFiles::of(&state, run, agent).log;
-        match std::fs::remove_file(&log) {
+    let deleted = files
+        .into_iter()
+        .try_for_each(|(_, file)| match std::fs::remove_file(&file) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
-                let message = format!("Could not delete {}: {e}", log.display());
+                let message = format!("Could not delete {}: {e}", file.display());
                 Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message))
             }
             _ => Ok(()),
-        }
-    });
+        });
     let _ = state.changes.send(());
     deleted.map(|()| Json(json!({})))
 }

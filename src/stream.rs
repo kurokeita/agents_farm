@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -50,6 +51,12 @@ pub struct Outcome {
     /// Of the browser checks. Strict, unlike the fixes: an entry left out could be one that failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub criteria: Vec<CriterionResult>,
+    /// Of the final browser check: a file that the host can use, by its path in the run's folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<PathBuf>,
+    /// Why there is no such file. From the host, never from the agent.
+    #[serde(rename = "clipFailed", skip_serializing_if = "Option::is_none")]
+    pub clip_failed: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -86,6 +93,8 @@ impl Outcome {
             findings: vec![],
             fixes: vec![],
             criteria: vec![],
+            clip: None,
+            clip_failed: None,
         }
     }
 

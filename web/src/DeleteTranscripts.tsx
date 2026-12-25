@@ -34,7 +34,7 @@ export function DeleteTranscripts({
 			{asking && (
 				<TranscriptsConfirm
 					title={`Delete the transcripts of #${number}?`}
-					description="The stream logs of all its runs are deleted. The runs stay listed with their stages and results."
+					description="The stream logs and clips of all its runs are deleted. The runs stay listed with their stages and results."
 					action="Delete"
 					url={`/api/projects/${project}/work-items/${number}/transcripts`}
 					trigger={trigger}

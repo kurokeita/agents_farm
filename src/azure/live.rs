@@ -7,8 +7,8 @@ use tokio::sync::Mutex;
 use super::*;
 use crate::live::recording::{self, ORGANIZATION};
 use crate::live::{
-    can_write, finding, is_restored, names_to_check, reads_as_logged_out, replace_fixture, skipped,
-    undone,
+    MARK, can_write, finding, is_restored, names_to_check, reads_as_logged_out, replace_fixture,
+    skipped, undone,
 };
 use crate::poll::Tracker;
 use crate::projects::run_command;
@@ -18,7 +18,6 @@ const URL: &str = "AGENTS_FARM_LIVE_AZURE_URL";
 const FIXTURE: &str = include_str!("../../fakes/fixtures/azure-poll.json");
 /// Stands in for the name of the scratch project.
 const PROJECT: &str = "agents-farm";
-const MARK: &str = "agents-farm-live-suite";
 
 fn board() -> Option<Board> {
     let url = crate::live::place(URL)?;
@@ -360,6 +359,82 @@ async fn the_comment_command_of_the_triage_prompt_posts_markdown() {
             .ok_or(format!("{left} comments are still there"))
     };
     let writes = format!("a comment with {MARK} on {}", seed.url);
+    undone(&writes, case, undo).await;
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
+    if !can_write() {
+        return;
+    }
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let mut drafts = items.iter().flat_map(|item| item.open_pull_requests(true));
+    let Some(draft) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+    let repo = Repo {
+        organization: board.organization.clone(),
+        project: board.project.clone(),
+        name: board.project.clone(),
+    };
+    let organization = organization_url(&repo.organization);
+    let route = [
+        format!("project={}", repo.project),
+        format!("repositoryId={}", repo.name),
+        format!("pullRequestId={draft}"),
+    ];
+    let invoke = async |resource: &str, more: &[&str]| -> Result<Value, String> {
+        let mut args = vec!["devops", "invoke", "--area", "git", "--resource", resource];
+        args.extend(["--api-version", "7.1", "--route-parameters"]);
+        args.extend(route.iter().map(String::as_str));
+        args.extend(more);
+        args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
+        let out = run_command("az", &args).await?;
+        // A delete answers with nothing.
+        Ok(serde_json::from_str(&out).unwrap_or_default())
+    };
+    // Found by the mark, so an undo never takes what someone else wrote.
+    let ours = async |resource: &str, text: &str| -> Result<Vec<Value>, String> {
+        let mut read = invoke(resource, &[]).await?;
+        let all = read["value"].as_array_mut().map(std::mem::take);
+        let all = all.ok_or(format!("{resource} answered without a list"))?;
+        let has_mark = |entry: &Value| {
+            let text = entry.pointer(text).and_then(Value::as_str);
+            text.is_some_and(|text| text.contains(MARK))
+        };
+        Ok(all.into_iter().filter(has_mark).collect())
+    };
+    let threads = async || ours("pullRequestThreads", "/comments/0/content").await;
+    let attachments = async || ours("pullRequestAttachments", "/displayName").await;
+    let name = format!("{MARK}.webm");
+    let case = async {
+        let number = draft.parse().unwrap();
+        let clip = crate::live::clip();
+        repo.post_clip(number, MARK, &clip, &name).await.unwrap();
+        let threads = threads().await.unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0]["status"], "closed");
+        assert_eq!(attachments().await.unwrap().len(), 1);
+    };
+    let undo = async {
+        for thread in threads().await? {
+            let thread = format!("threadId={}", thread["id"]);
+            let comment = [&*thread, "commentId=1", "--http-method", "DELETE"];
+            invoke("pullRequestThreadComments", &comment).await?;
+        }
+        if !attachments().await?.is_empty() {
+            let file = format!("fileName={name}");
+            let file = [&*file, "--http-method", "DELETE"];
+            invoke("pullRequestAttachments", &file).await?;
+        }
+        let left = threads().await?.len() + attachments().await?.len();
+        (left == 0)
+            .then_some(())
+            .ok_or(format!("{left} of the two are still there"))
+    };
+    let writes = format!("a thread and an attachment with {MARK} on pull request {draft}");
     undone(&writes, case, undo).await;
 }
 
