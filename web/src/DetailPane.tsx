@@ -5,6 +5,7 @@ import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
+import { DeleteTranscripts } from "./DeleteTranscripts";
 import { FeedbackBox } from "./FeedbackBox";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -41,10 +42,12 @@ function ago(since: number, now: number) {
 
 function LastEvent({ run }: { run: Run }) {
 	const atStage = run.stages.find(({ stage }) => stage === run.stage);
+	// The factory alone knows whether the logs of a run that is over are still there.
+	const agents = isOver(run) ? [] : (atStage?.agents ?? []);
 	const lastEventAt = useTranscript((s) =>
 		Math.max(
 			run.lastEventAt ?? 0,
-			...(atStage?.agents ?? []).map((agent) => s.lastEvents[agent] ?? 0),
+			...agents.map((agent) => s.lastEvents[agent] ?? 0),
 		),
 	);
 	const [, tick] = useState(0);
@@ -369,6 +372,8 @@ type Choice = { run: number | null; stage?: Stage; place?: number } | undefined;
 type Shown = Run["stages"][number] & { place: number };
 
 function PaneTabs({
+	project,
+	number,
 	item,
 	runs,
 	openRun,
@@ -377,6 +382,8 @@ function PaneTabs({
 	inbox,
 	missing,
 }: {
+	project: number;
+	number: number;
 	item?: WorkItem;
 	runs: Run[];
 	openRun?: Run;
@@ -407,7 +414,11 @@ function PaneTabs({
 				)}
 			</Tabs.Panel>
 			<Tabs.Panel value="transcript" className="transcript">
-				{runs.length === 0 && <p>No agent has worked on this item yet.</p>}
+				{runs.length === 0 ? (
+					<p>No agent has worked on this item yet.</p>
+				) : (
+					<DeleteTranscripts project={project} number={number} runs={runs} />
+				)}
 				{runs.map((run, index) => {
 					const open = run.id === openRun?.id;
 					const latest = index === 0;
@@ -625,6 +636,8 @@ export function DetailPane({
 						</Button>
 					</div>
 					<PaneTabs
+						project={project.id}
+						number={number}
 						item={item}
 						runs={runs}
 						openRun={openRun}

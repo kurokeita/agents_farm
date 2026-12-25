@@ -26,6 +26,7 @@ mod plots;
 mod poll;
 mod processes;
 mod projects;
+mod removal;
 mod review;
 mod run_settings;
 mod runs;
@@ -157,6 +158,11 @@ async fn main() {
         .route("/api/folders", get(folders::list))
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
+        .route("/api/projects/{id}/remove", post(removal::remove))
+        .route(
+            "/api/projects/{id}/transcripts",
+            get(transcript::size_of_project),
+        )
         .route("/api/run-defaults", put(run_settings::save_defaults))
         .route("/api/tab-title-prefix", put(tab_title::save_prefix))
         .route(
@@ -182,6 +188,14 @@ async fn main() {
         .route(
             "/api/projects/{id}/work-items/{number}/teardown",
             post(teardown::start),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/transcripts",
+            get(transcript::size_of_work_item),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/delete-transcripts",
+            post(transcript::delete),
         )
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))

@@ -1016,14 +1016,7 @@ async fn a_new_tracker_url_leaves_the_runs_of_the_old_one_behind() {
 #[tokio::test]
 async fn runs_of_two_trackers_on_the_same_number_keep_their_own_worktrees() {
     let seed = facts(&["needs-info"], &["kurokeita"]);
-    let mut scenario = triage_scenario(seed, &[], json!({"until": "/never"}));
-    let ours = scenario["gh"].to_string();
-    let theirs = ours
-        .replace("owner=kurokeita", "owner=acme")
-        .replace("name=agents_farm", "name=widgets")
-        .replace("kurokeita/agents_farm", "acme/widgets");
-    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
-    scenario["gh"].as_array_mut().unwrap().extend(theirs);
+    let scenario = with_widgets_too(triage_scenario(seed, &[], json!({"until": "/never"})));
     let farm = TriageFarm::start(&scenario).await;
     assert_eq!(farm.plant().await.0, 200);
     wait_for(|| !farm.host.calls("stdin").is_empty()).await;
@@ -1100,6 +1093,17 @@ fn triage_scenario(facts: Value, writes: &[&str], claude: Value) -> Value {
         .as_object_mut()
         .unwrap()
         .extend(claude.as_object().unwrap().clone());
+    scenario
+}
+
+fn with_widgets_too(mut scenario: Value) -> Value {
+    let ours = scenario["gh"].to_string();
+    let theirs = ours
+        .replace("owner=kurokeita", "owner=acme")
+        .replace("name=agents_farm", "name=widgets")
+        .replace("kurokeita/agents_farm", "acme/widgets");
+    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
+    scenario["gh"].as_array_mut().unwrap().extend(theirs);
     scenario
 }
 
@@ -1834,8 +1838,7 @@ async fn a_run_that_failed_before_there_were_notices_gets_a_fresh_agent() {
     let farm = TriageFarm::claimed(json!({"result": null})).await;
     farm.plant().await;
     farm.inbox_of(1).await;
-    let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite")).unwrap();
-    db.execute("DELETE FROM inbox", []).unwrap();
+    farm.db().execute("DELETE FROM inbox", []).unwrap();
     let poll = farm.until("triaging", true).await;
     assert_eq!(poll["runs"][TRIAGED.to_string()][0]["interrupted"], false);
 
@@ -6885,4 +6888,550 @@ async fn a_teardown_skill_without_a_free_farmhand_waits_in_the_inbox() {
         "{notice}"
     );
     assert!(farm.worktree().exists());
+}
+
+impl TriageFarm {
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = send(reqwest::Method::GET, &self.host, path, &json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    async fn delete_transcripts(&self) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/delete-transcripts");
+        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+    }
+}
+
+#[tokio::test]
+async fn the_transcripts_of_finished_runs_go_and_their_outcomes_and_runs_stay() {
+    let farm = TriageFarm::stopped().await;
+    farm.work_again().await;
+    let logs = |run: u64| {
+        let files = std::fs::read_dir(farm.data.path().join(format!("runs/{run}"))).unwrap();
+        let files = files.map(|file| file.unwrap());
+        files
+            .filter(|file| file.path().extension().is_some_and(|end| end == "jsonl"))
+            .map(|file| file.metadata().unwrap().len())
+            .collect::<Vec<_>>()
+    };
+    let bytes: u64 = logs(1).iter().chain(&logs(2)).sum();
+    let before = poll_until(&farm.host, |_| true).await["runs"][TRIAGED.to_string()].clone();
+    let size = format!("/api/projects/1/work-items/{TRIAGED}/transcripts");
+    assert_eq!(farm.get(&size).await, json!({"runs": 2, "bytes": bytes}));
+
+    let (status, body) = farm.delete_transcripts().await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((logs(1), logs(2)), (vec![], vec![]));
+    assert!(farm.run_file("agent-2.outcome.json").exists());
+    assert_eq!(transcript(&farm.host).await.0, 410);
+    assert_eq!(farm.get(&size).await, json!({"runs": 0, "bytes": 0}));
+    let mut after = poll_until(&farm.host, |_| true).await["runs"][TRIAGED.to_string()].clone();
+    for (after, before) in after
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(before.as_array().unwrap())
+    {
+        assert_eq!(after["lastEventAt"], Value::Null);
+        after["lastEventAt"] = before["lastEventAt"].clone();
+    }
+    assert_eq!(after, before, "the runs stay listed as they were");
+
+    let never_started = {
+        let db = farm.db();
+        let again = "INSERT INTO agents (run_id, stage, session_id)
+            SELECT run_id, stage, session_id FROM agents WHERE id = 1";
+        db.execute(again, []).unwrap();
+        db.last_insert_rowid()
+    };
+    let url = format!("{}/api/agents/{never_started}/transcript", farm.host.base);
+    let after_a_deleted_one = reqwest::get(url).await.unwrap();
+    assert_eq!(after_a_deleted_one.status(), 410);
+}
+
+#[tokio::test]
+async fn transcripts_stay_while_a_run_or_a_second_setup_of_the_work_item_is_not_over() {
+    let farm = TriageFarm::stopped().await;
+    let log = farm.run_file("agent-2.jsonl");
+    let refused = async || {
+        let (status, body) = farm.delete_transcripts().await;
+        assert_eq!(status, 409, "{body}");
+        assert!(log.exists());
+    };
+    let hold = farm.worktree().join("hold");
+    farm.host.script(&TriageFarm::held_scenario(
+        json!({"verify": {"until": "/never"}}),
+    ));
+    assert_eq!(farm.work().await.0, 200);
+    refused().await;
+    assert_eq!(farm.command_of(2, "pause", &json!({})).await.0, 200);
+    refused().await;
+    assert_eq!(farm.command_of(2, "stop", &json!({})).await.0, 200);
+    let held = json!({"worktreeSetup": script_running(&held_setup())});
+    assert_eq!(farm.save_settings(held).await.0, 200);
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    farm.work_again().await;
+    std::fs::write(&hold, "").unwrap();
+    assert_eq!(farm.command_of(3, "setup", &json!({})).await.0, 200);
+    refused().await;
+
+    std::fs::remove_file(hold).unwrap();
+    farm.until_run_is_at("finished", "summary").await;
+    assert_eq!(farm.delete_transcripts().await.0, 200);
+    assert!(!log.exists());
+}
+
+async fn remove(host: &Host, project: i64) -> (u16, Value) {
+    let path = format!("/api/projects/{project}/remove");
+    send(reqwest::Method::POST, host, &path, &json!({})).await
+}
+
+impl TriageFarm {
+    async fn removal_is_blocked_by(&self, reasons: &[&str]) {
+        let shown = |poll: &Value| poll["removalBlockers"] == json!(reasons);
+        poll_until(&self.host, shown).await;
+        let (status, body) = remove(&self.host, 1).await;
+        assert_eq!(status, 409, "{body}");
+        for reason in reasons {
+            assert!(body["error"].as_str().unwrap().contains(reason), "{body}");
+        }
+    }
+
+    fn worktree_reason(&self, number: u64, folder: &Path) -> String {
+        let folder = folder.canonicalize().unwrap();
+        format!("#{number} still has a worktree in {}", folder.display())
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.data.path().join("agents_farm.sqlite")).unwrap()
+    }
+
+    /// For a project whose only run has the same id.
+    fn row_counts(&self, id: i64) -> Vec<i64> {
+        let of_project = ["runs", "inbox", "plots", "merges"].map(|table| (table, "project_id"));
+        let of_run = ["agents", "feedback"].map(|table| (table, "run_id"));
+        let count = |(table, column): &(&str, &str)| {
+            let sql = format!("SELECT count(*) FROM {table} WHERE {column} = {id}");
+            self.db().query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        of_project.iter().chain(&of_run).map(count).collect()
+    }
+
+    async fn triaged_twice() -> TriageFarm {
+        let farm = TriageFarm::claimed(json!({"result": done()})).await;
+        for _ in 0..2 {
+            assert_eq!(farm.plant().await.0, 200);
+            farm.until("needs-info", false).await;
+        }
+        farm
+    }
+}
+
+impl Host {
+    /// From here on each `gh` call adds a line to the file `held` and waits for the file `go`.
+    fn hold_gh(&self) {
+        let fakes = self.fakes.path();
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("fakes/gh");
+        let script = format!(
+            "#!/bin/sh\ncd '{}'\necho \"$*\" >> held\nwhile ! test -f go; do sleep 0.02; done\nexec '{}' \"$@\"\n",
+            fakes.display(),
+            real.display()
+        );
+        let next = fakes.join("next-gh");
+        std::fs::write(&next, script).unwrap();
+        let runnable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&next, runnable).unwrap();
+        std::fs::rename(next, fakes.join("gh")).unwrap();
+    }
+
+    fn held_calls(&self) -> String {
+        std::fs::read_to_string(self.fakes.path().join("held")).unwrap_or_default()
+    }
+
+    fn let_gh_go(&self) {
+        std::fs::write(self.fakes.path().join("go"), "").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_unfinished_run_and_a_worktree_on_disk_each_block_a_removal() {
+    let farm = TriageFarm::held(json!({"verify": {"until": "/never"}})).await;
+    let run = format!("#{TRIAGED} has an unfinished run");
+    assert_eq!(farm.work().await.0, 200);
+    let worktree = farm.worktree_reason(TRIAGED, &farm.worktree());
+
+    farm.removal_is_blocked_by(&[&run, &worktree]).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.removal_is_blocked_by(&[&run, &worktree]).await;
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    farm.removal_is_blocked_by(&[&worktree]).await;
+
+    let folders = farm.data.path().join("worktrees");
+    let left_by_a_triage = folders.join("triage-1-acme_old-7");
+    std::fs::create_dir(&left_by_a_triage).unwrap();
+    std::fs::create_dir(folders.join("work-11-acme_other-7")).unwrap();
+    let left = farm.worktree_reason(7, &left_by_a_triage);
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    farm.removal_is_blocked_by(&[&left]).await;
+
+    std::fs::remove_dir(left_by_a_triage).unwrap();
+    poll_until(&farm.host, |poll| poll["removalBlockers"] == json!([])).await;
+    let (status, body) = remove(&farm.host, 1).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(projects(&farm.host).await, json!([]));
+    assert!(farm.has_branch(BRANCH), "the clone stays as it is");
+    assert_eq!(remove(&farm.host, 1).await.0, 404);
+}
+
+#[tokio::test]
+async fn an_unfinished_run_under_an_earlier_tracker_url_blocks_a_removal_too() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    assert_eq!(farm.plant().await.0, 200);
+    let clone = farm.clone.path();
+    let url = "https://github.com/acme/widgets";
+    git(clone, &["remote", "set-url", "origin", url]);
+    assert_eq!(edit_project(&farm.host, 1, clone, url).await.0, 200);
+
+    let (status, body) = remove(&farm.host, 1).await;
+
+    assert_eq!(status, 409, "{body}");
+    let run =
+        format!("#{TRIAGED} has an unfinished run under https://github.com/kurokeita/agents_farm");
+    assert!(body["error"].as_str().unwrap().contains(&run), "{body}");
+}
+
+#[tokio::test]
+async fn a_removal_is_refused_while_a_move_or_a_run_start_is_on_its_way() {
+    let farm = TriageFarm::held(json!({})).await;
+    let moving = format!("#{TRIAGED} is being moved");
+    let starting = format!("a run on #{TRIAGED} is starting");
+    let blocks = async |reason: &str| {
+        farm.removal_is_blocked_by(&[reason]).await;
+        farm.host.let_gh_go();
+    };
+
+    farm.host.hold_gh();
+    let ((status, body), ()) = tokio::join!(farm.move_to("send-back"), blocks(&moving));
+    assert_eq!(status, 200, "{body}");
+    std::fs::remove_file(farm.host.fakes.path().join("go")).unwrap();
+    let ((status, body), ()) = tokio::join!(farm.work(), blocks(&starting));
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_removal_is_refused_while_a_second_setup_or_a_teardown_is_at_work() {
+    let farm = TriageFarm::with_setup("script", &held_setup(), json!({})).await;
+    let wait = "while test -f hold; do sleep 0.02; done";
+    let entries = json!({"worktreeSetup": script_running(&held_setup()),
+        "worktreeTeardown": script_running(wait)});
+    assert_eq!(farm.save_settings(entries).await.0, 200);
+    farm.work_again().await;
+    let worktree = farm.worktree_reason(TRIAGED, &farm.worktree());
+    let hold = farm.worktree().join("hold");
+    std::fs::write(&hold, "").unwrap();
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    let doing = format!("the worktree of #{TRIAGED} is being set up again");
+    farm.removal_is_blocked_by(&[&doing, &worktree]).await;
+    std::fs::remove_file(&hold).unwrap();
+    farm.until_run_is_at("finished", "summary").await;
+
+    std::fs::write(&hold, "").unwrap();
+    assert_eq!(farm.tear_down().await.0, 200);
+    let doing = format!("the worktree of #{TRIAGED} is being torn down");
+    farm.removal_is_blocked_by(&[&doing, &worktree]).await;
+}
+
+#[tokio::test]
+async fn a_removed_project_leaves_another_alone_and_comes_back_as_a_new_one() {
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = with_widgets_too(triage_scenario(seed, &[], json!({"result": done()})));
+    let farm = TriageFarm::start(&scenario).await;
+    let clone = farm.clone.path();
+    let origin = |url: &str| git(clone, &["remote", "set-url", "origin", url]);
+    let url = "https://github.com/acme/widgets";
+    origin(url);
+    assert_eq!(add_project(&farm.host, clone, url).await.0, 200);
+    origin(farm.remote.path().to_str().unwrap());
+    for project in [1, 2] {
+        let path = format!("/api/projects/{project}/work-items/{TRIAGED}/triage");
+        let (status, body) = send(reqwest::Method::POST, &farm.host, &path, &run_settings()).await;
+        assert_eq!(status, 200, "{body}");
+        let id = project.to_string();
+        snapshot_until(&farm.host, |s| {
+            s["farm"]["polls"][&id]["runs"][TRIAGED.to_string()][0]["state"] == "finished"
+        })
+        .await;
+    }
+    farm.db()
+        .execute_batch(
+            "INSERT INTO merges VALUES (1, 'a', 41, '[]', 0), (2, 'b', 41, '[]', 0);
+            INSERT INTO feedback (run_id, text) VALUES (1, 'a'), (2, 'b');",
+        )
+        .unwrap();
+    let prefix = json!({"tabTitlePrefix": "Mine"});
+    let saved = send(
+        reqwest::Method::PUT,
+        &farm.host,
+        "/api/tab-title-prefix",
+        &prefix,
+    )
+    .await;
+    assert_eq!(saved.0, 200);
+    farm.host.script(&json!({}));
+    farm.inbox_of(2).await;
+    let log = std::fs::metadata(farm.run_file("agent-1.jsonl")).unwrap();
+    let size = json!({"runs": 1, "bytes": log.len()});
+    assert_eq!(farm.get("/api/projects/1/transcripts").await, size);
+    let of_the_clone = || git(clone, &["for-each-ref"]) + &git(clone, &["status", "--porcelain"]);
+    let (clone_before, theirs_before) = (of_the_clone(), farm.row_counts(2));
+    assert!(farm.row_counts(1).iter().all(|count| *count > 0));
+
+    let (status, body) = remove(&farm.host, 1).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(farm.row_counts(1), [0; 6]);
+    assert_eq!(farm.row_counts(2), theirs_before);
+    assert!(!farm.data.path().join("runs/1").exists());
+    assert!(farm.data.path().join("runs/2/agent-2.jsonl").exists());
+    let left = snapshot_until(&farm.host, |_| true).await;
+    let polls = left["farm"]["polls"].as_object().unwrap();
+    assert_eq!(polls.keys().collect::<Vec<_>>(), ["2"]);
+    assert_eq!(farm.inbox_of(1).await[0]["project"], 2);
+    assert_eq!(of_the_clone(), clone_before);
+
+    assert_eq!(remove(&farm.host, 2).await.0, 200);
+    let farm = farm.restarted(scenario);
+    let empty = snapshot_until(&farm.host, |_| true).await;
+    assert_eq!(empty["farm"]["projects"], json!([]));
+    assert_eq!(empty["tabTitlePrefix"], "Mine");
+    let clone = farm.clone.path();
+    let url = "https://github.com/kurokeita/agents_farm";
+    git(clone, &["remote", "set-url", "origin", url]);
+    let (status, added) = add_project(&farm.host, clone, url).await;
+    assert_eq!(
+        (status, &added["project"]["id"]),
+        (200, &3.into()),
+        "{added}"
+    );
+    let poll = poll_until(&farm.host, |p| p["status"] == "ok").await;
+    assert_eq!(poll["runs"], json!({}));
+    assert_eq!(poll["plots"], json!([null]));
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_poll_and_an_edit_that_outlast_the_removal_bring_nothing_back() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    farm.host.hold_gh();
+    wait_for(|| farm.host.held_calls().contains("operationName=Issues")).await;
+
+    let removal = async {
+        wait_for(|| farm.host.held_calls().contains("repo view")).await;
+        let (status, body) = remove(&farm.host, 1).await;
+        assert_eq!(status, 200, "{body}");
+        farm.host.script(&json!({}));
+        farm.host.let_gh_go();
+    };
+    let ((status, body), ()) = tokio::join!(farm.save_settings(json!({})), removal);
+
+    assert_eq!(status, 409, "{body}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let polls = farm
+        .host
+        .held_calls()
+        .matches("operationName=Issues")
+        .count();
+    assert_eq!(polls, 1, "one poll was reading, and none came after it");
+    let snapshot = snapshot_until(&farm.host, |_| true).await;
+    assert_eq!(snapshot["farm"]["projects"], json!([]));
+    assert_eq!(snapshot["farm"]["polls"], json!({}));
+    assert_eq!(snapshot["inbox"], json!([]));
+}
+
+#[tokio::test]
+async fn a_run_folder_that_cannot_be_deleted_keeps_the_project_until_the_next_try() {
+    let farm = TriageFarm::triaged_twice().await;
+    let folder = farm.data.path().canonicalize().unwrap().join("runs/2");
+    let allow = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&folder, mode).unwrap();
+    };
+    allow(0o555);
+
+    let (status, body) = remove(&farm.host, 1).await;
+
+    allow(0o755);
+    assert_eq!(status, 500, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains(folder.to_str().unwrap()), "{error}");
+    let poll = poll_until(&farm.host, |_| true).await;
+    let runs = poll["runs"][TRIAGED.to_string()].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "no row is gone");
+
+    assert_eq!(remove(&farm.host, 1).await.0, 200);
+    assert!(!folder.exists());
+    assert_eq!(projects(&farm.host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_project_takes_no_command_once_its_removal_has_begun() {
+    let farm = TriageFarm::triaged_twice().await;
+    let runs = farm.data.path().join("runs");
+    for file in 0..20_000 {
+        std::fs::write(runs.join(format!("2/{file}")), "").unwrap();
+    }
+    let commands = async {
+        // The folders go one by one, so the second one is still being deleted.
+        wait_for(|| !runs.join("1").exists()).await;
+        tokio::join!(
+            farm.plant(),
+            farm.move_to("ready-for-agent"),
+            farm.delete_transcripts(),
+            remove(&farm.host, 1),
+        )
+    };
+
+    let ((status, body), answers) = tokio::join!(remove(&farm.host, 1), commands);
+
+    assert_eq!(status, 200, "{body}");
+    let refused = (409, json!({"error": "This project is being removed"}));
+    let (planted, moved, deleted, removed) = answers;
+    assert_eq!(
+        [planted, moved, deleted, removed],
+        [(); 4].map(|()| refused.clone())
+    );
+}
+
+#[tokio::test]
+async fn a_port_that_stays_in_use_raises_no_notice_for_a_removed_project() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let port = farm
+        .db()
+        .query_row("SELECT port FROM runs", [], |r| r.get(0));
+    let port: u16 = port.unwrap();
+    let _app = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_eq!(farm.tear_down().await.0, 200);
+    poll_until(&farm.host, |poll| poll["removalBlockers"] == json!([])).await;
+
+    assert_eq!(remove(&farm.host, 1).await.0, 200);
+
+    tokio::time::sleep(GRACE + Duration::from_millis(500)).await;
+    farm.inbox_of(0).await;
+}
+
+/// The factory's tables from before ids were kept for good, with the columns in the order in which
+/// later versions added them. `port` and `place` are still missing.
+const OLD_TABLES: &str = "
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL,
+        work_item INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        state TEXT NOT NULL,
+        claimed INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX one_unfinished_run
+        ON runs (project_id, work_item) WHERE state NOT IN ('stopped', 'finished');
+    CREATE TABLE agents (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        pid INTEGER,
+        pid_started TEXT
+    );
+    CREATE INDEX agents_by_run ON agents (run_id);
+    CREATE TABLE projects (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        tracker TEXT NOT NULL,
+        tracker_url TEXT NOT NULL,
+        clone_path TEXT NOT NULL,
+        repo_url TEXT NOT NULL
+    );
+    ALTER TABLE agents ADD COLUMN farmhand INTEGER;
+    ALTER TABLE runs ADD COLUMN tracker_url TEXT;
+    ALTER TABLE agents ADD COLUMN asking INTEGER;
+    ALTER TABLE agents ADD COLUMN interrupted INTEGER;
+    ALTER TABLE agents ADD COLUMN unread_prompt TEXT;
+    ALTER TABLE runs ADD COLUMN branch TEXT;
+    ALTER TABLE runs ADD COLUMN settings TEXT;
+    ALTER TABLE runs ADD COLUMN planted INTEGER;
+    ALTER TABLE runs ADD COLUMN clone_path TEXT;
+    ALTER TABLE runs ADD COLUMN repo_url TEXT;
+    ALTER TABLE projects ADD COLUMN settings TEXT;
+    ALTER TABLE projects ADD COLUMN scope TEXT;
+    ALTER TABLE runs ADD COLUMN run_settings TEXT;
+    INSERT INTO projects VALUES
+        (2, 'Widgets', 'github', 'https://github.com/acme/widgets', '/w', 'https://github.com/acme/widgets', '{}', '{}'),
+        (5, 'Gadgets', 'github', 'https://github.com/acme/gadgets', '/g', 'https://github.com/acme/gadgets', NULL, NULL);
+    INSERT INTO runs VALUES
+        (3, 2, 41, 'triage', 'finished', 1, 'https://github.com/acme/widgets', NULL, '{}', 1, '/w', 'https://github.com/acme/widgets', '{}'),
+        (9, 5, 7, 'verify', 'stopped', 0, 'https://github.com/acme/gadgets', 'feat/7-x', '{}', 0, '/g', 'https://github.com/acme/gadgets', NULL);
+    INSERT INTO agents VALUES
+        (4, 3, 'triage', 'first', 11, 'monday', 3, NULL, NULL, NULL),
+        (12, 9, 'verify', 'second', NULL, NULL, NULL, 1, 1, 'Look.');";
+
+type Rows = Vec<Vec<(String, rusqlite::types::Value)>>;
+
+fn rows_of(db: &rusqlite::Connection, table: &str) -> Rows {
+    let sql = format!("SELECT * FROM {table} ORDER BY id");
+    let mut rows = db.prepare(&sql).unwrap();
+    let names: Vec<String> = rows.column_names().map(String::from).collect();
+    let row = |r: &rusqlite::Row| {
+        let named = names.iter().enumerate();
+        named.map(|(at, n)| Ok((n.clone(), r.get(at)?))).collect()
+    };
+    rows.query_map([], row)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_from_before_ids_were_kept_for_good_keeps_every_row_and_is_changed_once() {
+    const TABLES: [&str; 3] = ["projects", "runs", "agents"];
+    let data = tempfile::tempdir().unwrap();
+    let open = || rusqlite::Connection::open(data.path().join("agents_farm.sqlite")).unwrap();
+    open().execute_batch(OLD_TABLES).unwrap();
+    let before = TABLES.map(|table| rows_of(&open(), table));
+
+    let host = Host::start(data.path());
+    let snapshot = snapshot_until(&host, |_| true).await;
+    drop(host);
+
+    let names = snapshot["farm"]["projects"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|p| (&p["id"], &p["name"])).collect();
+    let [widgets, gadgets] = ["Widgets", "Gadgets"].map(Value::from);
+    assert_eq!(names, [(&2.into(), &widgets), (&5.into(), &gadgets)]);
+    assert_eq!(snapshot["farm"]["polls"]["5"]["runs"]["7"][0]["id"], 9);
+    for (table, before) in TABLES.into_iter().zip(before) {
+        let after = rows_of(&open(), table);
+        assert_eq!(after.len(), before.len());
+        for (after, before) in after.iter().zip(&before) {
+            assert_eq!(after[..before.len()], before[..], "{table}");
+        }
+    }
+
+    let version = || -> i64 {
+        let sql = "PRAGMA schema_version";
+        open().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let changed_once = version();
+    let indexes = "SELECT count(*) FROM sqlite_schema
+        WHERE name IN ('agents_by_run', 'one_unfinished_run_per_tracker')";
+    let indexes: i64 = open().query_row(indexes, [], |r| r.get(0)).unwrap();
+    assert_eq!(indexes, 2);
+    drop(Host::start(data.path()));
+    assert_eq!(version(), changed_once);
+
+    open().execute("DELETE FROM projects", []).unwrap();
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let clone = clone_with_origin(Some("https://github.com/acme/widgets.git"));
+    let (_, added) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
+    assert_eq!(added["project"]["id"], 6, "{added}");
 }

@@ -35,7 +35,7 @@ pub mod teardown;
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id INTEGER NOT NULL,
         work_item INTEGER NOT NULL,
         stage TEXT NOT NULL,
@@ -51,7 +51,7 @@ pub const TABLES: &str = "
         port INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id INTEGER NOT NULL,
         stage TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -62,8 +62,9 @@ pub const TABLES: &str = "
         interrupted INTEGER,
         unread_prompt TEXT,
         place INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
+    );";
+
+pub const AGENTS_BY_RUN: &str = "CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the
 /// URL it started under. Runs once every run has the column: a file from before it gets it late.
@@ -109,12 +110,16 @@ pub struct Chore {
 }
 
 impl Chore {
-    fn in_the_way(self) -> Failure {
-        let doing = if self.stage == Stage::Teardown {
+    pub fn doing(self) -> &'static str {
+        if self.stage == Stage::Teardown {
             "torn down"
         } else {
             "set up again"
-        };
+        }
+    }
+
+    fn in_the_way(self) -> Failure {
+        let doing = self.doing();
         let message =
             format!("The worktree of this work item is being {doing}. Wait for it to end");
         refuse(StatusCode::CONFLICT, message)
@@ -315,6 +320,7 @@ impl AppState {
         };
         let planted = !has_plot(&self.polls.lock().unwrap());
         let mut planting = self.planting.lock().unwrap();
+        self.check_not_removing(project_id)?;
         let chores = self.chores.lock().unwrap();
         if let Some(chore) = chores.get(&(project_id, number)) {
             return Err(chore.in_the_way());
@@ -368,6 +374,7 @@ impl AppState {
         let of = (run.project.id, run.number);
         let planting = self.planting.lock().unwrap();
         let mut chores = self.chores.lock().unwrap();
+        self.check_not_removing(run.project.id)?;
         if let Some(chore) = chores.get(&of) {
             return Err(chore.in_the_way());
         }
@@ -544,6 +551,19 @@ impl AppState {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()
+    }
+
+    /// Every agent with its run, which is never without one. A `number` narrows them to that work item.
+    pub fn agents_of(&self, project_id: i64, number: Option<i64>) -> Vec<(i64, i64)> {
+        self.rows(
+            &format!(
+                "SELECT r.id, a.id FROM runs r JOIN agents a ON a.run_id = r.id
+                 WHERE r.project_id = ?1
+                    AND (?2 IS NULL OR r.work_item = ?2 AND r.{OF_ITS_TRACKER})"
+            ),
+            params![project_id, number],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// The agents that worked at the same place of the run's stage before this one, the oldest first.
@@ -963,6 +983,34 @@ fn worktree_of(
     };
     let name = format!("{kind}-{project}-{tracker}-{number}");
     state.data_dir.join("worktrees").join(name)
+}
+
+impl AppState {
+    /// Each folder that `worktree_of` named for the project, as a removal blocker. From the folders
+    /// alone, so one of an earlier Tracker URL or of a triage counts too.
+    pub fn worktree_folders(&self, project: i64) -> Vec<String> {
+        let folders = std::fs::read_dir(self.data_dir.join("worktrees"));
+        let mut found: Vec<String> = folders
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|folder| {
+                let name = folder.file_name().into_string().ok()?;
+                let rest = name
+                    .strip_prefix("work-")
+                    .or_else(|| name.strip_prefix("triage-"))?;
+                let rest = rest.strip_prefix(&format!("{project}-"))?;
+                let number = rest.rsplit('-').next()?;
+                let path = folder.path();
+                Some(format!(
+                    "#{number} still has a worktree in {}",
+                    path.display()
+                ))
+            })
+            .collect();
+        found.sort();
+        found
+    }
 }
 
 fn uuid_v4(hex: &str) -> String {
