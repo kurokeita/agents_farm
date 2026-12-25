@@ -89,6 +89,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		workItems: [triaging(number, title)],
 		plots: [number],
 		runs: {},
+		worktrees: { [number]: { tearingDown: false } },
 	});
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -503,6 +504,33 @@ test("a finished run's Notice has only Dismiss, which shows why it was refused",
 		"The entry is closed",
 	);
 	expect(fetchMock).toHaveBeenCalledWith("/api/inbox/5/dismiss", jsonPost);
+});
+
+test("a teardown Notice asks the same confirm as the pane", async () => {
+	fetchMock.mockResolvedValueOnce(
+		Response.json({ uncommitted: ["?? notes.md"], commits: [] }),
+	);
+	const due: InboxEntry = {
+		...paused,
+		run: null,
+		stage: null,
+		agent: null,
+		title: "Worktree teardown due",
+		reason: "teardown due",
+		actions: ["teardown"],
+	};
+	show([due]);
+	const entry = within(within(openInbox(1)).getByRole("listitem"));
+	fireEvent.click(entry.getByRole("button", { name: "Tear down" }));
+	const title = "Tear down the worktree of #7?";
+	const confirm = within(screen.getByRole("dialog", { name: title }));
+	expect(await confirm.findByText("?? notes.md")).toBeVisible();
+	fireEvent.click(confirm.getByRole("button", { name: "Tear down" }));
+	await act(async () => {});
+	expect(fetchMock).toHaveBeenLastCalledWith(
+		"/api/projects/1/work-items/7/teardown",
+		jsonPost,
+	);
 });
 
 test("a project-level Notice marks its project's tab and has no button and no Open link", () => {

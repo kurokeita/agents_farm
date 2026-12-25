@@ -49,6 +49,7 @@ function show(
 		workItems: workItem && [workItem],
 		plots: workItem?.state === "triaging" ? [7] : [null],
 		runs: run ? { "7": [run, ...older] } : {},
+		worktrees: {},
 	};
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -557,6 +558,64 @@ test("setup runs again on the newest run with an app once no agent is live", asy
 		pollBrings({ runs: { "7": runs } });
 		expect(screen.queryByRole("button", { name: SETUP })).toBeNull();
 	}
+});
+
+const idleWorktree = { worktrees: { "7": { tearingDown: false } } };
+const tearDown = () => screen.queryByRole("button", { name: "Tear down" });
+const confirmTearDown = () =>
+	screen.getByRole("dialog", { name: "Tear down the worktree of #7?" });
+
+test("Tear down names the uncommitted and unpushed work before it starts", async () => {
+	show(item({ state: "done" }), { run: { ...withApp, state: "finished" } });
+	expect(tearDown()).toBeNull();
+	pollBrings(idleWorktree);
+	loaded = () =>
+		Response.json({ uncommitted: ["?? notes.md"], commits: ["1a2b3c4 wip"] });
+	fireEvent.click(tearDown() as HTMLElement);
+	const confirm = within(confirmTearDown());
+	const go = confirm.getByRole("button", { name: "Tear down" });
+	expect(go).toHaveAttribute("aria-disabled", "true");
+	expect(await confirm.findByText("?? notes.md")).toBeVisible();
+	expect(confirm.getByText("1a2b3c4 wip")).toBeVisible();
+	expect(confirm.getByText(/^The worktree is deleted/)).toBeVisible();
+	expect(posted()).toEqual([]);
+
+	loaded = () => Response.json({ error: "all busy" }, { status: 409 });
+	fireEvent.click(go);
+	expect(await screen.findByRole("alert")).toHaveTextContent("all busy");
+	expect(posted()).toEqual([["/api/projects/1/work-items/7/teardown", {}]]);
+});
+
+test("Tear down still works when the check for unsaved work fails", async () => {
+	show(item({ state: "done" }));
+	pollBrings(idleWorktree);
+	loaded = () => Response.json({ error: "no remote" }, { status: 502 });
+	fireEvent.click(tearDown() as HTMLElement);
+	const confirm = within(confirmTearDown());
+	expect(await confirm.findByRole("alert")).toHaveTextContent("no remote");
+	fireEvent.click(confirm.getByRole("button", { name: "Tear down" }));
+	await waitFor(() => expect(posted()).toHaveLength(1));
+});
+
+test("Tear down waits for an unfinished run and for a teardown under way", () => {
+	show(item({ state: "working" }), { run: { ...withApp, state: "paused" } });
+	pollBrings(idleWorktree);
+	expect(tearDown()).toHaveAttribute("aria-disabled", "true");
+	const tornDown: Run = {
+		...withApp,
+		stage: "teardown",
+		stages: [...withApp.stages, { stage: "teardown", agent: 9 }],
+		agent: 9,
+	};
+	pollBrings({
+		runs: { "7": [tornDown] },
+		worktrees: { "7": { tearingDown: true } },
+	});
+	const busy = screen.getByRole("button", { name: "Tearing down…" });
+	expect(busy).toHaveAttribute("aria-disabled", "true");
+	openTranscriptTab();
+	expect(screen.getByRole("button", { name: "teardown" })).toBeVisible();
+	expect(screen.queryByRole("textbox", { name: "Feedback" })).toBeNull();
 });
 
 test("a stage's chip shows its transcript until the current stage's chip follows the run again", async () => {

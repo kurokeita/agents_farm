@@ -15,6 +15,7 @@ import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	type InboxEntry,
+	isOver,
 	type MoveAction,
 	type Poll,
 	type Project,
@@ -27,6 +28,7 @@ import {
 	useFarm,
 	type WorkItem,
 } from "./store";
+import { TearDown } from "./TearDown";
 import { type Entry, openTranscript, useTranscript } from "./transcript";
 
 function ago(since: number, now: number) {
@@ -74,10 +76,13 @@ function StageChips({
 	shownStage: Stage | undefined;
 	onShow: (stage: Stage) => void;
 }) {
-	const setUp = run.stages.some(({ stage }) => stage === "setup");
-	const working: Stage[] = setUp
-		? ["setup", ...WORKING_STAGES]
-		: WORKING_STAGES;
+	const reached = (chore: Stage) =>
+		run.stages.some(({ stage }) => stage === chore) ? [chore] : [];
+	const working: Stage[] = [
+		...reached("setup"),
+		...WORKING_STAGES,
+		...reached("teardown"),
+	];
 	const stages: Stage[] = run.stage === "triage" ? ["triage"] : working;
 	return (
 		<div className="chips">
@@ -109,9 +114,6 @@ const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
 	stopped: [],
 	finished: [],
 };
-
-const isOver = (run: Run) =>
-	run.state === "stopped" || run.state === "finished";
 
 /** A run that is paused at its setup has Retry stage for it. */
 function canSetUpAgain(run: Run, runs: Run[]) {
@@ -565,6 +567,7 @@ export function DetailPane({
 							/>
 						)}
 						<FormError error={error} />
+						<TearDown project={project} number={number} />
 						<CommandButton
 							label="Refresh"
 							send={() => postCommand(project.id, number, "refresh")}

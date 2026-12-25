@@ -16,6 +16,7 @@ import {
 	saveDraft,
 	useFarm,
 } from "./store";
+import { TearDown } from "./TearDown";
 
 type OpenItem = (id: number, project: number, workItem: number) => void;
 
@@ -139,9 +140,15 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
 			{entry.kind === "notice" && run !== null && (
 				<RunActions
 					run={run}
-					actions={entry.actions.filter((action) => action !== "dismiss")}
+					actions={entry.actions.filter(
+						(action) => action !== "dismiss" && action !== "teardown",
+					)}
 				/>
 			)}
+			{entry.kind === "notice" &&
+				entry.actions.includes("teardown") &&
+				project &&
+				workItem !== null && <TearDown project={project} number={workItem} />}
 			{entry.kind === "notice" && entry.actions.includes("dismiss") && (
 				<CommandButton label="Dismiss" send={() => dismissNotice(id)} />
 			)}

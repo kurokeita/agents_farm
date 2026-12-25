@@ -22,6 +22,7 @@ test("a triage run shows the triage crop, pending until its writes are through",
 			status: "ok",
 			plots: [5, 6, 8],
 			runs: {},
+			worktrees: {},
 			workItems: [
 				{ ...triaging, agentActive: true },
 				{ ...triaging, number: 6, pending: true },
@@ -61,6 +62,7 @@ test("a work item on its way back to the bag keeps its plot until its writes are
 			status: "ok",
 			plots: [5],
 			runs: {},
+			worktrees: {},
 			workItems: [{ ...workItem(5, "new"), pending: true }],
 		},
 		[],
@@ -82,6 +84,7 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 			status: "ok",
 			plots: [9, null, 4, 7],
 			runs: {},
+			worktrees: {},
 			workItems: [
 				workItem(4, "drafted"),
 				workItem(7, "ready-for-merge"),
@@ -115,12 +118,13 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		{
 			status: "ok",
 			plots: [4, 7, 8, 9, 10],
+			worktrees: {},
 			runs: {
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
 				"9": [run("setup", "running")],
-				"10": [run("setup", "running")],
+				"10": [run("teardown", "running")],
 			},
 			workItems: [
 				workItem(4, "drafted"),
@@ -149,6 +153,7 @@ test("a stored plot shows its number before the first poll returns", () => {
 				plots: [null, 41],
 				workItems: null,
 				runs: {},
+				worktrees: {},
 			},
 			[],
 		),

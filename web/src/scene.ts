@@ -142,7 +142,10 @@ export function plotViews(
 			(r) => r.state === "running" || r.state === "paused",
 		);
 		return {
-			step: run && run.stage !== "setup" ? run.stage : growth.step,
+			step:
+				run && run.stage !== "setup" && run.stage !== "teardown"
+					? run.stage
+					: growth.step,
 			title: `#${number} ${item.title}`,
 			state: signText(item, growth.label, paused, waitingOnDev),
 			faded: item.pending,
