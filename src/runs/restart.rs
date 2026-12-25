@@ -148,7 +148,7 @@ fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
         // The dev paused it, so there is nothing to tell.
         let by_dev = outcome.status == Status::Interrupted;
         let notice = (outcome.status.name(), &*outcome.summary);
-        pause(state, &run, Some(notice).filter(|_| !by_dev));
+        pause(state, &run, (!by_dev).then_some(notice));
         return None;
     }
     let checks = run.settings.browser_checks();
