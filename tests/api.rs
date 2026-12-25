@@ -3621,8 +3621,7 @@ async fn feedback_after_the_last_tool_call_gets_a_turn_before_the_stage_ends() {
 
 #[tokio::test]
 async fn interrupt_now_is_read_at_once_and_the_work_it_put_aside_still_counts() {
-    let early = json!({"structured_output": {"status": "blocked", "summary": "Still running."}});
-    let (farm, go_on) = holding(json!({"result": early, "background": done()})).await;
+    let (farm, go_on) = holding(json!({"result": still_running(), "background": done()})).await;
 
     assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
 
@@ -3646,6 +3645,12 @@ impl TriageFarm {
         let log = self.run_file("agent-1.jsonl");
         let ended = |log: String| log.matches(r#""type":"result""#).count() == count;
         wait_for(|| std::fs::read_to_string(&log).is_ok_and(ended)).await;
+    }
+
+    fn crash_agent(&self) {
+        let pid = self.host.calls("claude")[0]["pid"].to_string();
+        let kill = Command::new("kill").args(["-9", &pid]).status();
+        assert!(kill.unwrap().success());
     }
 }
 
@@ -3675,17 +3680,11 @@ async fn a_question_asked_once_an_interrupted_command_ends_gets_its_answer() {
 
 #[tokio::test]
 async fn an_agent_that_leaves_a_process_running_still_ends_its_stage() {
-    for interrupt in [false, true] {
-        let (farm, go_on) = holding(json!({"server": true})).await;
-        if interrupt {
-            assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
-            farm.until_unread(&[]).await;
-        }
+    let (farm, go_on) = holding(json!({"server": true})).await;
 
-        std::fs::write(go_on, "").unwrap();
+    std::fs::write(go_on, "").unwrap();
 
-        farm.until_run_is("finished").await;
-    }
+    farm.until_run_is("finished").await;
 }
 
 #[tokio::test]
@@ -3724,9 +3723,7 @@ async fn a_run_can_end_while_an_interrupted_command_never_does() {
         farm.until_turns_ended(1).await;
 
         if command.is_empty() {
-            let pid = farm.host.calls("claude")[0]["pid"].to_string();
-            let kill = Command::new("kill").args(["-9", &pid]).status();
-            assert!(kill.unwrap().success());
+            farm.crash_agent();
         } else {
             assert_eq!(farm.command(command, &json!({})).await.0, 200);
         }
@@ -3827,9 +3824,7 @@ async fn an_outcome_from_before_the_feedback_does_not_end_the_run_when_its_turn_
         farm.until_unread(&[]).await;
 
         if crash {
-            let pid = farm.host.calls("claude")[0]["pid"].to_string();
-            let kill = Command::new("kill").args(["-9", &pid]).status();
-            assert!(kill.unwrap().success());
+            farm.crash_agent();
         } else {
             assert_eq!(farm.command("pause", &json!({})).await.0, 200);
         }

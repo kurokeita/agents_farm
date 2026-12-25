@@ -377,29 +377,28 @@ mod tests {
     // The events of a command that priority now moved to the background, as CLI 2.1.357 sent them.
     #[test]
     fn a_command_that_moves_to_the_background_is_told_from_one_that_starts_or_ends() {
-        let task = |subtype: &str, fields: Value| {
-            let mut line = json!({"type": "system", "subtype": subtype, "task_id": "b1",
-                "run_id": "r1"});
-            line.as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
-            parsed(line)
+        let updated = |patch: Value| {
+            parsed(
+                json!({"type": "system", "subtype": "task_updated", "task_id": "b1",
+                "run_id": "r1", "patch": patch}),
+            )
         };
         let listed = |tasks: Value| {
             parsed(json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}))
         };
-        let started = json!({"is_backgrounded": false, "task_type": "local_bash"});
-        assert_eq!(task("task_started", started), Line::Events(vec![]));
+        let started = json!({"type": "system", "subtype": "task_started", "task_id": "b1",
+            "run_id": "r1", "is_backgrounded": false, "task_type": "local_bash"});
+        assert_eq!(parsed(started), Line::Events(vec![]));
         assert_eq!(
             listed(json!([{"task_id": "b1", "run_id": "r1", "task_type": "local_bash"}])),
             Line::BackgroundTasks(["b1".into()].into())
         );
         assert_eq!(
-            task("task_updated", json!({"patch": {"is_backgrounded": true}})),
+            updated(json!({"is_backgrounded": true})),
             Line::MovedToBackground("b1".into())
         );
         assert_eq!(
-            task("task_updated", json!({"patch": {"status": "completed"}})),
+            updated(json!({"status": "completed"})),
             Line::Events(vec![])
         );
         assert_eq!(listed(json!([])), Line::BackgroundTasks([].into()));
