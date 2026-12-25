@@ -1904,7 +1904,7 @@ The farm is the v1 view of a project.
 ### The scene
 
 - The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
-- The look follows variant N, Farm scene, of the `prototype/board-layout` branch.
+- The look follows variant N, Farm scene, of the `prototype/board-layout-plots` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
 - The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
