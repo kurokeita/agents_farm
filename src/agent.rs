@@ -435,9 +435,11 @@ pub async fn converse(
             Line::Result(result) => {
                 // With a question open, the agent goes on after the answer to another result. With
                 // feedback it has not read, it goes on to a turn for that. It does so too when a
-                // command that an interrupt put aside ends.
-                let last_turn =
-                    open_questions.is_empty() && unread.is_empty() && put_aside.is_empty();
+                // command that an interrupt put aside ends, but a failed turn is not worth the wait.
+                let failed = result.is_err() && deadline.is_none();
+                let last_turn = open_questions.is_empty()
+                    && unread.is_empty()
+                    && (put_aside.is_empty() || failed);
                 // The last result counts: a command that the agent itself left in the background
                 // still gets its turn after stdin closed.
                 let counts = match &result {

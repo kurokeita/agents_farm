@@ -3735,6 +3735,20 @@ async fn a_run_can_end_while_an_interrupted_command_never_does() {
 }
 
 #[tokio::test]
+async fn a_turn_that_fails_while_an_interrupted_command_runs_pauses_the_run_at_once() {
+    let limit = json!({"is_error": true, "result": "usage limit", "structured_output": null});
+    let (farm, go_on) = holding(json!({"result": limit, "commands": ["build"]})).await;
+    assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+    farm.until_unread(&[]).await;
+
+    std::fs::write(go_on, "").unwrap();
+
+    farm.until_run_is("paused").await;
+    let entries = farm.inbox_of(1).await;
+    assert_eq!(entries[0]["title"], "Run paused: triage failed");
+}
+
+#[tokio::test]
 async fn a_report_from_before_an_interrupted_command_ended_does_not_end_the_stage() {
     let farm = TriageFarm::held(json!({})).await;
     let go_on = farm.fake_file("go-on");
