@@ -56,7 +56,7 @@ function Confirm({
 	}, [project.id, number]);
 	const unsaved = checked?.body;
 	const nothing =
-		unsaved && unsaved.uncommitted.length + unsaved.commits.length === 0;
+		unsaved && Object.values(unsaved).every((lines) => lines.length === 0);
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
 			<Dialog.Portal>
@@ -74,6 +74,10 @@ function Confirm({
 								<Lines
 									title="Uncommitted, and lost with the worktree"
 									lines={unsaved.uncommitted}
+								/>
+								<Lines
+									title="Committed on no branch or in a submodule, and lost with the worktree"
+									lines={unsaved.lost}
 								/>
 								<Lines title="Not pushed" lines={unsaved.commits} />
 							</>

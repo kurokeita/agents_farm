@@ -38,17 +38,20 @@ pub const TABLE: &str = "
         PRIMARY KEY (project_id, tracker_url, work_item, pull_requests)
     );";
 
-/// What a teardown would lose, since it is nowhere but in the worktree.
+/// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
     /// As `git status` lists them.
     uncommitted: Vec<String>,
+    /// Commits that go with the worktree: on no branch of the clone, or in a submodule.
+    lost: Vec<String>,
+    /// Commits that a branch of the clone keeps.
     commits: Vec<String>,
 }
 
 impl Unsaved {
     fn is_empty(&self) -> bool {
-        self.uncommitted.is_empty() && self.commits.is_empty()
+        self.uncommitted.is_empty() && self.lost.is_empty() && self.commits.is_empty()
     }
 
     fn described(&self) -> String {
@@ -58,7 +61,9 @@ impl Unsaved {
             }
             format!("\n\n{title}:\n\n```text\n{}\n```", lines.join("\n"))
         };
-        list("Uncommitted", &self.uncommitted) + &list("Not on the remote", &self.commits)
+        list("Uncommitted", &self.uncommitted)
+            + &list("Committed on no branch or in a submodule", &self.lost)
+            + &list("Not on the remote", &self.commits)
     }
 }
 
@@ -425,17 +430,19 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
         let _ = git(clone, &[&fetch[..], &[head]].concat()).await;
         saved.push(head);
     }
-    let mut log = vec!["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
-    log.extend(["HEAD", &branch, "--not"]);
-    log.extend(saved);
-    let mut commits = lines(run_command("git", &log).await?);
+    let log = ["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
+    let on_no_branch = [&log[..], &["HEAD", "--not", "--branches"], &saved].concat();
+    let mut lost = lines(run_command("git", &on_no_branch).await?);
+    let not_saved = [&log[..], &["HEAD", &branch, "--not"], &saved].concat();
+    let mut commits = lines(run_command("git", &not_saved).await?);
+    commits.retain(|commit| !lost.contains(commit));
     for repository in submodule_repositories(&worktree).await? {
         let repository = repository.to_string_lossy();
         // The checkout that the repository names may be gone.
         let mut log = vec!["--git-dir", &repository, "--work-tree", &repository, "log"];
         log.extend(["--format=%h %s", "HEAD", "--exclude=refs/tags/*", "--all"]);
         log.extend(["--not", "--remotes"]);
-        commits.extend(lines(run_command("git", &log).await?));
+        lost.extend(lines(run_command("git", &log).await?));
     }
 
     // Last, so that work which came during the calls to the remote counts. The options show what
@@ -452,6 +459,7 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
     Ok(Unsaved {
         uncommitted,
+        lost,
         commits,
     })
 }

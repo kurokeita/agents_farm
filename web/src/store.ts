@@ -80,7 +80,12 @@ export const isOver = (run: Run) =>
 	run.state === "stopped" || run.state === "finished";
 
 /** Work that is only in the worktree or the clone, one line each. */
-export type Unsaved = { uncommitted: string[]; commits: string[] };
+export type Unsaved = {
+	uncommitted: string[];
+	/** Commits that go with the worktree. A branch keeps those in `commits`. */
+	lost: string[];
+	commits: string[];
+};
 
 export type WorkItem = {
 	number: number;

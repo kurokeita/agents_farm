@@ -576,12 +576,17 @@ test("Tear down names the uncommitted and unpushed work before it starts", async
 	expect(tearDown()).toBeNull();
 	pollBrings(idleWorktree);
 	loaded = () =>
-		Response.json({ uncommitted: ["?? notes.md"], commits: ["1a2b3c4 wip"] });
+		Response.json({
+			uncommitted: ["?? notes.md"],
+			lost: ["5d6e7f8 on no branch"],
+			commits: ["1a2b3c4 wip"],
+		});
 	fireEvent.click(tearDown() as HTMLElement);
 	const confirm = within(confirmTearDown());
 	const go = confirm.getByRole("button", { name: "Tear down" });
 	expect(go).toHaveAttribute("aria-disabled", "true");
 	expect(await confirm.findByText("?? notes.md")).toBeVisible();
+	expect(confirm.getByText("5d6e7f8 on no branch")).toBeVisible();
 	expect(confirm.getByText("1a2b3c4 wip")).toBeVisible();
 	expect(confirm.getByText(/^The worktree is deleted/)).toBeVisible();
 	expect(posted()).toEqual([]);

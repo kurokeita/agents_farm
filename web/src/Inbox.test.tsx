@@ -508,7 +508,7 @@ test("a finished run's Notice has only Dismiss, which shows why it was refused",
 
 test("a teardown Notice asks the same confirm as the pane", async () => {
 	fetchMock.mockResolvedValueOnce(
-		Response.json({ uncommitted: ["?? notes.md"], commits: [] }),
+		Response.json({ uncommitted: ["?? notes.md"], lost: [], commits: [] }),
 	);
 	const due: InboxEntry = {
 		...paused,

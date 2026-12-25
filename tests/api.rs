@@ -6349,7 +6349,7 @@ async fn a_merge_with_uncommitted_work_waits_for_the_devs_click() {
         "{notice}"
     );
     assert!(farm.worktree().join("notes.md").exists());
-    let unsaved = json!({"uncommitted": ["?? notes.md"], "commits": []});
+    let unsaved = json!({"uncommitted": ["?? notes.md"], "lost": [], "commits": []});
     assert_eq!(farm.unsaved().await, (200, unsaved));
 
     assert_eq!(farm.tear_down().await.0, 200);
@@ -6493,6 +6493,28 @@ async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
 
     farm.inbox_of(0).await;
     assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_commit_on_no_branch_counts_as_lost_with_the_worktree() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let commit = ["commit", "-q", "--allow-empty", "-m"];
+    git(
+        &farm.worktree(),
+        &[&commit[..], &["on the branch"]].concat(),
+    );
+    git(&farm.worktree(), &["checkout", "-q", "--detach"]);
+    git(&farm.worktree(), &[&commit[..], &["on no branch"]].concat());
+
+    let (status, unsaved) = farm.unsaved().await;
+
+    assert_eq!(status, 200, "{unsaved}");
+    let named = |list: &str, commit: &str| {
+        let list = unsaved[list].as_array().unwrap();
+        list.len() == 1 && list[0].as_str().unwrap().ends_with(commit)
+    };
+    assert!(named("lost", " on no branch"), "{unsaved}");
+    assert!(named("commits", " on the branch"), "{unsaved}");
 }
 
 /// A drafted run whose pushed branch has the submodule `library`.

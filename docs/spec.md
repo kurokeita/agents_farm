@@ -1429,7 +1429,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **Not clean:** the inbox gets a teardown Notice with a Tear down action. Nothing is deleted until the dev clicks.
 - A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice.
 - A stopped run that never merges keeps its worktree and local branch until the dev removes them.
-- **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work.
+- **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work. It names the commits that go with the worktree, on no branch or in a submodule, apart from those that a local branch keeps.
 - Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
 - When the check for unsaved work fails, the confirm shows the error and still lets the dev tear down.
 - The dev's click takes uncommitted work along. A branch with a commit that is nowhere else still stays.
