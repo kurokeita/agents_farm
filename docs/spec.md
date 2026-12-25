@@ -1809,6 +1809,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Removing a project stops its polling. A poll that was reading at that moment stores nothing and raises no Notice.
 - On GitHub the work items of a poll are one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
+- Every `gh` and `az` call of the host has 60 seconds to answer, in a poll and everywhere else. After that the host kills it with its child processes, and the call fails with an error that names the CLI and the limit. A write that was killed can still have reached the tracker. The one call without a limit is `gh pr comment --attach`, since the upload of a clip can take minutes. The same goes for `curl` on Azure DevOps.
 - The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
@@ -1844,6 +1845,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
+| Time limit of a `gh` or `az` call | 60 seconds | Tests reach the limit without waiting 60 seconds. A dev with a very large tracker allows a longer read. |
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 

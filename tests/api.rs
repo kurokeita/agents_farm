@@ -36,6 +36,12 @@ impl Host {
         poll_interval_ms: u64,
         max_farmhands: u64,
     ) -> Host {
+        let poll_interval = ("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms);
+        let most = ("AGENTS_FARM_MAX_FARMHANDS", max_farmhands);
+        Host::start_with_env(data_dir, scenario, &[poll_interval, most])
+    }
+
+    fn start_with_env(data_dir: &Path, scenario: Value, overrides: &[(&str, u64)]) -> Host {
         let fakes = tempfile::tempdir().unwrap();
         for fake in ["gh", "az", "claude"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,10 +62,14 @@ impl Host {
             .env("AGENTS_FARM_DATA_DIR", data_dir)
             .env("AGENTS_FARM_PORT", "0")
             .env("AGENTS_FARM_HEARTBEAT_MS", "200")
-            .env("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms.to_string())
+            .env("AGENTS_FARM_POLL_INTERVAL_MS", "100")
             .env("AGENTS_FARM_GRACE_MS", GRACE.as_millis().to_string())
             .env("AGENTS_FARM_ENV_FILE", fakes.path().join(".env"))
-            .env("AGENTS_FARM_MAX_FARMHANDS", max_farmhands.to_string())
+            .envs(
+                overrides
+                    .iter()
+                    .map(|(name, value)| (name, value.to_string())),
+            )
             .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -977,6 +987,42 @@ async fn a_failing_poll_keeps_one_notice_until_the_next_good_poll() {
     drop(host);
     let restarted = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
     snapshot_until(&restarted, |s| s["inbox"] == json!([])).await;
+}
+
+const TRACKER_TIMEOUT: (&str, u64) = ("AGENTS_FARM_TRACKER_TIMEOUT_MS", 3000);
+const TIMED_OUT: &str = "gh gave no answer within 3s, so the factory ended it";
+
+#[tokio::test]
+async fn a_poll_that_never_answers_is_ended_and_the_next_one_works() {
+    let data = tempfile::tempdir().unwrap();
+    let scenario = poll_scenario(&RECORDED_ISSUES, 0);
+    let host = Host::start_with_env(data.path(), scenario, &[TRACKER_TIMEOUT]);
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+    let [gh, working, hanging, hung] =
+        ["gh", "working", "hanging", "hung"].map(|f| host.fakes.path().join(f));
+    // A shell around the program that does the work, as Homebrew's `az` is.
+    let script = "#!/bin/sh\nsleep 60 &\necho $! >> \"${0%/*}/hung\"\nwait\n";
+    std::fs::write(&hanging, script).unwrap();
+    let runnable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hanging, runnable).unwrap();
+    std::fs::rename(&gh, &working).unwrap();
+    std::fs::rename(&hanging, &gh).unwrap();
+
+    let said = |s: &Value| s["inbox"][0]["body"] == TIMED_OUT;
+    let snapshot = snapshot_until(&host, said).await;
+
+    assert_eq!(snapshot["inbox"][0]["reason"], "poll failed");
+    assert_eq!(snapshot["farm"]["polls"]["1"]["status"], "failed");
+    let hung = std::fs::read_to_string(hung).unwrap();
+    let first: Value = hung.lines().next().unwrap().parse().unwrap();
+    assert!(!is_alive(&first), "its child goes with it");
+
+    std::fs::rename(&working, &gh).unwrap();
+    snapshot_until(&host, |s| {
+        s["inbox"] == json!([]) && s["farm"]["polls"]["1"]["status"] == "ok"
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -4985,6 +5031,37 @@ async fn a_tag_that_cannot_replace_the_old_one_is_taken_off_again() {
     let failed = edit("--remove-label needs-info");
     assert_eq!(farm.gh_writes(), [add, failed, undo]);
     farm.until("needs-info", false).await;
+}
+
+#[tokio::test]
+async fn a_move_that_never_answers_fails_and_the_work_item_can_be_moved_again() {
+    let (label, add) = (
+        label("ready-for-agent"),
+        edit("--add-label ready-for-agent"),
+    );
+    let scenario = move_scenario(facts(&[], &[]), &[&label, &add]);
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with_env(data.path(), scenario.clone(), &[TRACKER_TIMEOUT]);
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+    let mut hanging = scenario.clone();
+    let last = hanging["gh"].as_array_mut().unwrap().last_mut().unwrap();
+    last["until"] = json!(host.fakes.path().join("never"));
+    host.script(&hanging);
+    let path = format!("/api/projects/1/work-items/{TRIAGED}/move");
+    let body = json!({"action": "ready-for-agent"});
+    let move_it = || send(reqwest::Method::POST, &host, &path, &body);
+
+    assert_eq!(move_it().await, (502, json!({ "error": TIMED_OUT })));
+
+    let poll = poll_until(&host, |_| true).await;
+    let shown = item(&poll, TRIAGED).unwrap();
+    assert_eq!(
+        (&shown["state"], &shown["pending"]),
+        (&"new".into(), &false.into())
+    );
+    host.script(&scenario);
+    assert_eq!(move_it().await, (200, json!({})));
 }
 
 const MOVES: [&str; 6] = [

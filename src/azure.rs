@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::poll::StartWrites;
-use crate::projects::run_with_input;
+use crate::projects::{run_tracker, run_with_input};
 use crate::runs::clip;
 use crate::stages::Stage;
 use crate::tracker_writes;
@@ -243,9 +243,9 @@ impl Repo {
             Err(refused) => refused,
         };
         let default = ["account", "show", "--query", "tenantId", "-o", "tsv"];
-        let default = run_with_input("az", &default, "").await.unwrap_or_default();
+        let default = run_tracker("az", &default, "").await.unwrap_or_default();
         let all = ["account", "list", "--query", "[].tenantId", "-o", "tsv"];
-        let all = run_with_input("az", &all, "").await.unwrap_or_default();
+        let all = run_tracker("az", &all, "").await.unwrap_or_default();
         let mut tried = BTreeSet::from([default.trim()]);
         for tenant in all.lines() {
             if tried.insert(tenant)
@@ -273,7 +273,7 @@ impl Repo {
         if let Some(tenant) = tenant {
             args.extend(["--tenant", tenant]);
         }
-        let token = run_with_input("az", &args, "").await?;
+        let token = run_tracker("az", &args, "").await?;
         let login = format!("header = \"Authorization: Bearer {}\"\n", token.trim());
         let url = format!(
             "{}/{}/_apis/git/repositories/{}/pullRequests/{pull_request}/attachments/{}?api-version=7.1",
@@ -325,7 +325,7 @@ async fn az<T: DeserializeOwned>(
     // Without `--detect false`, `az` can take values from the git remote of the host's folder.
     args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
     let input = body.map(|body| body.to_string()).unwrap_or_default();
-    let out = run_with_input("az", &args, &input).await?;
+    let out = run_tracker("az", &args, &input).await?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
 }
 
