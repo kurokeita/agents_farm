@@ -447,7 +447,7 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
 
     // Last, so that work which came during the calls to the remote counts. The options show what
     // the dev's own git settings hide.
-    let status = "status --porcelain --untracked-files=normal --ignore-submodules=none";
+    let status = "-c core.quotePath=false status --porcelain --untracked-files=normal --ignore-submodules=none";
     let mut own = vec!["-C", &worktree];
     own.extend(status.split(' '));
     let mut uncommitted = lines(run_command("git", &own).await?);
