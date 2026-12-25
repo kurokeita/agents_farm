@@ -58,6 +58,7 @@ pub struct Review {
     pub failed: usize,
     pub found: Vec<Finding>,
     pub judged: Vec<Finding>,
+    /// The first one for a finding counts.
     pub fixes: Vec<FixResult>,
 }
 

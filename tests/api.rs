@@ -3256,6 +3256,27 @@ async fn one_failed_reviewer_holds_nothing_up_and_with_nothing_to_fix_there_is_n
 }
 
 #[tokio::test]
+async fn what_fix_did_before_a_retry_still_counts_as_fixed() {
+    let fix = |status: &str, finding: u8| {
+        let fixes = json!([{"finding": finding, "fixed": true, "reason": "In a commit."}]);
+        json!({"outcome": {"status": status, "summary": "Fixed one.", "fixes": fixes}})
+    };
+    let judged = ["First", "Second"].map(|title| scored(title, 90, "confirmed"));
+    let judge = found(json!(judged));
+    let farm = TriageFarm::held(json!({"judge": judge, "fix": fix("failed", 1)})).await;
+    farm.work_with_reviewers(1).await;
+    farm.until_run_is("paused").await;
+
+    let retried = TriageFarm::held_scenario(json!({"fix": fix("done", 2)}));
+    farm.host.script(&retried);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let summary = &farm.prompts_of("summary")[0];
+    assert!(!summary.contains("score 90"), "{summary}");
+}
+
+#[tokio::test]
 async fn a_run_pauses_when_every_reviewer_fails_and_retry_stage_starts_them_all_again() {
     let farm = TriageFarm::held(json!({"review": lost()})).await;
     farm.work_with_reviewers(2).await;

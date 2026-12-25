@@ -651,7 +651,10 @@ impl AppState {
             let outcomes = outcomes.into_iter().flatten();
             outcomes.flat_map(|outcome| outcome.findings).collect()
         };
-        let fixes = outcomes(Stage::Fix).into_iter().flatten();
+        // A Retry stage leaves several Fix agents, each with its own results. The latest wins.
+        let fixers = "SELECT id FROM agents WHERE run_id = ?1 AND stage = 'fix' ORDER BY id DESC";
+        let fixers = self.rows(fixers, [run.id], |r| r.get(0)).into_iter();
+        let fixes = fixers.filter_map(|agent| self.outcome_of(run.id, agent));
         Review {
             reviewers: run.settings.reviewer_count(),
             failed: reviews.len() - done,
