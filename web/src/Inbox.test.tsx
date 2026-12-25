@@ -780,6 +780,52 @@ test("turning the switch off stops the notifications, also after a reload", asyn
 	expect(notifySwitch()).not.toBeChecked();
 });
 
+const otherTabWrote = (key: string | null, newValue: string | null) =>
+	act(() => {
+		if (key === null) localStorage.clear();
+		else if (newValue === null) localStorage.removeItem(key);
+		else localStorage.setItem(key, newValue);
+		window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+	});
+
+test("the switch follows another tab at once, and cleared site data turns it off", async () => {
+	await showSwitchedOn();
+	otherTabWrote("desktopNotifications", null);
+	expect(notifySwitch()).not.toBeChecked();
+	arrive(farewell);
+	expect(shown()).toEqual([]);
+
+	otherTabWrote("desktopNotifications", "true");
+	expect(notifySwitch()).toBeChecked();
+	arrive(farewell, greeting);
+	expect(FakeNotification.shown).toHaveLength(1);
+
+	otherTabWrote("inboxPinned", null);
+	expect(notifySwitch()).toBeChecked();
+	otherTabWrote(null, null);
+	expect(notifySwitch()).not.toBeChecked();
+});
+
+test("following another tab writes nothing back, so two quick flips settle", async () => {
+	await showSwitchedOn();
+	localStorage.removeItem("desktopNotifications");
+	act(() => {
+		const late = { key: "desktopNotifications", newValue: "true" };
+		window.dispatchEvent(new StorageEvent("storage", late));
+	});
+	expect(localStorage.getItem("desktopNotifications")).toBeNull();
+});
+
+test("the inbox pin stays as it is when another tab changes it", () => {
+	show([]);
+	openInbox(0);
+	otherTabWrote("inboxPinned", "true");
+	expect(screen.getByRole("button", { name: "Pin" })).toBeVisible();
+	fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+	otherTabWrote(null, null);
+	expect(screen.getByRole("button", { name: "Unpin" })).toBeVisible();
+});
+
 test("the switch is disabled in a browser without desktop notifications", () => {
 	show([farewell]);
 	openInbox(1);

@@ -15,7 +15,9 @@ const KIND: Record<InboxEntry["kind"], string> = {
 };
 
 export function useNotifications(onOpen: OpenEntry) {
-	const [wanted, setWanted] = useRemembered("desktopNotifications");
+	const [wanted, setWanted] = useRemembered("desktopNotifications", {
+		everyTab: true,
+	});
 	const [asked, setAsked] = useState(false);
 	const supported = "Notification" in window;
 	const [permission, setPermission] = useState(

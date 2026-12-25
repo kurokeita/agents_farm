@@ -1583,7 +1583,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - The switch's hint says that nothing arrives when the tab is closed.
 - The entries of the first snapshot of a stream, at start and after every reconnect, do not notify.
 - A notification names the kind of entry, the project, and the work item's number and title. While the title is not known, before the first poll returns, it has the number alone. An auth-failed or poll-failed Notice has no work item, so it names only the kind and the project. The entry's own title and body stay out, because the operating system shows a notification outside the page, possibly on a lock screen.
-- The `tag` of a notification is the entry's id, so the browser shows one when several tabs are open. An id is never used again, and the browser keeps tags apart per origin, so the id needs no prefix. The tabs send each other nothing.
+- The `tag` of a notification is the entry's id, so the browser shows one when several tabs are open. An id is never used again, and the browser keeps tags apart per origin, so the id needs no prefix.
+- Turning the switch on or off in one tab does the same in every other open tab at once, through the browser's `storage` event. Clearing the site data turns it off.
 - An entry that changes in place, such as a poll-failed Notice that becomes auth-failed, does not notify again.
 - When the permission is taken away later, the switch shows off with the reason. The browser still remembers the dev's choice, so the switch is on again once the permission returns. The page learns of it from the `change` event of the browser's permission status, which [Chromium has since 43 and Firefox since 46](https://developer.mozilla.org/en-US/docs/Web/API/PermissionStatus/change_event).
 - A click closes an open project dialog. It also closes the detail pane when an inbox that is not pinned has to show, and opens a pinned inbox that was closed.

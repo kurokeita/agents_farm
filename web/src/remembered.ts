@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-/** An on/off choice that the browser remembers, off by default. */
-export function useRemembered(key: string) {
+/** An on/off choice that the browser remembers, off by default. Every open tab can follow it. */
+export function useRemembered(key: string, { everyTab = false } = {}) {
 	const [on, setOn] = useState(() => {
 		try {
 			return localStorage.getItem(key) !== null;
@@ -9,6 +9,15 @@ export function useRemembered(key: string) {
 			return false; // The browser blocks site data.
 		}
 	});
+	useEffect(() => {
+		if (!everyTab) return;
+		const follow = (e: StorageEvent) => {
+			// Cleared site data has no key.
+			if (e.key === key || e.key === null) setOn(e.newValue !== null);
+		};
+		window.addEventListener("storage", follow);
+		return () => window.removeEventListener("storage", follow);
+	}, [key, everyTab]);
 	const remember = (on: boolean) => {
 		setOn(on);
 		try {
