@@ -418,6 +418,34 @@ async fn an_open_stream_hears_when_tracker_writes_switch() {
 }
 
 #[tokio::test]
+async fn no_open_stream_is_left_with_tracker_writes_off_after_a_quick_off_and_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let mut stream = EventStream::open(&host).await;
+    let switch = |value: &str| {
+        let line = format!("AGENTS_FARM_TRACKER_WRITES={value}\n");
+        std::fs::write(host.fakes.path().join(".env"), line).unwrap();
+    };
+
+    switch("off");
+    let hide = json!({"hideOthers": true});
+    send(reqwest::Method::PUT, &host, "/api/hide-others", &hide).await;
+    let snapshot = stream.snapshot_until(|s| s["hideOthers"] == true).await;
+    switch("on");
+
+    let mut told = snapshot["trackerWrites"].clone();
+    // Three times as long as the host takes to look at the switch again.
+    let rest = stream.find(|name, data| {
+        if name == "snapshot" {
+            told = serde_json::from_str::<Value>(data).unwrap()["trackerWrites"].clone();
+        }
+        None::<()>
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), rest).await;
+    assert_eq!(told, true);
+}
+
+#[tokio::test]
 async fn two_instances_keep_their_own_sqlite_files() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let host_a = Host::start(a.path());

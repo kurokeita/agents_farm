@@ -1,7 +1,9 @@
 use std::io::{ErrorKind, Result};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tokio::sync::broadcast;
+use crate::projects::AppState;
 
 const NAME: &str = "AGENTS_FARM_TRACKER_WRITES";
 pub const ARE_OFF: &str = "Tracker writes are off";
@@ -22,15 +24,15 @@ pub fn allow(command: &str) -> bool {
 }
 
 /// Tells the dev about each switch, in the log and on every open page.
-pub async fn watch(changes: broadcast::Sender<()>) {
-    let mut on = are_on();
+pub async fn watch(state: Arc<AppState>) {
     loop {
+        let on = state.tracker_writes.load(Ordering::Relaxed);
         eprintln!("tracker writes are {}", if on { "on" } else { "off" });
         while are_on() == on {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        on = !on;
-        let _ = changes.send(());
+        state.tracker_writes.store(!on, Ordering::Relaxed);
+        let _ = state.changes.send(());
     }
 }
 

@@ -185,7 +185,7 @@ async fn main() {
         max_farmhands,
     );
     restart::recover(&state).await;
-    tokio::spawn(tracker_writes::watch(state.changes.clone()));
+    tokio::spawn(tracker_writes::watch(state.clone()));
     let app = Router::new()
         .route(
             "/api/events",

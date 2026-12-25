@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,6 +64,8 @@ pub struct AppState {
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,
+    /// What the pages are told. Only `tracker_writes::watch` sets it, so they hear of every change.
+    pub tracker_writes: AtomicBool,
 }
 
 impl AppState {
@@ -180,6 +183,7 @@ impl AppState {
             listeners: Mutex::default(),
             poll_interval,
             grace,
+            tracker_writes: tracker_writes::are_on().into(),
         })
     }
 
@@ -246,7 +250,7 @@ impl AppState {
                 "farmhands": {"limit": self.farmhand_limit(), "busy": self.busy_farmhands()},
             },
             "inbox": self.inbox(),
-            "trackerWrites": tracker_writes::are_on(),
+            "trackerWrites": self.tracker_writes.load(Ordering::Relaxed),
             "runDefaults": self.run_defaults(),
             "maxFarmhands": self.max_farmhands,
             "tabTitlePrefix": self.tab_title_prefix(),
