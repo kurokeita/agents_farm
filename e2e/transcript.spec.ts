@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { platform } from "node:os";
 import { expect, type Locator, test } from "@playwright/test";
 import { type Farm, ghCalls, issue, startFarm } from "./farm";
 
@@ -198,7 +199,9 @@ test("the live transcript stays pinned to its end while the last message grows",
 	expect(external).toEqual([]);
 });
 
-for (const key of ["End", "Meta+ArrowDown"]) {
+// Only macOS scrolls to the end with Cmd+Down.
+const endKeys = ["End", ...(platform() === "darwin" ? ["Meta+ArrowDown"] : [])];
+for (const key of endKeys) {
 	test(`${key} follows the live transcript again`, async ({ page }) => {
 		await page.goto(`${host.base}/projects/1/work-items/7`);
 		const pane = page.getByRole("dialog", { name: "Add a farewell" });
