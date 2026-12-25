@@ -34,7 +34,7 @@ use crate::work_items::{State as LocalState, WorkItem};
 pub mod teardown;
 
 /// The prompt of an agent that goes on in the session of the one before.
-pub(crate) const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
+pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
