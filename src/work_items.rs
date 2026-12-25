@@ -234,9 +234,7 @@ impl WorkItem {
         let over = match self.category {
             Category::Completed => Some("It is done."),
             Category::Removed => Some("It was closed without being done."),
-            _ if !triages && is_hidden(&self.labels, self.category) => {
-                Some("It has the tag `wontfix` now.")
-            }
+            _ if !triages && self.has_label("wontfix") => Some("It has the tag `wontfix` now."),
             _ => None,
         };
         let what = if let Some(over) = over {

@@ -7435,9 +7435,7 @@ const COMMIT: &str =
 
 /// The dev's closed work item, whose pull request was merged with `head` as its last commit.
 fn merged(head: &str) -> Value {
-    let mut facts = facts(&[], &["kurokeita"]);
-    facts["state"] = "CLOSED".into();
-    facts["stateReason"] = "COMPLETED".into();
+    let mut facts = closed("COMPLETED");
     facts["closedByPullRequestsReferences"] = json!({"nodes": [
         {"isDraft": false, "state": "MERGED", "url": PULL_REQUEST, "headRefOid": head}]});
     facts
@@ -7623,12 +7621,6 @@ async fn a_merge_first_seen_after_a_restart_still_tears_down() {
 
 #[tokio::test]
 async fn a_work_item_that_ends_without_a_merge_keeps_its_worktree_and_says_so() {
-    let closed = |reason: &str| {
-        let mut facts = facts(&[], &["kurokeita"]);
-        facts["state"] = "CLOSED".into();
-        facts["stateReason"] = reason.into();
-        facts
-    };
     let mut half_merged = merged("0123456789012345678901234567890123456789");
     half_merged["closedByPullRequestsReferences"]["nodes"]
         .as_array_mut()

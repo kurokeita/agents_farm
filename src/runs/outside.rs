@@ -16,13 +16,15 @@ pub struct Begun {
     run: i64,
     number: i64,
     triages: bool,
+    /// False for a run from before the column, which counts as one that started with the tag.
+    seen_not_for_human: bool,
 }
 
 impl AppState {
     /// The unfinished runs without the waiting Plants, whose work item is checked at their start.
     pub fn begun_runs(&self, project_id: i64) -> Vec<Begun> {
         let begun = format!(
-            "SELECT id, work_item, stage = 'triage' FROM runs
+            "SELECT id, work_item, stage = 'triage', seen_not_for_human IS TRUE FROM runs
              WHERE project_id = ?1 AND state NOT IN ('stopped', 'finished') AND {OF_ITS_TRACKER}
                 AND EXISTS (SELECT 1 FROM agents a WHERE a.run_id = runs.id)"
         );
@@ -31,14 +33,9 @@ impl AppState {
                 run: r.get(0)?,
                 number: r.get(1)?,
                 triages: r.get(2)?,
+                seen_not_for_human: r.get(3)?,
             })
         })
-    }
-
-    /// A run from before the column counts as one that started with the tag.
-    fn was_for_human(&self, run: i64) -> bool {
-        let seen = "SELECT 1 FROM runs WHERE id = ?1 AND seen_not_for_human";
-        self.rows(seen, [run], |_| Ok(())).is_empty()
     }
 
     fn see_not_for_human(&self, run: i64) {
@@ -81,13 +78,15 @@ pub async fn stop_edited(state: &Arc<AppState>, id: i64, begun: Vec<Begun>) {
         run,
         number,
         triages,
+        mut seen_not_for_human,
     } in begun
     {
-        let edit_of = |item: &WorkItem| {
-            if !item.has_label(READY_FOR_HUMAN) {
+        let mut edit_of = |item: &WorkItem| {
+            if !seen_not_for_human && !item.has_label(READY_FOR_HUMAN) {
                 state.see_not_for_human(run);
+                seen_not_for_human = true;
             }
-            item.edit_that_ends_a_run(triages, state.was_for_human(run))
+            item.edit_that_ends_a_run(triages, !seen_not_for_human)
         };
         if items.get(&number).is_some_and(|i| edit_of(i).is_none()) {
             continue;
