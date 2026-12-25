@@ -393,6 +393,12 @@ textarea.pixel-input {
 	overflow-y: auto;
 }
 
+.unsaved {
+	max-height: 40vh;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
 .seed-bag {
 	width: min(1100px, 94vw);
 	padding: 8px;

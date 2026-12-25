@@ -66,7 +66,7 @@ function Confirm({
 					<Dialog.Description>
 						{whatGoes(project.worktreeTeardown, unsaved)}
 					</Dialog.Description>
-					<div role="status">
+					<div role="status" className="unsaved">
 						{!checked && "Checking for unsaved work…"}
 						{nothing && "Nothing in it is uncommitted or unpushed."}
 						{unsaved && (
