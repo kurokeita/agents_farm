@@ -519,13 +519,13 @@ Tracker writes are switched off. This wins over everything above: push nothing, 
     }
 }
 
-/// `ended` is the outcome file of the agent before this one.
-pub fn retry(ended: &str) -> String {
-    let ended = match serde_json::from_str(ended) {
-        Ok(Outcome {
+/// `ended` is the outcome of the agent before this one.
+pub fn retry(ended: Option<Outcome>) -> String {
+    let ended = match ended {
+        Some(Outcome {
             status, summary, ..
         }) => format!("{}: {summary}", status.name()),
-        Err(_) => "It left no outcome.".into(),
+        None => "It left no outcome.".into(),
     };
     format!(
         "

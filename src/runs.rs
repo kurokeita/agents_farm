@@ -139,7 +139,6 @@ struct Turn {
 /// An agent that a paused run needs again.
 struct Again {
     place: usize,
-    before: i64,
     /// In the session of the one before.
     resume: bool,
     /// The prompt that the one before never got to.
@@ -661,6 +660,7 @@ impl AppState {
             fixes: fixes.flat_map(|outcome| outcome.fixes).collect(),
         }
     }
+
     fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
         self.rows(
             "SELECT MAX(id), session_id, farmhand FROM agents WHERE run_id = ?1 AND stage = ?2
@@ -675,7 +675,6 @@ impl AppState {
             },
         )
     }
-
 
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool);
@@ -783,46 +782,40 @@ impl AppState {
             return Err(all_busy());
         }
         let mut farmhands = farmhands.into_iter();
-        let mut start = |place: usize| {
-            let Agent {
-                id: before,
-                session_id,
-                ..
-            } = &run.agents[place];
-            // An agent that was interrupted or asking had not failed. A session holds something once
-            // one of its agents began, and an agent shares it only with those it resumed.
-            let sql =
-                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
-                    OR EXISTS (SELECT 1 FROM agents e
-                        WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
-                 FROM agents a WHERE id = ?1";
-            let (resume, unread): (bool, Option<String>) =
-                tx.query_row(sql, [before], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let resume = resume && run.stage != Stage::Setup;
-            let session_id = if resume {
-                session_id.clone()
-            } else {
-                new_uuid(&tx)?
-            };
-            let farmhand = farmhands.next();
-            add_agent(&tx, run.id, run.stage, place, &session_id, farmhand)?;
-            Ok(Again {
-                place,
-                before: *before,
-                resume,
-                unread,
-            })
-        };
-        let started: rusqlite::Result<_> = unfinished.into_iter().map(&mut start).collect();
-        let started = started.map_err(not_stored)?;
         let stored = || {
+            let mut started = vec![];
+            for place in unfinished {
+                let before = &run.agents[place];
+                // An agent that was interrupted or asking had not failed. A session holds something
+                // once one of its agents began, and an agent shares it only with those it resumed.
+                let sql =
+                    "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
+                        OR EXISTS (SELECT 1 FROM agents e
+                            WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+                     FROM agents a WHERE id = ?1";
+                let (resume, unread): (bool, Option<String>) =
+                    tx.query_row(sql, [before.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let resume = resume && run.stage != Stage::Setup;
+                let session_id = if resume {
+                    before.session_id.clone()
+                } else {
+                    new_uuid(&tx)?
+                };
+                let farmhand = farmhands.next();
+                add_agent(&tx, run.id, run.stage, place, &session_id, farmhand)?;
+                started.push(Again {
+                    place,
+                    resume,
+                    unread,
+                });
+            }
             // These farmhands fetch no seed.
             tx.execute("UPDATE runs SET planted = 0 WHERE id = ?1", [run.id])?;
             inbox::delete_notices_of(&tx, run.id)?;
-            tx.commit()
+            tx.commit()?;
+            Ok(started)
         };
-        stored().map_err(not_stored)?;
-        Ok(started)
+        stored().map_err(not_stored)
     }
 
     fn set_interrupted(&self, agent: i64, unread_prompt: Option<&str>) -> rusqlite::Result<()> {
@@ -1572,9 +1565,8 @@ pub async fn retry(
         } else if again.resume {
             "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
         } else {
-            let files = AgentFiles::of(&state, id, again.before);
-            let outcome = std::fs::read_to_string(files.outcome).unwrap_or_default();
-            stage_prompt(&state, &run, again.place) + &stages::retry(&outcome)
+            let ended = state.outcome_of(id, before.agents[again.place].id);
+            stage_prompt(&state, &run, again.place) + &stages::retry(ended)
         };
         if !note.trim().is_empty() {
             prompt += &format!("\n\nThe dev's note:\n{}\n", note.trim());
