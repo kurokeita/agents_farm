@@ -6097,7 +6097,7 @@ async fn a_work_item_that_ends_without_a_merge_keeps_its_worktree_and_says_so() 
 
         assert!(farm.worktree().exists(), "{ended}");
         let body = notice["body"].as_str().unwrap();
-        assert!(body.contains("not every pull request"), "{body}");
+        assert!(body.contains("not seen every pull request"), "{body}");
     }
 }
 

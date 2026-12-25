@@ -244,7 +244,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 if due {
                     "Every pull request of this work item is merged, and its worktree is still there."
                 } else {
-                    "This work item is done or closed, but not every pull request of it was merged, so its worktree stays until you tear it down."
+                    "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down."
                 },
             );
             let _ = state.changes.send(());
