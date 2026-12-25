@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::poll::StartWrites;
 use crate::projects::run_with_input;
 use crate::runs::clip;
+use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
     Action, Category, ClosedPullRequest, Comment, Facts, Format, OpenPullRequest, Owner, Place,
@@ -634,9 +635,10 @@ fn place(item: &WorkItem) -> Result<&Place, String> {
 }
 
 /// The states that a run start takes the work item from and to. `None` when it stays in its own.
-pub fn start_move(item: &WorkItem, triages: bool) -> Result<Option<(String, String)>, String> {
+/// Only a working run moves its work item.
+pub fn start_move(item: &WorkItem, first: Stage) -> Result<Option<(String, String)>, String> {
     let at = place(item)?;
-    if triages || at.category == Category::InProgress {
+    if first != Stage::Verify || at.category == Category::InProgress {
         return Ok(None);
     }
     let to = first_state(at.first_in_progress.as_ref(), item, "In Progress")?;
@@ -661,11 +663,11 @@ impl Board {
     pub async fn start_writes(
         &self,
         item: &WorkItem,
-        triages: bool,
+        first: Stage,
         written: &mut StartWrites,
     ) -> Result<(), String> {
         let mut item = item.clone();
-        let moved = start_move(&item, triages)?;
+        let moved = start_move(&item, first)?;
         let claims = item.owner == Owner::Unassigned;
         let mut changes = vec![];
         if claims {
@@ -697,7 +699,7 @@ impl Board {
         written.untagged = ready_tags;
         if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
-                let fits = !hides(item) && item.can_start(triages);
+                let fits = !hides(item) && item.can_start(first);
                 fits.then(|| vec![without_ready_tags(item)])
             };
             if !self.patch(item, untag).await? {

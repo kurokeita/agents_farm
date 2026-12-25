@@ -89,6 +89,13 @@ pub struct RowResult {
     /// Its place among the rows that the run was started with, from 1.
     pub row: usize,
     pub result: RowEnd,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// What a fixed review thread gets as an answer, once the dev agrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -97,6 +104,16 @@ pub enum RowEnd {
     Fixed,
     Skipped,
     Failed,
+}
+
+impl RowEnd {
+    pub fn name(self) -> &'static str {
+        match self {
+            RowEnd::Fixed => "fixed",
+            RowEnd::Skipped => "skipped",
+            RowEnd::Failed => "failed",
+        }
+    }
 }
 
 /// The agent writes them without a schema. A bad entry must not fail a stage that did its work.

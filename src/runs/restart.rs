@@ -6,9 +6,10 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use super::rework::Rework;
 use super::{
-    Run, Start, finish, first_turns, go_on_from_line, reported, stage_in, stage_outcome,
-    start_from_line, teardown,
+    Run, Start, finish, first_turns, go_on_from_line, next_stage, reported, stage_in,
+    stage_outcome, start_from_line, teardown,
 };
 use crate::farmhands::{Farmhand, Request};
 use crate::inbox::INTERRUPTED;
@@ -50,7 +51,7 @@ pub async fn recover(state: &Arc<AppState>) {
             }
         }
     }
-    let ended = settle(state, cut_off);
+    let ended = settle(state, cut_off).await;
     let store = "INSERT OR REPLACE INTO data_folder (id, path) VALUES (1, ?1)";
     if let Err(e) = state.db.lock().unwrap().execute(store, [folder]) {
         eprintln!("could not store the path of the data folder: {e}");
@@ -92,7 +93,7 @@ fn cut_off_agents(state: &AppState) -> Vec<CutOff> {
 
 /// Returns the runs that have only their end left. An agent without a report gets its outcome last,
 /// so that a restart in the middle of this finds it cut off again.
-fn settle(state: &Arc<AppState>, mut cut_off: Vec<CutOff>) -> Vec<(Run, Outcome)> {
+async fn settle(state: &Arc<AppState>, mut cut_off: Vec<CutOff>) -> Vec<(Run, Outcome)> {
     teardown::drop_waiting(state);
     for agent in &cut_off {
         if agent.stage == Stage::Teardown {
@@ -110,8 +111,10 @@ fn settle(state: &Arc<AppState>, mut cut_off: Vec<CutOff>) -> Vec<(Run, Outcome)
     });
     let at_work = "SELECT id FROM runs WHERE state = 'running' ORDER BY id";
     let at_work: Vec<i64> = state.rows(at_work, [], |r| r.get(0));
-    let runs = at_work.into_iter().filter_map(|id| state.run(id));
-    let ended = runs.filter_map(|run| settle_run(state, run)).collect();
+    let mut ended = vec![];
+    for run in at_work.into_iter().filter_map(|id| state.run(id)) {
+        ended.extend(settle_run(state, run).await);
+    }
     let interrupted = "A restart of the factory interrupted the agent.";
     for agent in &cut_off {
         write_outcome(agent, &Outcome::new(Status::Failed, interrupted));
@@ -128,7 +131,7 @@ fn write_outcome(agent: &CutOff, outcome: &Outcome) -> bool {
 }
 
 /// Pauses the run, or returns it when its last stage got done.
-fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
+async fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
     if is_before_its_stage(state, &run) {
         pause_before_its_stage(state, &run);
         return None;
@@ -151,11 +154,12 @@ fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
         pause(state, &run, (!by_dev).then_some(notice));
         return None;
     }
-    let checks = run.settings.browser_checks();
-    let Some(next) = run.stage.next(&state.review_of(&run), checks) else {
-        return Some((run, outcome));
+    let entered = match next_stage(state, &run).await {
+        Ok(Some(next)) => state.enter_stage(&run, next),
+        Ok(None) => return Some((run, outcome)),
+        Err(e) => Err(e),
     };
-    match state.enter_stage(&run, next) {
+    match entered {
         Ok(run) => pause_before_its_stage(state, &run),
         Err(e) => pause(state, &run, Some((Status::Failed.name(), &e))),
     }
@@ -199,36 +203,37 @@ struct WaitingPlant {
     run: i64,
     of: (i64, i64),
     tracker_url: String,
-    stage: Stage,
-    settings: RunSettings,
+    start: Start,
 }
 
 /// Runs that have started go first, then the oldest request. Each waits in a task of its own, so one
 /// that fails holds up no other.
 fn start_line(state: &Arc<AppState>) {
-    let waiting = "SELECT id, project_id, work_item, stage, tracker_url, run_settings,
+    let waiting = "SELECT id, project_id, work_item, stage, tracker_url, run_settings, rework,
             EXISTS (SELECT 1 FROM agents a WHERE a.run_id = runs.id) AS started
          FROM runs WHERE state = 'waiting' ORDER BY started DESC, requested_at, id";
-    type Waiting = (i64, (i64, i64), Stage, String, Option<String>, bool);
-    let waiting: Vec<Waiting> = state.rows(waiting, [], |r| {
-        let of = (r.get(1)?, r.get(2)?);
-        let stage = stage_in(r, 3)?;
-        Ok((r.get(0)?, of, stage, r.get(4)?, r.get(5)?, r.get(6)?))
+    let waiting = state.rows(waiting, [], |r| {
+        let run = r.get(0)?;
+        let plant = WaitingPlant {
+            run,
+            of: (r.get(1)?, r.get(2)?),
+            tracker_url: r.get(4)?,
+            start: Start {
+                stage: stage_in(r, 3)?,
+                settings: RunSettings::stored(r.get(5)?),
+                rework: Rework::stored(r.get(6)?),
+                waited: Some(run),
+            },
+        };
+        Ok((plant, r.get::<_, bool>(7)?))
     });
     let mut plants = vec![];
-    for (id, of, stage, tracker_url, settings, started) in waiting {
+    for (plant, started) in waiting {
         if started {
-            let farmhand = ask_for_farmhand(state, id, of, started);
-            tokio::spawn(go_on_from_line(state.clone(), id, farmhand));
+            let farmhand = ask_for_farmhand(state, plant.run, plant.of, started);
+            tokio::spawn(go_on_from_line(state.clone(), plant.run, farmhand));
         } else {
-            let settings = RunSettings::stored(settings);
-            plants.push(WaitingPlant {
-                run: id,
-                of,
-                tracker_url,
-                stage,
-                settings,
-            });
+            plants.push(plant);
         }
     }
     tokio::spawn(queue_plants(state.clone(), plants));
@@ -269,16 +274,10 @@ async fn queue_plants(state: Arc<AppState>, mut plants: Vec<WaitingPlant>) {
             run,
             of,
             tracker_url,
-            stage,
-            settings,
+            start,
         } in ready
         {
             let farmhand = ask_for_farmhand(&state, run, of, false);
-            let start = Start {
-                stage,
-                settings,
-                waited: Some(run),
-            };
             tokio::spawn(start_from_line(
                 state.clone(),
                 of,

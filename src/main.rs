@@ -229,7 +229,7 @@ async fn main() {
         )
         .route(
             "/api/projects/{id}/work-items/{number}/rework",
-            get(rework::list),
+            get(rework::list).post(rework::start),
         )
         .route(
             "/api/projects/{id}/work-items/{number}/transcripts",

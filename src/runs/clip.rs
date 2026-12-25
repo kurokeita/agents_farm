@@ -101,6 +101,9 @@ pub(super) fn leave(state: &Arc<AppState>, run: &Run) {
     if run.stage == Stage::DraftPr {
         let link = outcome().and_then(|outcome| outcome.pull_request);
         post(state, run, link.unwrap_or_default());
+    } else if run.stage == Stage::Push {
+        let opened = state.opened_pull_request(run.project.id, run.number);
+        post(state, run, opened.unwrap_or_default().0);
     } else if run.stage == Stage::FinalBrowserCheck
         && let Some(outcome) = outcome()
         && let Some(why) = outcome.clip_failed

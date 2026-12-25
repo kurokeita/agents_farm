@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::stages::Stage;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Issue {
@@ -367,11 +369,12 @@ impl WorkItem {
             )
     }
 
-    pub fn can_start(&self, triages: bool) -> bool {
-        if triages {
-            self.can_be_triaged()
-        } else {
-            self.can_be_worked_on()
+    /// `first` is the first stage of the run.
+    pub fn can_start(&self, first: Stage) -> bool {
+        match first {
+            Stage::Triage => self.can_be_triaged(),
+            Stage::Rework => self.owner != Owner::Other && self.is_out_for_review(),
+            _ => self.can_be_worked_on(),
         }
     }
 

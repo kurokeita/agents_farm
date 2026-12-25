@@ -44,7 +44,7 @@ async fn seed() -> Option<(Board, WorkItem)> {
     let board = board()?;
     let is_seed = |item: &WorkItem| {
         let is_proposed = place(item).is_ok_and(|at| at.category == Category::Proposed);
-        let is_ready = item.can_start(false) && !item.ready_tags().is_empty();
+        let is_ready = item.can_start(Stage::Verify) && !item.ready_tags().is_empty();
         is_proposed && is_ready && item.owner == Owner::Unassigned
     };
     let seed = work_items(&board).await.into_iter().find(is_seed);
@@ -219,7 +219,7 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
     let case = async {
         let mut written = written.lock().await;
         board
-            .start_writes(&seed, false, &mut written)
+            .start_writes(&seed, Stage::Verify, &mut written)
             .await
             .unwrap();
         let now = now(&board, &seed).await.unwrap();
@@ -249,7 +249,9 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
     let written = Mutex::new(StartWrites::default());
     let case = async {
         let mut written = written.lock().await;
-        let started = board.start_writes(&wrong, false, &mut written).await;
+        let started = board
+            .start_writes(&wrong, Stage::Verify, &mut written)
+            .await;
         let refused = started.unwrap_err();
         assert!(refused.contains(MARK), "{refused}");
         let now = now(&board, &seed).await.unwrap();

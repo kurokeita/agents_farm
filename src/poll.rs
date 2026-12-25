@@ -15,6 +15,7 @@ use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
 use crate::runs::{clip, teardown};
+use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
     Facts, Owner, Thread, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
@@ -419,13 +420,13 @@ impl Tracker {
     }
 
     /// All that `start_writes` is about to write.
-    pub fn plan_writes(&self, item: &WorkItem, triages: bool) -> Result<StartWrites, String> {
+    pub fn plan_writes(&self, item: &WorkItem, first: Stage) -> Result<StartWrites, String> {
         Ok(StartWrites {
             claimed: item.owner == Owner::Unassigned,
             untagged: item.ready_tags().into_iter().map(String::from).collect(),
             moved: match self {
                 Tracker::GitHub(_) => None,
-                Tracker::AzureDevOps(_) => start_move(item, triages)?,
+                Tracker::AzureDevOps(_) => start_move(item, first)?,
             },
         })
     }
@@ -433,12 +434,12 @@ impl Tracker {
     pub async fn start_writes(
         &self,
         item: &WorkItem,
-        triages: bool,
+        first: Stage,
         written: &mut StartWrites,
     ) -> Result<(), String> {
         match self {
             Tracker::GitHub(repo) => repo.start_writes(item, written).await,
-            Tracker::AzureDevOps(board) => board.start_writes(item, triages, written).await,
+            Tracker::AzureDevOps(board) => board.start_writes(item, first, written).await,
         }
     }
 

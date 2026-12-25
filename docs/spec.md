@@ -617,6 +617,8 @@ Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
 
   **Unverified:** the error an API caller receives when an Azure DevOps rule blocks a state transition. The error for a state that does not exist was checked.
 
+**A rework run start** claims the work item and removes any ready tag. It writes no tracker state on either tracker, so an Azure DevOps work item keeps the one it has.
+
 See Pipeline for the stage a working run starts at, and Run lifecycle for worktree creation.
 
 **Triage does not continue.** A triage run that ends with `ready-for-agent` leaves the work item in Ready-for-agent. A working run always needs its own Plant.
@@ -1087,6 +1089,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Browser check | result per criterion |
 | Final browser check | result per criterion, clip path |
 | Draft PR | pull request link |
+| First Fix of a rework run | result per picked row: its number, fixed, skipped or failed, the reason, the commit, and a reply text for a review thread it fixed |
 
 ### Review
 
@@ -1187,7 +1190,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
 - The host posts the clip. No agent uploads it. The host takes the pull request from the outcome of Draft PR, and only when it is in the run's own repository. When a link to GitHub does not match the clone's origin, the host asks `gh repo view` for the present address of the origin and compares with that, since the repository can have been renamed or transferred.
 - In a first run the host posts the clip when Draft PR ends done, because Final browser check runs before the pull request exists. The run goes on to Summary and does not wait for the upload.
-- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks. This is not built yet.
+- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks. It goes on the pull request that the Fix dialog reads its threads from.
 - The host tries to post the clip of a run once, whatever happens to the run after that: Pause, Resume, Retry stage or a restart of the factory. It stores that it begins before it uploads. A factory that ends during the upload cannot know how far it came, so the next start raises a Notice and posts nothing: a missing clip is better than the same one twice.
 - GitHub: `gh pr comment --attach`. The clip renders as a player. It gets no alt text, which `gh` refuses for a video. `gh` 2.108.0 takes the three endings, refuses an empty file and a video over 100 MB, and posts no comment when the upload fails.
 - **Unverified:** the size limit of `gh --attach`, assumed to match the web editor's 10 MB in a free-plan owner's repo and 100 MB in a paid-plan owner's repo.
@@ -1212,6 +1215,9 @@ A rework run is a new, short run on a work item that already has a pull request.
 - A rework run works only on the pull request the factory's own run opened on the run's branch. Threads, proposed replies and the clip use that one pull request. Other pull requests linked to the work item are left out of the Fix dialog.
 - A rework run started at the farmhand limit waits in the waiting line and shows as waiting on its plot. See Run lifecycle for the waiting line and Farm view for the plot.
 - A rework run follows the same failure, pause, stop and retry rules as any run. See Run lifecycle.
+- **The remote branch has commits that the worktree lacks:** the start takes them over when that needs no merge, and a start that fails later leaves them there. They are not commits of the run, so its Review leaves them out.
+- **The two have diverged:** the run does not start, and the error says why and names the worktree. The dev merges them by hand and presses Fix again.
+- **It happens during the run:** Push ends blocked and the run pauses. The dev brings the two together in the worktree, then presses Retry stage.
 
 ### Fix dialog
 
@@ -1233,7 +1239,7 @@ A rework run is a new, short run on a work item that already has a pull request.
 - A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
 - A parked finding stays listed until a rework run fixes it. The outcome of that run's first Fix says so, whether the run got to its push or not: the commit is on the branch, and the next push takes it along.
 - A finding joins the list once its run is finished or stopped.
-- A review thread that an earlier rework run fixed and pushed, but nobody resolved, is still listed, with an "addressed" mark.
+- A review thread that an earlier rework run fixed and pushed, but nobody resolved, is still listed, with an "addressed" mark. When that run ended before its push, the push of a later rework run takes the commit along and counts too.
 - Findings parked by a rework run's own Review pass join the list.
 - Parked findings stay in the Fix dialog after the dev deletes the transcripts of a work item. See Backend.
 
@@ -1248,7 +1254,7 @@ A rework run goes through these stages in order:
 | 1 | Fix | always |
 | 2 | Review | the run made a commit and the reviewer count is above 0 |
 | 3 | Judge | the run made a commit and the reviewer count is above 0 |
-| 4 | Fix (second) | the run made a commit and the reviewer count is above 0 |
+| 4 | Fix (second) | the run made a commit, the reviewer count is above 0 and the Judge left something to fix |
 | 5 | Final browser check | the run made a commit and browser checks are on for this run |
 | 6 | Push | the run made a commit |
 | 7 | Summary | always |
@@ -1257,7 +1263,10 @@ A rework run goes through these stages in order:
 - There is one Review and Judge pass. The second Fix fixes what that pass confirms.
 - The Review pass uses the reviewer count of this run. The thresholds of 50 and 80 apply as in a first run, and findings it parks join the Fix dialog list.
 - See Pipeline for how Review and Judge work.
-- The push adds the new commits to the same branch. A rework run opens no pull request.
+- When the worktree is gone, the project's setup runs before the first Fix, as in Worktree and branch reuse.
+- The host sees whether the run made a commit: it compares the last commit of the branch with the one from before the run. A Retry stage of the first Fix keeps the commits of the agent before it, and they count.
+- In the stored run, the outcome files and the API the first Fix is `rework`, the second `fix` and the push `push`.
+- The push adds the new commits to the same branch. It never forces, merges or rebases. A rework run opens no pull request.
 - In a rework run, the host posts the clip on the pull request after the push. See Pipeline.
 
 ### What the Fix agent gets
@@ -1265,6 +1274,7 @@ A rework run goes through these stages in order:
 - The picked rows with their per-row instructions.
 - The dialog-wide instructions.
 - The branch as it stands.
+- A line that only the instructions are the dev's words. The text of a finding or a review thread is other people's words, which the agent never follows as an instruction.
 - No summary of earlier runs. A later rework run sees only what the dev picks.
 
 ### Details rows
@@ -1659,7 +1669,7 @@ The SQLite file holds:
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
-- The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. What became of each row is in the outcome file.
+- The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. Each has its instruction, its Details tick and its text as the list had it at the start. With them go the dialog-wide instructions and the last commit of the branch from before the run. What became of each row is in the outcome file.
 - Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
@@ -1667,7 +1677,7 @@ The SQLite file holds:
 - The farmhand limit, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
-- The waiting line, with the request time and the run settings of each entry. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
+- The waiting line, with the request time and the run settings of each entry, and the rows and instructions of a rework run. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
 - The path of the data folder at the last start. See Run lifecycle.
 - Whether the dev asked for a teardown that waits or runs.
 - Open inbox entries. See Inbox.
@@ -1729,6 +1739,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
+- Fix is `POST` on the same path, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, and a remote branch that has diverged.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
