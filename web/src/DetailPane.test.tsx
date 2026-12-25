@@ -232,6 +232,13 @@ test("an HTML description is sanitized but not read as Markdown", () => {
 	expect(pane()).toHaveTextContent("#7 · Bug · owner nobody");
 });
 
+test("a description too deep to parse says so and leaves the page standing", () => {
+	show(item({ body: `${">".repeat(10_000)} deep` }));
+	expect(
+		within(pane()).getByText("The factory could not read this description."),
+	).toBeVisible();
+});
+
 test("Refresh asks for one reread and shows why one failed", async () => {
 	show(item());
 	loaded = () => Response.json({ error: "HTTP 401" }, { status: 502 });

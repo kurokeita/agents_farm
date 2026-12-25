@@ -1984,6 +1984,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The backend passes tracker content through untouched and says which of the two it is. The one exception is `&quot;` in Azure DevOps Markdown, which it turns back into a quote.
 - There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
 - Comment bodies in threads go through the same path as the description.
+- Content that cannot be parsed, such as thousands of nested quotes, shows "The factory could not read this description." in its place. The rest of the page stays.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
 
 ### Tracker images
