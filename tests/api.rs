@@ -6151,6 +6151,41 @@ async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
 }
 
 #[tokio::test]
+async fn a_submodule_goes_with_a_clean_worktree_but_not_with_a_commit_of_its_own() {
+    let library = tempfile::tempdir().unwrap();
+    git(library.path(), &["init", "-q", "-b", "main"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m"];
+    git(library.path(), &[&commit[..], &["library"]].concat());
+    let drafted = async || {
+        let farm = TriageFarm::drafted(json!({})).await;
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        let from = library.path().to_str().unwrap();
+        git(&farm.worktree(), &[&add[..], &[from, "library"]].concat());
+        git(&farm.worktree(), &["commit", "-q", "-m", "with a library"]);
+        git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+        farm
+    };
+
+    let clean = drafted().await;
+    clean.squash_merge(json!({}));
+    wait_for(|| !clean.worktree().exists()).await;
+    clean.inbox_of(0).await;
+
+    let unsaved = drafted().await;
+    let submodule = unsaved.worktree().join("library");
+    git(&submodule, &["checkout", "-q", "-b", "side"]);
+    git(&submodule, &[&commit[..], &["only here"]].concat());
+    git(&submodule, &["checkout", "-q", "main"]);
+    unsaved.squash_merge(json!({}));
+    let notice = unsaved.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("only here"),
+        "{notice}"
+    );
+    assert!(submodule.exists());
+}
+
+#[tokio::test]
 async fn an_app_that_outlives_the_teardown_is_named_by_its_port() {
     let farm = TriageFarm::stopped().await;
     let port = farm.latest_run().await["port"].as_u64().unwrap();

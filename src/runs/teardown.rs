@@ -363,7 +363,8 @@ async fn remove(run: &Run, asked: bool) -> Result<(), String> {
     let clone = &run.project.clone_path;
     let path = run.worktree.to_string_lossy();
     let mut remove = vec!["worktree", "remove"];
-    if asked {
+    // Without force git refuses work that came after the check, but also every submodule.
+    if asked || run.worktree.join(".gitmodules").exists() {
         remove.push("--force");
     }
     remove.push(&path);
@@ -420,7 +421,12 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let mut log = vec!["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
     log.extend(["HEAD", &branch, "--not"]);
     log.extend(saved);
-    let commits = lines(run_command("git", &log).await?);
+    let mut commits: Vec<String> = lines(run_command("git", &log).await?);
+    // A submodule's clone is part of the worktree, so its local branches go too.
+    let log = "git log --format='%h %s' HEAD --branches --not --remotes";
+    let mut submodules = vec!["-C", &worktree, "submodule", "--quiet", "foreach"];
+    submodules.extend(["--recursive", log]);
+    commits.extend(lines(run_command("git", &submodules).await?));
     Ok(Unsaved {
         uncommitted,
         commits,

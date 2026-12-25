@@ -1409,6 +1409,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
 - An untracked file is uncommitted work. A file that git ignores is not.
 - A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
+- A submodule's local branches go with the worktree, so a commit there that none of the submodule's remote branches holds counts as missing too.
 - When the host cannot check, for example with no network, the worktree counts as not clean and the Notice says why.
 - **Clean:** teardown runs unasked. A teardown skill's agent may start unasked. The merge is the dev's decision.
 - **Not clean:** the inbox gets a teardown Notice with a Tear down action. Nothing is deleted until the dev clicks.
