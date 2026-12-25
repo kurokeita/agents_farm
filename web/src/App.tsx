@@ -63,11 +63,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		const project = active ? ` ● ${active.name}` : "";
 		document.title = `${count}${tabTitlePrefix}${project}`;
 	}, [inbox.length, tabTitlePrefix, active]);
-	const openEntry: OpenEntry = (id, project, workItem) => {
+	const openEntry: OpenEntry = (id, project, workItem, tab) => {
 		setPanel(inboxPinned ? null : "inbox");
 		setLastOpened(id);
 		if (workItem !== null) {
-			navigate(`/projects/${project}/work-items/${workItem}`);
+			navigate(`/projects/${project}/work-items/${workItem}`, tab);
 		} else if (inboxPinned) setPinnedClosed(false);
 		else navigate(`/projects/${active?.id}`);
 	};

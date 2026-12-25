@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useRemembered } from "./remembered";
-import { type InboxEntry, useFarm } from "./store";
+import { type InboxEntry, type PaneTab, useFarm } from "./store";
 
 /** Opens the entry's work item, or the inbox for an entry without one. */
 export type OpenEntry = (
 	id: number,
 	project: number,
 	workItem: number | null,
+	tab?: PaneTab,
 ) => void;
 
 const KIND: Record<InboxEntry["kind"], string> = {
@@ -81,7 +82,7 @@ export function useNotifications(onOpen: OpenEntry) {
 				});
 				notification.onclick = () => {
 					window.focus();
-					open(id, project, workItem);
+					open(id, project, workItem, "inbox");
 				};
 			}
 		});

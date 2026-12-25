@@ -96,6 +96,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 	useFarm.setState({
 		live: true,
 		path,
+		paneTab: "overview",
 		inbox,
 		tabTitlePrefix: "Agents Farm",
 		drafts: {},
@@ -698,6 +699,27 @@ test("a click on a notification focuses the tab and opens the work item on its f
 		await screen.findByRole("dialog", { name: "Add a greeting" }),
 	).toBeVisible();
 	expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
+	expect(paneTab("Inbox (1)")).toHaveAttribute("aria-selected", "true");
+});
+
+const paneTab = (name: string) => screen.getByRole("tab", { name });
+
+test("a click opens the Inbox tab of a pane that is open, and any other way in the Overview", async () => {
+	await showSwitchedOn(farewell);
+	fireEvent.click(
+		screen.getByRole("button", { name: "Open #7 Add a farewell" }),
+	);
+	expect(paneTab("Overview")).toHaveAttribute("aria-selected", "true");
+	fireEvent.click(paneTab("Transcript"));
+	arrive(farewell, paused);
+	clickNotification();
+	expect(paneTab("Inbox (2)")).toHaveAttribute("aria-selected", "true");
+
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	fireEvent.click(
+		screen.getAllByRole("button", { name: "Open #7 Add a farewell" })[0],
+	);
+	expect(paneTab("Overview")).toHaveAttribute("aria-selected", "true");
 });
 
 test("run settings that a notification click left do not come back with the seed bag", async () => {

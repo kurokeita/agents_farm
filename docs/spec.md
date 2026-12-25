@@ -1580,7 +1580,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - Desktop notifications use the browser's Notification API.
 - Every new entry of any kind notifies, unless the page has the keyboard focus. So one also arrives while the tab shows on a second monitor, or behind another app.
 - Nothing arrives when the tab is closed.
-- A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
+- A click on a notification focuses the tab and opens the entry's work item on the Inbox tab of its detail pane, or the inbox for an auth-failed or poll-failed Notice.
 - One on/off switch sits in the inbox panel header. It is on by default, and the browser remembers when the dev turns it off.
 - The page asks for the browser permission at the first click or key press anywhere on it, and when the dev turns the switch on. It asks nothing while the switch is off. The switch shows on until the dev answers. When the dev refuses, or the browser blocks it, the switch flips off and says why. A question that the dev closes without an answer flips it off too, and the page asks again after the next load. In a browser without the Notification API the switch is disabled and says so.
 - The switch's hint says that nothing arrives when the tab is closed, and that the system settings must allow notifications too. The page cannot see that setting: with the browser blocked there, the switch shows on and nothing arrives. While the permission is missing, the reason takes the place of the second part.
@@ -2089,7 +2089,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
-- It has four tabs: Overview, Transcript, Inbox and Threads.
+- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
 - Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.

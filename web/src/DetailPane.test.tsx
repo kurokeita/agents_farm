@@ -62,6 +62,7 @@ function show(
 	useFarm.setState({
 		live: true,
 		path,
+		paneTab: "overview",
 		farm: {
 			projects: [widgets],
 			polls: { "1": poll },
