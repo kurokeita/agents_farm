@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(
             seen,
             [
-                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify",
+                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify, code-review",
                 "user message",
                 "call Read",
                 "result, error false",
