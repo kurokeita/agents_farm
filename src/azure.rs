@@ -407,10 +407,6 @@ impl Board {
         } else {
             (body, Format::Html)
         };
-        let (open, closed): (Vec<i64>, Vec<i64>) = pull_requests
-            .into_iter()
-            .map(|(_, id)| id)
-            .partition(|id| evidence.drafts.contains_key(id));
         Facts {
             number: id,
             title: fields.title,
@@ -429,16 +425,19 @@ impl Board {
                 .into_iter()
                 .collect(),
             category,
-            open_pull_requests: open
+            open_pull_requests: pull_requests
                 .iter()
-                .map(|id| OpenPullRequest {
-                    is_draft: evidence.drafts[id],
-                    handle: id.to_string(),
+                .filter_map(|(_, id)| {
+                    Some(OpenPullRequest {
+                        is_draft: *evidence.drafts.get(id)?,
+                        handle: id.to_string(),
+                    })
                 })
                 .collect(),
-            closed_pull_requests: closed
+            closed_pull_requests: pull_requests
                 .iter()
-                .map(|id| ClosedPullRequest {
+                .filter(|(_, id)| !evidence.drafts.contains_key(id))
+                .map(|(_, id)| ClosedPullRequest {
                     handle: id.to_string(),
                     merged: None,
                 })
