@@ -133,20 +133,22 @@ async fn whether_the_time_of_day_counts_in_a_changed_date() {
         .await
         .unwrap();
     let changed = read.value[0]["fields"]["System.ChangedDate"].clone();
-    let day = changed.as_str().unwrap()[..10].to_string();
-    let since = async |time: &str| {
-        let more = format!(" AND [System.Id] = {id} AND [System.ChangedDate] >= '{day}T{time}'");
+    // Both probes are in the minute of the change, which is one day in every time zone.
+    let minute = changed.as_str().unwrap()[..16].to_string();
+    let since = async |seconds: &str| {
+        let date = format!("{minute}:{seconds}Z");
+        let more = format!(" AND [System.Id] = {id} AND [System.ChangedDate] >= '{date}'");
         board.page(&more, 0, 1).await
     };
 
-    let from_morning = since("00:00:00Z").await.unwrap();
-    let from_midnight = since("23:59:59Z").await;
+    let probes = (since("00").await, since("59.999").await);
 
-    assert_eq!(from_morning, [id]);
-    finding(&match from_midnight {
-        Ok(found) if found.is_empty() => "the time of day in a ChangedDate counts".into(),
-        Ok(_) => "the time of day in a ChangedDate does not count".into(),
-        Err(e) => format!("a ChangedDate with a time of day is refused: {e}"),
+    finding(&match probes {
+        (Ok(before), Ok(after)) if before == [id] => match after.is_empty() {
+            true => "the time of day in a ChangedDate counts".into(),
+            false => "the time of day in a ChangedDate does not count".into(),
+        },
+        unclear => format!("it is not clear whether the time in a ChangedDate counts: {unclear:?}"),
     });
 }
 
@@ -186,7 +188,16 @@ async fn a_login_error_is_told_from_another_failure() {
     let Some(mut board) = board() else { return };
     let organization = organization_url(&board.organization);
     let project = format!("project={}", board.project);
-    let mut args = vec!["AZURE_DEVOPS_EXT_PAT=not-a-token", "az", "devops", "invoke"];
+    let mut show = vec!["extension", "show", "--name", "azure-devops"];
+    show.extend(["--query", "path", "-o", "tsv"]);
+    let extension = run_command("az", &show).await.unwrap();
+    let extensions = std::path::Path::new(extension.trim()).parent().unwrap();
+    let extensions = format!("AZURE_EXTENSION_DIR={}", extensions.display());
+    // The extension tries the login of `az login` before the token, and this folder holds none.
+    let none = tempfile::tempdir().unwrap();
+    let no_login = format!("AZURE_CONFIG_DIR={}", none.path().display());
+    let mut args = vec![&*no_login, &extensions, "AZURE_DEVOPS_EXT_PAT=not-a-token"];
+    args.extend(["az", "devops", "invoke"]);
     args.extend(["--area", "wit", "--resource", "workItemTypes"]);
     args.extend(["--api-version", "7.1", "--route-parameters", &project]);
     args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
