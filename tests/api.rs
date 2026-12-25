@@ -2213,6 +2213,68 @@ async fn the_next_stage_of_a_run_waits_too_while_more_than_the_limit_are_at_work
 }
 
 #[tokio::test]
+async fn a_run_with_more_farmhands_than_a_lower_limit_leaves_goes_on_ahead_of_every_plant() {
+    let farm = TriageFarm::start(&claimed_with_items(json!({}), 100..102)).await;
+    assert_eq!(save_limit(&farm.host, json!(3)).await.0, 200);
+    let reviewed = farm.fake_file("reviewed");
+    let stages = |triage| json!({"triage": triage, "review": {"until": reviewed}});
+    let scenario = TriageFarm::held_scenario(stages(json!({"until": "/never"})));
+    farm.host.script(&beside(scenario, 100..102));
+    farm.work_with_reviewers(3).await;
+    wait_for(|| farm.prompts_of("review").len() == 3).await;
+    for number in [100, 101] {
+        assert_eq!(farm.plant_item(number).await.0, 200);
+    }
+    assert_eq!(save_limit(&farm.host, json!(2)).await.0, 200);
+
+    std::fs::write(&reviewed, "").unwrap();
+
+    farm.until_run_is("finished").await;
+    until_at_work(&farm.host, &[100, 101]).await;
+}
+
+#[tokio::test]
+async fn un_plant_leaves_the_same_number_of_another_tracker_in_the_line() {
+    let farm = TriageFarm::full().await;
+    let seed = facts(&["needs-info"], &[]);
+    let scenario = triage_scenario(seed, &[CLAIM, RELEASE], json!({"until": "/never"}));
+    farm.host
+        .script(&with_widgets_too(beside(scenario, 100..103)));
+    assert_eq!(farm.plant().await.0, 200);
+    let (clone, theirs) = (farm.clone.path(), "https://github.com/acme/widgets");
+    git(clone, &["remote", "set-url", "origin", theirs]);
+    assert_eq!(edit_project(&farm.host, 1, clone, theirs).await.0, 200);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    assert_eq!(farm.plant().await.0, 200);
+
+    farm.stop_run(3).await;
+    farm.stop_run(1).await;
+
+    let notice = farm.inbox_of(1).await[0].clone();
+    assert_eq!(notice["reason"], "not started", "{notice}");
+}
+
+#[tokio::test]
+async fn a_waiting_resume_that_cannot_be_stored_shows_as_paused_again() {
+    let farm = TriageFarm::full().await;
+    farm.stop_run(1).await;
+    assert_eq!(farm.plant().await.0, 200);
+    farm.until_agents_started(2).await;
+    assert_eq!(farm.command_of(2, "pause", &json!({})).await.0, 200);
+    assert_eq!(farm.plant_item(101).await.0, 200);
+    farm.until_agents_started(3).await;
+    assert_eq!(farm.command_of(2, "retry", &json!({})).await.0, 200);
+    farm.until_run_is("waiting").await;
+    let broken = "CREATE TRIGGER broken BEFORE INSERT ON agents
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;";
+    farm.db().execute_batch(broken).unwrap();
+
+    assert_eq!(save_limit(&farm.host, json!(2)).await.0, 200);
+
+    farm.until_run_is("paused").await;
+}
+
+#[tokio::test]
 async fn reviewers_that_do_not_fit_start_as_farmhands_free_up_anywhere() {
     let others = claimed_with_items(json!({"until": "/never"}), 100..102);
     let farm = TriageFarm::start(&others).await;
@@ -2303,6 +2365,22 @@ async fn a_teardown_skill_waits_its_turn_and_its_seed_stands_on_a_plot_until_it_
 
     poll_until(&farm.host, |p| in_the_bag(p) && p["worktrees"] == json!({})).await;
     until_at_work(&farm.host, &[101]).await;
+}
+
+#[tokio::test]
+async fn a_teardown_that_waited_takes_the_entry_that_the_project_has_by_then() {
+    let farm = TriageFarm::full_with_a_worktree().await;
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.until_teardown_is(true).await;
+    let cleared = json!({ "worktreeTeardown": null });
+    assert_eq!(farm.save_settings(cleared).await.0, 200);
+    let agents = farm.prompts().len();
+
+    farm.stop_run(2).await;
+
+    wait_for(|| !farm.worktree().exists()).await;
+    until_at_work(&farm.host, &[]).await;
+    assert_eq!(farm.prompts().len(), agents);
 }
 
 #[tokio::test]

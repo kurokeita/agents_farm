@@ -125,7 +125,10 @@ export function plotViews(
 	return (poll?.plots ?? [null]).map((number) => {
 		if (number === null) return null;
 		const paused = isPaused(poll, number);
-		const waitingOnDev = paused || itemsWaitingOnDev.includes(number);
+		const run = poll?.runs[number]?.find((r) => !isOver(r));
+		const waitingOnDev =
+			paused ||
+			(run?.state !== "waiting" && itemsWaitingOnDev.includes(number));
 		const item = poll?.workItems?.find((w) => w.number === number);
 		const growth = item && IN_PROGRESS[item.state];
 		const worktree = poll?.worktrees[number];
@@ -152,7 +155,6 @@ export function plotViews(
 				waitingOnDev,
 			};
 		}
-		const run = poll?.runs[number]?.find((r) => !isOver(r));
 		return {
 			step:
 				run && run.stage !== "setup" && run.stage !== "teardown"

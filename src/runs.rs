@@ -219,6 +219,7 @@ impl Run {
     fn request(&self, started: bool) -> Request {
         Request {
             of: self.of(),
+            run: Some(self.id),
             started,
             planted: false,
         }
@@ -306,12 +307,13 @@ impl AppState {
             let message = format!("#{number} is being moved");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let mut farmhand = self.ask_for_farmhand(Request {
+        let request = |run| Request {
             of,
+            run,
             started: false,
             planted,
-        });
-        if let Ok(farmhand) = farmhand.try_recv() {
+        };
+        if let Ok(farmhand) = self.ask_for_farmhand(request(None)).try_recv() {
             let taken = Planting::on(&farmhand, start.stage, planted);
             planting.insert(of, taken);
             return Ok(Planted::Now(taken, farmhand));
@@ -329,7 +331,12 @@ impl AppState {
             params![project.id, number, stage, project.tracker_url, settings],
         )
         .map_err(not_stored)?;
-        Ok(Planted::InLine(db.last_insert_rowid(), farmhand))
+        let run = db.last_insert_rowid();
+        drop(db);
+        Ok(Planted::InLine(
+            run,
+            self.ask_for_farmhand(request(Some(run))),
+        ))
     }
 
     /// Marks the work item of a waiting run as planting. `None` once the dev un-planted it.
@@ -366,7 +373,7 @@ impl AppState {
         let stop = "UPDATE runs SET state = 'stopped' WHERE id = ?1";
         let stopped = self.db.lock().unwrap().execute(stop, [run]);
         stopped.map_err(not_stored)?;
-        self.leave_line(*of);
+        self.leave_line(run);
         Ok(Some(of.0))
     }
 
@@ -416,7 +423,7 @@ impl AppState {
         let pause = "UPDATE runs SET state = 'paused' WHERE id = ?1 AND state = 'waiting'";
         let paused = self.db.lock().unwrap().execute(pause, [run.id])? == 1;
         if paused {
-            self.leave_line(run.of());
+            self.leave_line(run.id);
         }
         Ok(paused)
     }
@@ -683,8 +690,9 @@ impl AppState {
         } = start;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
+        tx.execute("DELETE FROM runs WHERE id = ?1", [waited])?;
         tx.execute(
-            "INSERT OR REPLACE INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
+            "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
                 branch, settings, planted, clone_path, repo_url, run_settings, port, id)
              VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
@@ -717,12 +725,14 @@ impl AppState {
             Stage::Review => run.settings.reviewer_count(),
             _ => 1,
         };
-        let keeps_one = !self.is_over_the_limit();
+        let (busy, limit) = (self.busy_farmhands().len(), self.farmhand_limit());
         let stored = || {
             let mut db = self.db.lock().unwrap();
             let tx = db.transaction()?;
             let mut done_with = held_by(&tx, run.id)?;
-            let kept = (keeps_one && !done_with.is_empty()).then(|| done_with.remove(0));
+            let others = busy as i64 - done_with.len() as i64;
+            let keeps_one = !done_with.is_empty() && others < limit;
+            let kept = keeps_one.then(|| done_with.remove(0));
             tx.execute(
                 "UPDATE runs SET stage = ?1 WHERE id = ?2",
                 params![stage.name(), run.id],

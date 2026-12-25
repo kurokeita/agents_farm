@@ -191,16 +191,22 @@ impl AppState {
     }
 
     /// Gives the run the teardown that the project has now, and waits for a farmhand if that one
-    /// needs any.
+    /// needs any. The dev can change it during the wait.
     async fn farmhand_for_teardown(self: &Arc<Self>, run: &mut Run) -> Option<Farmhand> {
-        let project = self.project(run.project.id);
-        run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
+        self.take_latest_teardown(run);
         if !run.needs_farmhand(Stage::Teardown) {
             return None;
         }
         let farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
-        farmhand.await.ok()
+        let farmhand = farmhand.await.ok();
+        self.take_latest_teardown(run);
+        farmhand.filter(|_| run.needs_farmhand(Stage::Teardown))
+    }
+
+    fn take_latest_teardown(&self, run: &mut Run) {
+        let project = self.project(run.project.id);
+        run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
     }
 
     /// Turns the claim into the project's own teardown. `None` when the project has none.

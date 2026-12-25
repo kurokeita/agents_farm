@@ -26,6 +26,8 @@ pub const TABLE: &str = "
 pub struct Request {
     /// The project and the work item.
     pub of: (i64, i64),
+    /// `None` for a Plant that is not stored.
+    pub run: Option<i64>,
     /// For the next agent of a run that has already started, which goes ahead of every other request.
     pub started: bool,
     /// From the seed bag, so the farmhand fetches the seed first.
@@ -59,6 +61,7 @@ impl Drop for Farmhand {
         let is_other = |(number, _): &(i64, Request)| *number != self.number;
         self.state.line.lock().unwrap().lent.retain(is_other);
         self.state.free([self.number]);
+        let _ = self.state.changes.send(());
     }
 }
 
@@ -138,11 +141,6 @@ impl AppState {
         busy
     }
 
-    /// Whether a lower limit was set while more farmhands were at work.
-    pub fn is_over_the_limit(&self) -> bool {
-        self.busy_farmhands().len() as i64 > self.farmhand_limit()
-    }
-
     /// The farmhand is there at once when one is free and nobody is ahead. A receiver that is dropped
     /// leaves the line, or gives the farmhand back.
     pub fn ask_for_farmhand(self: &Arc<Self>, request: Request) -> oneshot::Receiver<Farmhand> {
@@ -153,9 +151,9 @@ impl AppState {
         farmhand
     }
 
-    pub fn leave_line(&self, of: (i64, i64)) {
+    pub fn leave_line(&self, run: i64) {
         let mut line = self.line.lock().unwrap();
-        line.waiting.retain(|waiter| waiter.request.of != of);
+        line.waiting.retain(|w| w.request.run != Some(run));
     }
 
     /// The work items of the project that wait for a farmhand.

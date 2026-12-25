@@ -9,7 +9,14 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { gadgets, item, jsonPost, widgets } from "./fixtures";
+import {
+	gadgets,
+	item,
+	jsonPost,
+	pollBrings,
+	running,
+	widgets,
+} from "./fixtures";
 import { type InboxEntry, useFarm } from "./store";
 
 const triaging = (number: number, title: string) =>
@@ -476,6 +483,14 @@ test("a Notice shows why the run paused, and its buttons act on the run", async 
 		["/api/runs/3/retry", {}],
 		["/api/runs/3/stop", {}],
 	]);
+});
+
+test("a Notice has no Retry stage while its run waits for a farmhand", () => {
+	show([paused]);
+	const panel = within(openInbox(1));
+	pollBrings({ runs: { "7": [{ ...running, state: "waiting" }] } });
+	expect(panel.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(panel.getByRole("button", { name: "Stop" })).toBeVisible();
 });
 
 test("a refused Notice button shows why", async () => {

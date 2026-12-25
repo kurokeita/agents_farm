@@ -173,7 +173,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				workItem(14, "working"),
 			],
 		},
-		[],
+		// The Notice of a failed run stays open while its Retry stage waits.
+		[14],
 	);
 	expect(views).toMatchObject([
 		{ step: "summary", state: "Drafted" },
@@ -184,7 +185,11 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		{ step: "review" },
 		{ step: "judge" },
 		{ step: "fix" },
-		{ step: "judge", state: "Working · waiting for a farmhand" },
+		{
+			step: "judge",
+			state: "Working · waiting for a farmhand",
+			waitingOnDev: false,
+		},
 	]);
 });
 
