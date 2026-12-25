@@ -1864,6 +1864,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - GitHub Actions builds the binary for four platforms: Linux x64, Linux ARM, macOS Apple silicon and macOS Intel.
 - Pushing a version tag starts the build. It stops when the tag is not `v` plus the version in `Cargo.toml`.
 - The build makes a draft release with one archive per platform and their checksums. The dev publishes it by hand.
+- Publishing the release pushes a formula with the same archives to the Homebrew tap `kurokeita/homebrew-brew`. Not earlier: nobody can download the archives of a draft.
 - The macOS binaries are not signed or notarized, so macOS blocks a downloaded copy until the dev allows it.
 - No crate is chosen for SQLite or for server-sent events.
 

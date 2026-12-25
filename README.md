@@ -26,6 +26,14 @@ A stage whose skill is not loaded pauses the run and says which skill is missing
 
 ## Install
 
+On macOS and Linux, with [Homebrew](https://brew.sh):
+
+```sh
+brew install kurokeita/brew/agents_farm
+```
+
+### Download by hand
+
 Download the archive for your platform from the [releases page](https://github.com/kurokeita/agents_farm/releases), check it against `SHA256SUMS`, and unpack it:
 
 ```sh
