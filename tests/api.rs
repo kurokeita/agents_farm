@@ -7041,12 +7041,83 @@ async fn a_browser_check_waits_for_the_app_of_the_setup_and_spends_nothing_witho
     assert_eq!(farm.command("setup", &json!({})).await.0, 200);
     wait_for(|| farm.setups().len() == 2).await;
     farm.until_run_is_at("paused", "browser-check").await;
-    let _app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
     assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    let run = farm.until_run_is_at("paused", "browser-check").await;
+    assert_eq!(run["interrupted"], true, "the pause ended the wait");
+    assert_eq!(farm.host.calls("claude").len(), spawned);
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    // Shorter than the grace period, and long enough for a first try that finds nothing.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
 
     farm.until_run_is("finished").await;
     assert_eq!(farm.prompts_of("browser-check").len(), 1);
     assert_eq!(farm.prompts_of("final-browser-check").len(), 1);
+}
+
+/// The run at its first browser check, and the app that its setup would have started.
+async fn checked_app(browser_check: Value) -> (TriageFarm, std::net::TcpListener) {
+    let farm = TriageFarm::held(json!({})).await;
+    let begin = farm.fake_file("begin");
+    let stages = json!({"implement": {"until": begin}, "browser-check": browser_check});
+    farm.host.script(&TriageFarm::held_scenario(stages));
+    let settings = json!({"browserSkill": BROWSER_SKILL, "worktreeSetup": script_running(SETUP)});
+    farm.work_with_browser_checks(settings, 0).await;
+    let run = farm.until_run_is_at("running", "implement").await;
+    let port = run["port"].as_u64().unwrap() as u16;
+    let app = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::fs::write(&begin, "").unwrap();
+    (farm, app)
+}
+
+#[tokio::test]
+async fn a_browser_check_goes_on_in_its_session_after_a_resume_that_found_no_app() {
+    let (farm, app) = checked_app(json!({"until": "/never"})).await;
+    farm.until_agent_spoke(4).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+    let port = app.local_addr().unwrap();
+    drop(app);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+    assert_eq!(farm.host.calls("claude").len(), 3);
+
+    let _app = std::net::TcpListener::bind(port).unwrap();
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    let seen = json!([criterion("It opens", true, "It opened.")]);
+    // The prompt of a resumed agent names no stage.
+    scenario["claude"]["outcome"] = browser_outcome("done", seen)["outcome"].take();
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    let session = option_value(&calls[2], "--session-id");
+    assert!(session.is_some());
+    assert_eq!(option_value(&calls[3], "--resume"), session);
+}
+
+#[tokio::test]
+async fn a_retry_that_found_no_app_keeps_the_devs_note_and_what_failed_for_the_next() {
+    let fails = json!([criterion("It closes", false, "Escape does nothing.")]);
+    let (farm, app) = checked_app(browser_outcome("done", fails)).await;
+    farm.until_run_is_at("paused", "browser-check").await;
+    let port = app.local_addr().unwrap();
+    drop(app);
+    let note = json!({"note": "The keys are in Pane.tsx."});
+    assert_eq!(farm.command("retry", &note).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+
+    let _app = std::net::TcpListener::bind(port).unwrap();
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let prompt = farm.prompts_of("browser-check").remove(1);
+    assert!(prompt.contains("Escape does nothing."), "{prompt}");
+    assert!(prompt.contains("The keys are in Pane.tsx."), "{prompt}");
 }
 
 #[tokio::test]

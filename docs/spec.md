@@ -1148,7 +1148,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A stopped run's kept worktree keeps its app until the dev tears it down.
 - Every worktree whose setup started an app keeps it live until its teardown. v1 has no cap on live apps.
 - The factory never supervises or restarts an app.
-- In a project with a setup entry, the host checks the port before it starts the agent of a browser stage. An app may be restarting after a code change, so the host tries for as long as the grace period of a paused agent. If nothing answers by then, the stage ends blocked with that reason, and no agent starts.
+- In a project with a setup entry, the host checks the port before it starts the agent of a browser stage. An app may be restarting after a code change, so the host tries for as long as the grace period of a paused agent. If nothing answers by then, the stage ends blocked with that reason, and no agent starts. The next Retry stage gives its agent what this one would have got: the session of a resumed agent, the dev's note and the outcome before.
 - Browser checks need only a browser skill, not a setup entry. In a project with no setup entry the port check is skipped, and the browser skill starts whatever it needs.
 - The dev recovers with **Run setup again** in the detail pane, then Retry stage. See Run lifecycle.
 - A setup that fails to start the app gets no check of its own. The first browser stage ends blocked on the port.

@@ -960,9 +960,9 @@ impl AppState {
             // An agent that was interrupted or asking had not failed. A session holds something
             // once one of its agents began, and an agent shares it only with those it resumed.
             let sql =
-                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
-                    OR EXISTS (SELECT 1 FROM agents e
-                        WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND unread_prompt IS NULL
+                    OR unread_prompt IS NOT NULL AND EXISTS (SELECT 1 FROM agents e
+                        WHERE e.session_id = a.session_id AND e.id < a.id), unread_prompt
                  FROM agents a WHERE id = ?1";
             let (resume, unread): (bool, Option<String>) =
                 tx.query_row(sql, [before.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -2110,8 +2110,12 @@ async fn run_agent(
             () = &mut halt => return Ok(Outcome::interrupted()),
         };
         if let Some(port) = silent {
+            // The next agent needs what this one would have read, such as the dev's note.
+            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
+            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
+            kept.map_err(|e| format!("could not store the prompt: {e}"))?;
             let summary = format!(
-                "Nothing answers on port {port}, where the worktree setup starts the app, so the check did not begin. Run setup again in the run's bar, then retry the stage."
+                "Nothing answers on port {port}, where the worktree setup starts the app, so no agent started. Run setup again in the run's bar, then retry the stage."
             );
             return Ok(Outcome::new(Status::Blocked, summary));
         }
