@@ -249,9 +249,17 @@ impl AppState {
             .map_err(|e| format!("the teardown could not start: not saved: {e}"))
     }
 
+    fn stopped_by(&self, run: i64) -> Option<String> {
+        let stopped_by = "SELECT stopped_by FROM runs WHERE id = ?1 AND stopped_by IS NOT NULL";
+        self.rows(stopped_by, [run], |r| r.get(0)).pop()
+    }
+
     fn report_teardown(&self, run: &Run, body: &str) {
+        let mut paragraphs = Vec::from_iter(self.stopped_by(run.id));
+        paragraphs.push(body.into());
+        let body = paragraphs.join("\n\n");
         let mut db = self.db.lock().unwrap();
-        if let Err(e) = inbox::set_teardown_notice(&mut db, run.project.id, run.number, body) {
+        if let Err(e) = inbox::set_teardown_notice(&mut db, run.project.id, run.number, &body) {
             eprintln!(
                 "could not store the teardown notice of #{}: {e}",
                 run.number
@@ -361,17 +369,20 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 continue;
             }
         }
-        if (over || due) && !noticed.contains(&number) {
-            state.report_teardown(
-                &run,
-                if due {
-                    "Every pull request of this work item is merged, and its worktree is still there."
-                } else {
-                    "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down."
-                },
-            );
-            let _ = state.changes.send(());
+        if noticed.contains(&number) {
+            continue;
         }
+        let body = if due {
+            "Every pull request of this work item is merged, and its worktree is still there."
+        } else if over {
+            "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down."
+        } else if state.stopped_by(run.id).is_some() {
+            "This work item is open again. Its worktree is still there."
+        } else {
+            continue;
+        };
+        state.report_teardown(&run, body);
+        let _ = state.changes.send(());
     }
 }
 

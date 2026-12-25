@@ -531,6 +531,24 @@ test("a finished run's Notice has only Dismiss, which shows why it was refused",
 	expect(fetchMock).toHaveBeenCalledWith("/api/inbox/5/dismiss", jsonPost);
 });
 
+test("the Notice of a run stopped outside says what changed and has only Dismiss", () => {
+	show([
+		{
+			...paused,
+			title: "Run stopped",
+			body: "It is assigned to octocat now.",
+			reason: "stopped outside",
+			actions: ["dismiss"],
+		},
+	]);
+	const entry = within(within(openInbox(1)).getByRole("listitem"));
+	expect(entry.getByText("Run stopped")).toBeVisible();
+	expect(entry.getByText("It is assigned to octocat now.")).toBeVisible();
+	expect(entry.getByRole("button", { name: "Dismiss" })).toBeVisible();
+	for (const name of ["Stop", "Retry stage", "Resume"])
+		expect(entry.queryByRole("button", { name })).toBeNull();
+});
+
 test("a teardown Notice asks the same confirm as the pane", async () => {
 	fetchMock.mockResolvedValueOnce(
 		Response.json({ uncommitted: ["?? notes.md"], lost: [], commits: [] }),

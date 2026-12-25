@@ -181,6 +181,7 @@ pub async fn delete(
     if state.project(project_id).is_none() {
         return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
     }
+    state.check_not_others(project_id, number)?;
     // Read before the check, so an agent that starts right after it keeps its log.
     let files = files_of(&state, &state.agents_of(project_id, Some(number)));
     state.check_idle(project_id, number)?;

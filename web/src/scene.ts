@@ -114,6 +114,7 @@ function signText(
 	if (waitingOnDev) return `${label} · waiting on you`;
 	if (run?.state === "waiting") return `${label} · waiting for a farmhand`;
 	if (item.agentActive) return `${label} · agent active`;
+	if (item.owner === "other") return `${label} · read-only`;
 	return item.state === "working" ? `${label} · no agent` : label;
 }
 
@@ -132,10 +133,18 @@ export function plotViews(
 		const item = poll?.workItems?.find((w) => w.number === number);
 		const growth = item && IN_PROGRESS[item.state];
 		const worktree = poll?.worktrees[number];
-		if (item && !growth && !item.pending && worktree?.tearingDown) {
-			const state = worktree.waiting
-				? "Teardown waits for a farmhand"
-				: "Being torn down";
+		const readOnly = item?.owner === "other";
+		if (
+			item &&
+			!growth &&
+			!item.pending &&
+			(worktree?.tearingDown || readOnly)
+		) {
+			let state = "Read-only";
+			if (worktree?.tearingDown)
+				state = worktree.waiting
+					? "Teardown waits for a farmhand"
+					: "Being torn down";
 			return {
 				step: null,
 				title: `#${number} ${item.title}`,

@@ -306,7 +306,7 @@ test("the transcript keeps what earlier agents of the run did, and says how each
 	const log = await screen.findByRole("log");
 	await live(2, { type: "text", text: "Live." });
 	const parts = [
-		...["triage started", "First.", "triage interrupted by you"],
+		...["triage started", "First.", "triage interrupted ──"],
 		...["triage resumed", "Second.", "triage ended: failed", "It broke."],
 		...["triage retried", "Third.", "Live."],
 	];
@@ -600,6 +600,36 @@ test("Tear down names the uncommitted and unpushed work before it starts", async
 	pollBrings({ worktrees: { "7": { ...idle, tearingDown: true } } });
 	pollBrings(idleWorktree);
 	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a work item that someone else took stays readable and offers nothing but Tear down", async () => {
+	const stopped: Run = { ...withApp, state: "stopped" };
+	show(item({ state: "working", owner: "mine" }), { run: stopped });
+	pollBrings(idleWorktree);
+	openTranscriptTab();
+	expect(screen.getByRole("button", { name: SETUP })).toBeVisible();
+	expect(deleteTranscripts()).toBeVisible();
+
+	pollBrings({ workItems: [item({ state: "working", owner: "other" })] });
+
+	expect(await screen.findByRole("log")).toBeVisible();
+	for (const name of [SETUP, DELETE_TRANSCRIPTS, "Start work", "Move to…"])
+		expect(screen.queryByRole("button", { name })).toBeNull();
+	expect(screen.queryByRole("textbox", { name: "Feedback" })).toBeNull();
+	expect(tearDown()).toBeEnabled();
+	expect(tearDown()).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("a paused run on a work item that someone else took offers only Stop", () => {
+	const paused: Run = { ...withApp, state: "paused" };
+	show(item({ state: "working", owner: "mine" }), { run: paused });
+	openTranscriptTab();
+	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
+
+	pollBrings({ workItems: [item({ state: "working", owner: "other" })] });
+
+	expect(screen.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
 });
 
 test("Tear down still works when the check for unsaved work fails", async () => {

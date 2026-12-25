@@ -236,7 +236,7 @@ function EntryRow({
 			);
 		case "stage-end":
 			return entry.outcome.status === "interrupted" ? (
-				<p className="boundary">── {stage} interrupted by you ──</p>
+				<p className="boundary">── {stage} interrupted ──</p>
 			) : (
 				<p className="boundary">
 					── {stage} ended: {entry.outcome.status} ──{"\n"}
@@ -464,6 +464,7 @@ function PaneTabs({
 	const [note, setNote] = useState("");
 	const [draft, setDraft] = useState("");
 	const paneTab = useFarm((s) => s.paneTab);
+	const readOnly = item?.owner === "other";
 	return (
 		<Tabs.Root
 			value={paneTab}
@@ -487,9 +488,8 @@ function PaneTabs({
 				)}
 			</Tabs.Panel>
 			<Tabs.Panel value="transcript" className="transcript">
-				{runs.length === 0 ? (
-					<p>No agent has worked on this item yet.</p>
-				) : (
+				{runs.length === 0 && <p>No agent has worked on this item yet.</p>}
+				{runs.length > 0 && !readOnly && (
 					<DeleteTranscripts project={project} number={number} runs={runs} />
 				)}
 				{runs.map((run, index) => {
@@ -530,7 +530,10 @@ function PaneTabs({
 								) : (
 									<RunActions
 										run={run.id}
-										actions={runActions(run, runs, inbox)}
+										actions={runActions(run, runs, inbox).filter(
+											(action) =>
+												!readOnly || action === "pause" || action === "stop",
+										)}
 										interrupted={run.interrupted}
 										note={latest ? note : undefined}
 										onNote={latest ? setNote : undefined}
