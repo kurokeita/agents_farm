@@ -3,7 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-import { PathField } from "./FolderPicker";
+import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { PixelSelect, SelectField } from "./SelectField";
@@ -59,36 +59,75 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 
 type Setup = NonNullable<Project["worktreeSetup"]>;
 
+const noSetup = (kind: Setup["kind"]): Setup => ({
+	kind,
+	name: "",
+	arguments: "",
+});
+
 function SetupRow({
 	setup,
+	clonePath,
 	onChange,
 }: {
 	setup: Setup;
+	clonePath: string;
 	onChange: (setup: Setup) => void;
 }) {
 	const contract = useId();
+	const isScript = setup.kind === "script";
 	return (
-		<fieldset className="field">
+		<fieldset className="field" aria-describedby={contract}>
 			<legend>Worktree setup (optional)</legend>
 			<div className="path-row">
 				<PixelSelect
 					aria-label="Setup type"
 					options={SETUP_KINDS}
 					value={setup.kind}
-					onChange={(kind) => onChange({ ...setup, kind })}
+					onChange={(kind) => kind !== setup.kind && onChange(noSetup(kind))}
 				/>
-				<Input
-					className="pixel-input"
-					aria-label="Setup script or skill"
-					aria-describedby={contract}
-					placeholder={
-						setup.kind === "script" ? "./scripts/setup.sh" : "skill name"
-					}
-					value={setup.name}
-					onValueChange={(name) => onChange({ ...setup, name })}
-				/>
+				{isScript ? (
+					<PathPicker
+						label="Setup script"
+						title="Choose setup script"
+						value={setup.name}
+						root={clonePath}
+						onChange={(name) => onChange({ ...setup, name })}
+					/>
+				) : (
+					<Input
+						className="pixel-input"
+						aria-label="Setup skill"
+						placeholder="skill name"
+						value={setup.name}
+						onValueChange={(name) => onChange({ ...setup, name })}
+					/>
+				)}
+				{isScript && setup.name && (
+					<span ref={passFocusOn}>
+						<Button
+							type="button"
+							className="pixel-button"
+							aria-label="Remove setup script"
+							onClick={() => onChange(noSetup("script"))}
+						>
+							×
+						</Button>
+					</span>
+				)}
 			</div>
+			{isScript && (
+				<TextField
+					label="Arguments (optional)"
+					value={setup.arguments}
+					onChange={(text) => onChange({ ...setup, arguments: text })}
+					optional
+					disabled={!setup.name}
+				/>
+			)}
 			<small id={contract}>
+				{isScript &&
+					"The script must be executable and on the default branch, because a new worktree holds only what git tracks. Its arguments can use $WORKTREE_PORT. "}
 				Runs in each new worktree before Verify. It must start the app on the
 				port in WORKTREE_PORT, in the background and with its output sent to a
 				file. The app must pick up code changes without a restart. The setup
@@ -174,7 +213,7 @@ function ProjectForm({
 		project?.instructionFiles ?? [],
 	);
 	const [worktreeSetup, setWorktreeSetup] = useState<Setup>(
-		project?.worktreeSetup ?? { kind: "script", name: "" },
+		project?.worktreeSetup ?? noSetup("script"),
 	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
@@ -312,16 +351,20 @@ function ProjectForm({
 				onChange={setInstructionFiles}
 			>
 				{(file, place, onRow) => (
-					<Input
-						className="pixel-input"
-						aria-label={`Instruction file ${place}`}
-						placeholder="docs/style.md"
+					<PathPicker
+						label={`Instruction file ${place}`}
+						title="Choose instruction file"
 						value={file}
-						onValueChange={onRow}
+						root={clonePath}
+						onChange={onRow}
 					/>
 				)}
 			</Rows>
-			<SetupRow setup={worktreeSetup} onChange={setWorktreeSetup} />
+			<SetupRow
+				setup={worktreeSetup}
+				clonePath={clonePath}
+				onChange={setWorktreeSetup}
+			/>
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">

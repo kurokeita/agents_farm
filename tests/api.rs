@@ -568,6 +568,34 @@ async fn folder_listing_shows_sorted_subfolders_and_the_parent() {
 }
 
 #[tokio::test]
+async fn folder_listing_with_files_shows_hidden_entries_but_not_gits_own() {
+    let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for name in ["scripts", ".github", ".git"] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+    }
+    for name in ["setup.sh", "AGENTS.md", ".rules"] {
+        std::fs::write(root.path().join(name), "").unwrap();
+    }
+    std::os::unix::fs::symlink("AGENTS.md", root.path().join("CLAUDE.md")).unwrap();
+    std::os::unix::fs::symlink("gone", root.path().join("broken")).unwrap();
+    let host = Host::start(data.path());
+
+    let res = reqwest::Client::new()
+        .get(format!("{}/api/folders", host.base))
+        .query(&[("path", root.path().to_str().unwrap()), ("files", "true")])
+        .send()
+        .await
+        .unwrap();
+
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["folders"], json!([".github", "scripts"]), "{body}");
+    assert_eq!(
+        body["files"],
+        json!([".rules", "AGENTS.md", "CLAUDE.md", "setup.sh"])
+    );
+}
+
+#[tokio::test]
 async fn folder_listing_without_a_path_starts_at_home() {
     let data = tempfile::tempdir().unwrap();
     let host = Host::start(data.path());
@@ -1128,10 +1156,13 @@ impl TriageFarm {
         let clone = add_this_repo(&host).await;
         let remote = tempfile::tempdir().unwrap();
         git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
-        git(
-            clone.path(),
-            &["commit", "-q", "--allow-empty", "-m", "first"],
-        );
+        let script = clone.path().join(SETUP_SCRIPT);
+        std::fs::create_dir(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "#!/bin/sh\neval \"$1\"\n").unwrap();
+        let runnable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&script, runnable).unwrap();
+        git(clone.path(), &["add", "."]);
+        git(clone.path(), &["commit", "-q", "-m", "first"]);
         // The project needs a github.com origin when it is saved, and git a local one from here on.
         git(
             clone.path(),
@@ -5437,6 +5468,15 @@ async fn a_run_stops_while_tracker_writes_are_off_and_azure_devops_is_out_of_rea
     assert_eq!(runs.writes().len(), 1);
 }
 
+/// In every farm's clone. It runs the shell text in its first argument.
+const SETUP_SCRIPT: &str = "scripts/set up.sh";
+
+/// The worktree setup that runs `text`.
+fn script_running(text: &str) -> Value {
+    let quoted = format!("'{}'", text.replace('\'', r"'\''"));
+    json!({"kind": "script", "name": SETUP_SCRIPT, "arguments": quoted})
+}
+
 /// What a setup script leaves in the worktree on each run: the port that it got.
 const SETUP: &str = "echo \"port $WORKTREE_PORT\" >> setup.log";
 
@@ -5444,10 +5484,14 @@ const SETUP: &str = "echo \"port $WORKTREE_PORT\" >> setup.log";
 const SETUP_SKILL: &str = "mattpocock-skills:triage";
 
 impl TriageFarm {
-    /// `held`, in a project whose worktree setup is `setup`.
-    async fn with_setup(kind: &str, name: &str, stages: Value) -> TriageFarm {
+    /// `held`, in a project whose setup is the skill `entry`, or a script that runs `entry`.
+    async fn with_setup(kind: &str, entry: &str, stages: Value) -> TriageFarm {
         let farm = TriageFarm::held(stages).await;
-        let setup = json!({"worktreeSetup": {"kind": kind, "name": name}});
+        let setup = match kind {
+            "script" => script_running(entry),
+            _ => json!({"kind": kind, "name": entry}),
+        };
+        let setup = json!({"worktreeSetup": setup});
         assert_eq!(farm.save_settings(setup).await.0, 200);
         farm
     }
@@ -5487,6 +5531,21 @@ async fn a_setup_script_runs_before_verify_and_every_stage_gets_its_port() {
     let prompts = farm.prompts();
     assert!(prompts[0].contains("You are the verify agent"));
     assert!(prompts.iter().all(|p| p.contains(&port.to_string())));
+}
+
+#[tokio::test]
+async fn a_setup_script_gets_its_arguments_as_a_shell_reads_them() {
+    let farm = TriageFarm::held(json!({})).await;
+    let arguments = r#" 'echo "$2, $3" >> setup.log' "$WORKTREE_PORT" 'two words' "#;
+    let setup = json!({"kind": "script", "name": SETUP_SCRIPT, "arguments": arguments});
+    let (status, body) = farm.save_settings(json!({"worktreeSetup": setup})).await;
+    assert_eq!(status, 200, "{body}");
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let port = farm.latest_run().await["port"].clone();
+    assert_eq!(farm.setups(), [format!("{port}, two words")]);
 }
 
 #[tokio::test]
@@ -5662,7 +5721,7 @@ async fn a_setup_skill_paused_at_its_question_starts_from_the_beginning() {
 }
 
 #[tokio::test]
-async fn a_worktree_setup_is_optional_and_a_skill_is_one_word() {
+async fn a_worktree_setup_is_optional_a_script_is_in_the_clone_and_a_skill_is_one_word() {
     let farm = TriageFarm::held(json!({})).await;
     assert_eq!(projects(&farm.host).await[0]["worktreeSetup"], Value::Null);
     for (kind, name, saved) in [
@@ -5671,12 +5730,12 @@ async fn a_worktree_setup_is_optional_and_a_skill_is_one_word() {
         (
             "skill",
             "/team:setup",
-            json!({"kind": "skill", "name": "team:setup"}),
+            json!({"kind": "skill", "name": "team:setup", "arguments": ""}),
         ),
         (
             "script",
-            " ./setup.sh --fast ",
-            json!({"kind": "script", "name": "./setup.sh --fast"}),
+            " scripts/setup.sh ",
+            json!({"kind": "script", "name": "scripts/setup.sh", "arguments": ""}),
         ),
     ] {
         let setup = json!({"worktreeSetup": {"kind": kind, "name": name}});
@@ -5684,8 +5743,14 @@ async fn a_worktree_setup_is_optional_and_a_skill_is_one_word() {
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["project"]["worktreeSetup"], saved);
     }
-    let two_words = json!({"worktreeSetup": {"kind": "skill", "name": "set up"}});
-    assert_eq!(farm.save_settings(two_words).await.0, 400);
+    for (kind, name) in [
+        ("skill", "set up"),
+        ("script", "/bin/sh"),
+        ("script", "../setup.sh"),
+    ] {
+        let refused = json!({"worktreeSetup": {"kind": kind, "name": name}});
+        assert_eq!(farm.save_settings(refused).await.0, 400, "{name}");
+    }
 }
 
 impl TriageFarm {
@@ -5722,7 +5787,7 @@ async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_s
     std::fs::write(farm.worktree().join("unsaved.txt"), "half").unwrap();
     let changed = json!({
         "branchNameTemplate": "other/{id}",
-        "worktreeSetup": {"kind": "script", "name": "echo changed >> setup.log"},
+        "worktreeSetup": script_running("echo changed >> setup.log"),
     });
     assert_eq!(farm.save_settings(changed).await.0, 200);
 
@@ -5823,7 +5888,7 @@ async fn a_setup_that_never_finished_runs_in_the_next_run_as_the_project_has_it_
     farm.until_run_is("paused").await;
     let port = farm.latest_run().await["port"].clone();
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);
-    let fixed = json!({"worktreeSetup": {"kind": "script", "name": SETUP}});
+    let fixed = json!({"worktreeSetup": script_running(SETUP)});
     assert_eq!(farm.save_settings(fixed).await.0, 200);
 
     let run = farm.work_again().await;

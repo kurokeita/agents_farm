@@ -5,6 +5,7 @@ export function TextField(props: {
 	value: string;
 	onChange: (value: string) => void;
 	optional?: boolean;
+	disabled?: boolean;
 }) {
 	return (
 		<Field.Root className="field">
@@ -12,6 +13,7 @@ export function TextField(props: {
 			<Field.Control
 				className="pixel-input"
 				required={!props.optional}
+				disabled={props.disabled}
 				value={props.value}
 				onChange={(e) => props.onChange(e.target.value)}
 			/>

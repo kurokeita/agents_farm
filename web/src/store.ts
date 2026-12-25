@@ -13,7 +13,13 @@ export type Project = {
 	/** Relative to the clone. */
 	instructionFiles: string[];
 	/** Null gives a run a plain worktree. */
-	worktreeSetup: { kind: "script" | "skill"; name: string } | null;
+	worktreeSetup: {
+		kind: "script" | "skill";
+		/** The path of a script is relative to the clone. */
+		name: string;
+		/** Of a script only. */
+		arguments: string;
+	} | null;
 	/** This and the next two are of an Azure DevOps project only. */
 	areaPath: string;
 	iteration: "current" | "any" | { under: string };
