@@ -215,6 +215,15 @@ impl Run {
         (self.project.id, self.number)
     }
 
+    /// For an agent that fetches no seed.
+    fn request(&self, started: bool) -> Request {
+        Request {
+            of: self.of(),
+            started,
+            planted: false,
+        }
+    }
+
     /// Whether the project's own setup or teardown is an agent, and not a script.
     fn needs_farmhand(&self, chore: Stage) -> bool {
         self.entry(chore, EntryKind::Skill).is_some()
@@ -384,11 +393,7 @@ impl AppState {
         if waits.map_err(not_stored)? == 0 {
             return Err(not_now());
         }
-        Ok(self.ask_for_farmhand(Request {
-            of: run.of(),
-            started: true,
-            planted: false,
-        }))
+        Ok(self.ask_for_farmhand(run.request(true)))
     }
 
     /// Ends a waiting Plant that could not start. The Notice says why.
@@ -404,11 +409,11 @@ impl AppState {
         }
     }
 
-    /// `false` when the run does not wait with a Resume or a Retry stage.
+    /// `false` when the run does not wait with a Resume or a Retry stage. A waiting Plant has no agent
+    /// yet, so it is never a `Run`.
     fn pause_waiting(&self, run: &Run) -> rusqlite::Result<bool> {
         let _planting = self.planting.lock().unwrap();
-        let pause = "UPDATE runs SET state = 'paused' WHERE id = ?1 AND state = 'waiting'
-                AND EXISTS (SELECT 1 FROM agents WHERE run_id = ?1)";
+        let pause = "UPDATE runs SET state = 'paused' WHERE id = ?1 AND state = 'waiting'";
         let paused = self.db.lock().unwrap().execute(pause, [run.id])? == 1;
         if paused {
             self.leave_line(run.of());
@@ -451,11 +456,7 @@ impl AppState {
             return Err(refused("Retry stage runs the setup of this run"));
         }
         let farmhand = if run.needs_farmhand(Stage::Setup) {
-            let mut farmhand = self.ask_for_farmhand(Request {
-                of,
-                started: false,
-                planted: false,
-            });
+            let mut farmhand = self.ask_for_farmhand(run.request(false));
             let all_busy = |_| {
                 let limit = self.farmhand_limit();
                 refused(&format!("all {limit} farmhands are busy"))
@@ -465,6 +466,7 @@ impl AppState {
             None
         };
         self.start_chore(&mut chores, run, Stage::Setup, farmhand)
+            .map_err(not_stored)
     }
 
     /// Turns `run` into its new setup or teardown.
@@ -474,11 +476,11 @@ impl AppState {
         run: &mut Run,
         stage: Stage,
         farmhand: Option<Farmhand>,
-    ) -> Result<OwnChore, Failure> {
+    ) -> rusqlite::Result<OwnChore> {
         let (session_id, id) = {
             let db = self.db.lock().unwrap();
-            let session_id = new_uuid(&db).map_err(not_stored)?;
-            add_agent(&db, run.id, stage, 0, &session_id, None).map_err(not_stored)?;
+            let session_id = new_uuid(&db)?;
+            add_agent(&db, run.id, stage, 0, &session_id, None)?;
             (session_id, db.last_insert_rowid())
         };
         run.stage = stage;
@@ -744,24 +746,19 @@ impl AppState {
             .ok_or_else(|| "could not read the stored run".into())
     }
 
-    fn give_farmhand(&self, agent: i64, farmhand: &Farmhand) -> rusqlite::Result<()> {
+    fn give_farmhand(&self, agent: i64, farmhand: &Farmhand) -> rusqlite::Result<i64> {
         let sql = "UPDATE agents SET farmhand = ?1 WHERE id = ?2";
         let db = self.db.lock().unwrap();
         db.execute(sql, params![farmhand.number, agent])?;
-        Ok(())
+        Ok(farmhand.number)
     }
 
     /// Frees the farmhand of a reviewer that ended. The earlier stages of the run can name it too.
-    fn take_farmhand_from(self: &Arc<Self>, run: i64, agent: i64) -> rusqlite::Result<()> {
-        let held = "SELECT farmhand FROM agents WHERE id = ?1";
+    fn take_farmhand_from(self: &Arc<Self>, run: i64, farmhand: i64) -> rusqlite::Result<()> {
         let let_go = "UPDATE agents SET farmhand = NULL WHERE run_id = ?1 AND farmhand = ?2";
-        let farmhand: Option<i64> = {
-            let db = self.db.lock().unwrap();
-            let farmhand = db.query_row(held, [agent], |r| r.get(0))?;
-            db.execute(let_go, params![run, farmhand])?;
-            farmhand
-        };
-        self.free(farmhand);
+        let stored = self.db.lock().unwrap().execute(let_go, [run, farmhand]);
+        stored?;
+        self.free([farmhand]);
         Ok(())
     }
 
@@ -1533,19 +1530,13 @@ async fn run_stage(
     for turn in turns {
         let Agent {
             id: agent,
-            farmhand,
+            farmhand: mut held,
             ..
         } = run.agents[turn.place];
         // A chore has the one it needs already.
-        let waits = farmhand.is_none() && !run.stage.is_chore();
+        let waits = held.is_none() && !run.stage.is_chore();
         // Asked for here, and not in the task, so the reviewers stay in order.
-        let farmhand = waits.then(|| {
-            state.ask_for_farmhand(Request {
-                of: run.of(),
-                started: true,
-                planted: false,
-            })
-        });
+        let asked = waits.then(|| state.ask_for_farmhand(run.request(true)));
         let (state, run, mut halted) = (state.clone(), run.clone(), halted.clone());
         at_work.spawn(async move {
             let mut on_halt = pin!(async {
@@ -1553,21 +1544,22 @@ async fn run_stage(
                     std::future::pending().await
                 }
             });
-            if let Some(farmhand) = farmhand {
+            if let Some(asked) = asked {
                 let farmhand = tokio::select! {
                     biased;
-                    () = &mut on_halt => return (agent, paused_before_it_began(&state, &run, &turn)),
-                    farmhand = farmhand => farmhand,
+                    () = &mut on_halt => return (None, paused_before_it_began(&state, &run, &turn)),
+                    farmhand = asked => farmhand,
                 };
                 let given = farmhand
                     .map_err(|e| e.to_string())
                     .and_then(|f| state.give_farmhand(agent, &f).map_err(|e| e.to_string()));
-                if let Err(e) = given {
-                    return (agent, failed(format!("the agent got no farmhand: {e}")));
+                match given {
+                    Ok(number) => held = Some(number),
+                    Err(e) => return (None, failed(format!("the agent got no farmhand: {e}"))),
                 }
                 poll::refresh(&state, run.project.id);
             }
-            (agent, run_agent(&state, &run, &turn, on_halt).await)
+            (held, run_agent(&state, &run, &turn, on_halt).await)
         });
     }
     let mut outcomes = vec![];
@@ -1581,19 +1573,16 @@ async fn run_stage(
             }
         };
         let Some(ended) = ended else { break };
-        let (agent, outcome) = match ended {
-            Ok(ended) => ended,
-            Err(e) => {
-                outcomes.push(failed(format!("the agent's task ended: {e}")));
-                continue;
-            }
-        };
+        let (held, outcome) =
+            ended.unwrap_or_else(|e| (None, failed(format!("the agent's task ended: {e}"))));
         outcomes.push(outcome);
         // Otherwise the farmhand stays with the run until the stage ends.
         let others_wait = state.numbers_in_line(run.project.id).contains(&run.number);
         if halts.is_empty() && others_wait {
-            if let Err(e) = state.take_farmhand_from(run.id, agent) {
-                eprintln!("could not free the farmhand of agent {agent}: {e}");
+            if let Some(farmhand) = held
+                && let Err(e) = state.take_farmhand_from(run.id, farmhand)
+            {
+                eprintln!("could not free farmhand {farmhand} of run {}: {e}", run.id);
             }
             poll::refresh(state, run.project.id);
         }

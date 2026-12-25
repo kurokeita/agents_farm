@@ -275,7 +275,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				focusItem={lastOpened}
 				open={shownPanel === "warehouse"}
 				onClose={() => setPanel(null)}
-				items={items}
+				items={done}
 				onOpenItem={openItem}
 			/>
 			{shownPanel === "farmhands" && (

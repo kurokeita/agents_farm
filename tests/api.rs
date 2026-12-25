@@ -2147,8 +2147,6 @@ async fn a_waiting_seed_that_was_closed_or_taken_starts_nothing_and_says_why() {
 async fn a_waiting_run_outlives_a_restart_and_does_not_start_by_itself() {
     let farm = TriageFarm::full().await;
     assert_eq!(farm.plant().await.0, 200);
-    farm.stop_run(2).await;
-    assert_eq!(farm.plant().await.0, 200);
     let seed = facts(&["needs-info"], &[]);
     let live = json!({"until": "/never"});
     let scenario = beside(triage_scenario(seed, &[CLAIM], live), 100..101);
@@ -2160,7 +2158,7 @@ async fn a_waiting_run_outlives_a_restart_and_does_not_start_by_itself() {
     assert_eq!(save_limit(&farm.host, json!(2)).await.0, 200);
     farm.until_run_is("waiting").await;
     assert_eq!(farm.host.calls("claude"), [json!(null); 0]);
-    farm.stop_run(3).await;
+    farm.stop_run(2).await;
     farm.until("needs-info", false).await;
 }
 
@@ -2188,9 +2186,8 @@ async fn a_lower_limit_interrupts_nobody_and_a_higher_one_starts_who_waits() {
 
 #[tokio::test]
 async fn the_next_stage_of_a_run_waits_too_while_more_than_the_limit_are_at_work() {
-    let verified = "verified";
     let farm = TriageFarm::start(&claimed_with_items(json!({"until": "/never"}), 100..102)).await;
-    let held = farm.fake_file(verified);
+    let held = farm.fake_file("verified");
     assert_eq!(farm.plant_item(100).await.0, 200);
     farm.until_agents_started(1).await;
     farm.host.script(&beside(

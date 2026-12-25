@@ -242,14 +242,12 @@ export function Warehouse({
 	onOpenItem,
 	...props
 }: PanelProps) {
-	const done = items
-		.filter((w) => w.state === "done")
-		.sort((a, b) => b.number - a.number);
-	const filtering = useFilter(project?.id, "warehouse", done);
+	const newestFirst = items.toSorted((a, b) => b.number - a.number);
+	const filtering = useFilter(project?.id, "warehouse", newestFirst);
 	return (
 		<Panel
 			icon="🏚"
-			title={`Warehouse · ${done.length} done items`}
+			title={`Warehouse · ${items.length} done items`}
 			close="Close the warehouse"
 			className="warehouse"
 			{...props}

@@ -18,7 +18,7 @@ use tokio::time::{sleep, timeout};
 use super::{
     Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, run_chore, worktree_of,
 };
-use crate::farmhands::{Farmhand, Request};
+use crate::farmhands::Farmhand;
 use crate::inbox;
 use crate::poll;
 use crate::processes::kill_tree;
@@ -198,11 +198,7 @@ impl AppState {
         if !run.needs_farmhand(Stage::Teardown) {
             return None;
         }
-        let farmhand = self.ask_for_farmhand(Request {
-            of: run.of(),
-            started: false,
-            planted: false,
-        });
+        let farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
         farmhand.await.ok()
     }
@@ -218,10 +214,8 @@ impl AppState {
         }
         let mut chores = self.chores.lock().unwrap();
         let own = self.start_chore(&mut chores, run, Stage::Teardown, farmhand);
-        own.map(Some).map_err(|(_, Json(refusal))| {
-            let why = refusal["error"].as_str().unwrap_or_default();
-            format!("the teardown could not start: {why}")
-        })
+        own.map(Some)
+            .map_err(|e| format!("the teardown could not start: not saved: {e}"))
     }
 
     fn report_teardown(&self, run: &Run, body: &str) {

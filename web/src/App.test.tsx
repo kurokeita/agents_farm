@@ -12,7 +12,9 @@ import {
 	choose,
 	gadgets,
 	item,
+	pollBrings,
 	runDefaults,
+	running,
 	runSettings,
 	widgets,
 } from "./fixtures";
@@ -1081,26 +1083,11 @@ test("the run settings say that the run will wait only while no farmhand is free
 	expect(within(ask).getByRole("button", { name: "Start run" })).toBeEnabled();
 });
 
-function pollBrings(changes: Partial<Poll>) {
-	const poll = { ...farm().polls["1"], ...changes };
-	act(() => useFarm.setState({ farm: { ...farm(), polls: { "1": poll } } }));
-}
-
 test("a waiting seed is marked and leaves the line by the keyboard", async () => {
 	const fetchMock = stubFetch(409, { error: "The run is starting" });
 	const seed = { ...workItem(2, "needs-info"), agentActive: true };
 	const bag = openSeedBag(seed);
-	const waiting: Run = {
-		id: 9,
-		stage: "triage",
-		stages: [],
-		reviewers: 3,
-		state: "waiting",
-		interrupted: false,
-		lastEventAt: null,
-		port: null,
-		feedback: [],
-	};
+	const waiting: Run = { ...running, id: 9, stages: [], state: "waiting" };
 	pollBrings({ runs: { "2": [waiting] } });
 	expect(bag.getByText("Waiting for a farmhand")).toBeVisible();
 	expect(bag.queryByRole("button", { name: /^Plant/ })).toBeNull();

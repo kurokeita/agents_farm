@@ -9,22 +9,18 @@ import {
 } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { choose, item, runSettings, widgets } from "./fixtures";
+import {
+	choose,
+	item,
+	pollBrings,
+	running,
+	runSettings,
+	widgets,
+} from "./fixtures";
 import { type Poll, type Run, useFarm, type WorkItem } from "./store";
 import { type LoggedEvent, loadTranscript, onAgentEvent } from "./transcript";
 
 const url = "https://github.com/acme/widgets/issues/7";
-const running: Run = {
-	id: 3,
-	stage: "triage",
-	stages: [{ stage: "triage", agents: [5] }],
-	reviewers: 0,
-	state: "running",
-	interrupted: false,
-	lastEventAt: null,
-	port: null,
-	feedback: [],
-};
 const working: Run = {
 	...running,
 	stage: "implement",
@@ -482,15 +478,6 @@ const posted = () =>
 		.filter(([, init]) => init?.method === "POST")
 		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
 
-const pollBrings = (changes: Partial<Poll>) =>
-	act(() =>
-		useFarm.setState((s) => ({
-			farm: {
-				...s.farm,
-				polls: { "1": { ...s.farm.polls["1"], ...changes } },
-			},
-		})),
-	);
 const becomes = (state: Run["state"]) =>
 	pollBrings({ runs: { "7": [{ ...running, state }] } });
 
