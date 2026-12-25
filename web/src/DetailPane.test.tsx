@@ -1088,6 +1088,22 @@ test("a Working item with no agent offers Start work, and a failed start shows w
 	expect(start()).toBeEnabled();
 });
 
+test("a start that fails after the pane is closed shows its error on the farm", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(item({ state: "working", owner: "mine" }));
+	fireEvent.click(screen.getByRole("button", { name: "Start work" }));
+	fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	expect(screen.queryByRole("dialog")).toBeNull();
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		"Start work failed. #7: gh: HTTP 502",
+	);
+});
+
 test.each([
 	{ agentActive: true },
 	{ owner: "other" },

@@ -289,6 +289,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					poll={poll}
 					container={main}
 					error={commandError}
+					onError={setCommandError}
 					onMove={move}
 					onClose={() => navigate(`/projects/${active.id}`)}
 				/>
