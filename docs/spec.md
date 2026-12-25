@@ -110,7 +110,7 @@ Settled when the first GitHub project shipped:
 
 - A GitHub Tracker URL is `https://github.com/<owner>/<repo>`, with an optional trailing slash.
 - The two read calls are `gh issue list --repo <owner>/<repo> --state all --limit 1 --json number` for the tracker scope and `gh repo view <owner>/<repo> --json nameWithOwner` for the repo named by the clone's `origin`.
-- A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved.
+- A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved. So is a folder inside a clone, because a worktree holds the whole repository. The error names the root of the clone.
 - Tests script the fake `gh` with a JSON file named by `AGENTS_FARM_FAKE_SCENARIO`: `{"gh": [{"args": [...], "stdout": "", "stderr": "", "exit": 0}]}`. A call replays the entry whose args match exactly; any other call exits 99.
 - There is no router library. The open project is the path `/projects/<id>`, kept with `history.pushState`.
 - With no project and a live stream, the dialog stays open on Escape, because the screen has nothing else to show.

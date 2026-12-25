@@ -545,12 +545,29 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
-    match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
-        Ok(url) => Ok(url.trim().to_string()),
-        Err(_) => Err(bad_request(format!(
+    let get_url = ["-C", clone_path, "remote", "get-url", "origin"];
+    let url = run_command("git", &get_url).await.map_err(|_| {
+        bad_request(format!(
             "{clone_path} is not a git clone with an origin remote"
-        ))),
+        ))
+    })?;
+    let locate = [
+        "-C",
+        clone_path,
+        "rev-parse",
+        "--show-prefix",
+        "--show-toplevel",
+    ];
+    // Git fails here in a bare clone, which has no folder to be inside of.
+    if let Ok(place) = run_command("git", &locate).await
+        && let Some((prefix, root)) = place.trim_end().split_once('\n')
+        && !prefix.is_empty()
+    {
+        return Err(bad_request(format!(
+            "{clone_path} is a folder inside a git clone. Choose the root of the clone: {root}"
+        )));
     }
+    Ok(url.trim().to_string())
 }
 
 pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {

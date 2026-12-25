@@ -785,6 +785,45 @@ async fn clone_without_origin_or_not_a_clone_is_refused() {
 }
 
 #[tokio::test]
+async fn a_folder_inside_a_clone_is_refused_with_the_root_to_choose() {
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some("https://github.com/acme/widgets.git")),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let url = "https://github.com/acme/widgets";
+    let others = tempfile::tempdir().unwrap();
+    let [link, linked, bare] = ["link", "linked", "bare"].map(|name| others.path().join(name));
+    std::os::unix::fs::symlink(clone.path(), &link).unwrap();
+    git(clone.path(), &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let add = ["worktree", "add", "-q", linked.to_str().unwrap()];
+    git(clone.path(), &add);
+    let copy = ["clone", "-q", "--bare", ".", bare.to_str().unwrap()];
+    git(clone.path(), &copy);
+    git(&bare, &["remote", "set-url", "origin", url]);
+    std::fs::create_dir(clone.path().join("app")).unwrap();
+    let root = clone.path().canonicalize().unwrap();
+    let refused = |(status, body): (u16, Value)| {
+        assert_eq!(status, 400, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.ends_with(root.to_str().unwrap()), "{body}");
+    };
+
+    for path in [clone.path().join("app"), link.join("app")] {
+        refused(add_project(&host, &path, url).await);
+    }
+    assert_eq!(projects(&host).await, json!([]));
+
+    let (status, body) = add_project(&host, clone.path(), url).await;
+    assert_eq!(status, 200, "{body}");
+    refused(edit_project(&host, 1, &clone.path().join("app"), url).await);
+    for path in [link, linked, bare] {
+        let (status, body) = edit_project(&host, 1, &path, url).await;
+        assert_eq!(status, 200, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn open_streams_get_a_fresh_snapshot_when_a_project_is_added() {
     let (data, clone) = (
         tempfile::tempdir().unwrap(),
