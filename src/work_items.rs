@@ -36,10 +36,10 @@ struct OneIssue {
     issue: Issue,
 }
 
-pub fn from_issue(json: &str) -> Result<Option<WorkItem>, serde_json::Error> {
+pub fn from_issue(json: &str) -> Result<Facts, serde_json::Error> {
     let page: Page<OneIssue> = serde_json::from_str(json)?;
     let me = &page.data.viewer.login;
-    Ok(page.data.repository.issue.work_item(me))
+    Ok(page.data.repository.issue.facts(me))
 }
 
 /// Parses the `--slurp` output of the poll query, an array of pages, into work items.
@@ -77,6 +77,7 @@ struct PullRequest {
     is_draft: bool,
     state: String,
     url: String,
+    head_ref_oid: String,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -143,6 +144,8 @@ pub struct WorkItem {
     pending: bool,
     #[serde(skip)]
     open_pull_requests: Vec<OpenPullRequest>,
+    #[serde(skip)]
+    closed_pull_requests: Vec<ClosedPullRequest>,
     /// Of an Azure DevOps work item only.
     #[serde(skip)]
     pub place: Option<Place>,
@@ -154,6 +157,16 @@ pub struct OpenPullRequest {
     /// What the tracker's CLI takes: a link for `gh`, which names the repository too, and an id for
     /// `az`.
     pub handle: String,
+}
+
+/// Merged, or closed without a merge.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ClosedPullRequest {
+    /// As in `OpenPullRequest`.
+    pub handle: String,
+    /// The last commit of a merged one. Always `None` on Azure DevOps, where only a read of the
+    /// pull request itself tells.
+    pub merged: Option<String>,
 }
 
 /// What a write to an Azure DevOps work item has to know.
@@ -189,6 +202,18 @@ impl WorkItem {
             .iter()
             .filter(move |pr| pr.is_draft == drafts);
         wanted.map(|pr| pr.handle.as_str())
+    }
+
+    pub fn closed_pull_requests(&self) -> &[ClosedPullRequest] {
+        &self.closed_pull_requests
+    }
+
+    pub fn has_open_pull_request(&self) -> bool {
+        !self.open_pull_requests.is_empty()
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.state == State::Done
     }
 
     /// Where a move takes the work item, from tracker facts alone. `None` when it does not apply.
@@ -333,6 +358,7 @@ pub struct Facts {
     pub owner: Owner,
     pub category: Category,
     pub open_pull_requests: Vec<OpenPullRequest>,
+    pub closed_pull_requests: Vec<ClosedPullRequest>,
     pub place: Option<Place>,
 }
 
@@ -357,6 +383,7 @@ impl Issue {
             Owner::Other
         };
         let pull_requests = self.closed_by_pull_requests_references.nodes.into_iter();
+        let (open, closed): (Vec<_>, Vec<_>) = pull_requests.partition(|pr| pr.state == "OPEN");
         Facts {
             number: self.number,
             title: self.title,
@@ -368,10 +395,17 @@ impl Issue {
             assignees,
             owner,
             category,
-            open_pull_requests: pull_requests
-                .filter(|pr| pr.state == "OPEN")
+            open_pull_requests: open
+                .into_iter()
                 .map(|pr| OpenPullRequest {
                     is_draft: pr.is_draft,
+                    handle: pr.url,
+                })
+                .collect(),
+            closed_pull_requests: closed
+                .into_iter()
+                .map(|pr| ClosedPullRequest {
+                    merged: (pr.state == "MERGED").then_some(pr.head_ref_oid),
                     handle: pr.url,
                 })
                 .collect(),
@@ -422,6 +456,7 @@ pub fn derive_shown(facts: Facts) -> WorkItem {
         in_progress,
         owner: facts.owner,
         open_pull_requests: facts.open_pull_requests,
+        closed_pull_requests: facts.closed_pull_requests,
         place: facts.place,
     }
 }
@@ -445,7 +480,7 @@ mod tests {
             "assignees": {"nodes": assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
             "closedByPullRequestsReferences": {"nodes": prs.iter()
                 .map(|(draft, state)| json!({"isDraft": draft, "state": state,
-                    "url": "https://github.com/o/r/pull/8"}))
+                    "url": "https://github.com/o/r/pull/8", "headRefOid": "c0ffee"}))
                 .collect::<Vec<_>>()},
         }))
         .unwrap()

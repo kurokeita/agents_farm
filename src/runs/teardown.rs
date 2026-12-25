@@ -1,0 +1,451 @@
+//! The end of a work item's worktree: unasked once its pull requests are merged, or on the dev's
+//! click.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path as UrlPath, State};
+use axum::http::StatusCode;
+use rusqlite::params;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+
+use super::{
+    Chore, Halt, OF_ITS_TRACKER, Run, git, is_worktree, not_stored, run_chore, worktree_of,
+};
+use crate::inbox;
+use crate::poll;
+use crate::projects::{AppState, EntryKind, Failure, refuse, run_command};
+use crate::stages::Stage;
+use crate::stream::Status;
+use crate::work_items::WorkItem;
+
+/// The merges that a teardown was due for, by the pull requests of the work item. A `past` one was
+/// there before the latest run began, so it says nothing about that run's worktree.
+pub const TABLE: &str = "
+    CREATE TABLE IF NOT EXISTS merges (
+        project_id INTEGER NOT NULL,
+        tracker_url TEXT NOT NULL,
+        work_item INTEGER NOT NULL,
+        pull_requests TEXT NOT NULL,
+        past INTEGER NOT NULL,
+        PRIMARY KEY (project_id, tracker_url, work_item, pull_requests)
+    );";
+
+/// What a teardown would lose, since it is nowhere but in the worktree.
+#[derive(Serialize)]
+pub struct Unsaved {
+    /// As `git status` lists them.
+    uncommitted: Vec<String>,
+    commits: Vec<String>,
+}
+
+impl Unsaved {
+    fn is_empty(&self) -> bool {
+        self.uncommitted.is_empty() && self.commits.is_empty()
+    }
+
+    fn described(&self) -> String {
+        let list = |title: &str, lines: &[String]| {
+            if lines.is_empty() {
+                return String::new();
+            }
+            format!("\n\n{title}:\n\n```text\n{}\n```", lines.join("\n"))
+        };
+        list("Uncommitted", &self.uncommitted) + &list("Not on the remote", &self.commits)
+    }
+}
+
+/// The same for the same pull requests, whatever order the tracker lists them in. `None` while one
+/// is open, and without any.
+fn merge_of(item: &WorkItem) -> Option<String> {
+    let closed = item.closed_pull_requests();
+    let handles: BTreeSet<&str> = closed.iter().map(|pr| pr.handle.as_str()).collect();
+    (!item.has_open_pull_request() && !handles.is_empty()).then(|| json!(handles).to_string())
+}
+
+impl AppState {
+    /// The work items whose folder of a working run is there.
+    pub fn worktrees(&self, project_id: i64) -> BTreeSet<i64> {
+        let Some(tracker) = self.tracker(project_id) else {
+            return BTreeSet::new();
+        };
+        let worked_on = format!(
+            "SELECT DISTINCT work_item FROM runs
+             WHERE project_id = ?1 AND branch IS NOT NULL AND {OF_ITS_TRACKER}"
+        );
+        let worked_on: Vec<i64> = self.rows(&worked_on, [project_id], |r| r.get(0));
+        let has_worktree = |number: &i64| {
+            worktree_of(self, project_id, &tracker, *number, Stage::Teardown).exists()
+        };
+        worked_on.into_iter().filter(has_worktree).collect()
+    }
+
+    pub fn is_tearing_down(&self, project_id: i64, number: i64) -> bool {
+        let chores = self.chores.lock().unwrap();
+        let chore = chores.get(&(project_id, number));
+        chore.is_some_and(|chore| chore.stage == Stage::Teardown)
+    }
+
+    /// Whether the merge is a past one. `None` is a new merge.
+    fn known_merge(&self, project_id: i64, number: i64, merge: &str) -> Option<bool> {
+        let known = format!(
+            "SELECT past FROM merges WHERE project_id = ?1 AND work_item = ?2
+                AND pull_requests = ?3 AND {OF_ITS_TRACKER}"
+        );
+        let known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
+        known.first().copied()
+    }
+
+    fn store_merge(&self, run: &Run, merge: &str, past: bool) -> rusqlite::Result<()> {
+        let of = (run.project.id, &run.project.tracker_url, run.number);
+        self.db.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO merges (project_id, tracker_url, work_item, pull_requests, past)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![of.0, of.1, of.2, merge, past],
+        )?;
+        Ok(())
+    }
+
+    /// For a new run in the worktree: what was merged before it does not end its worktree.
+    pub(super) fn leave_merges_behind(&self, run: &Run, item: &WorkItem) -> rusqlite::Result<()> {
+        inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number)?;
+        match merge_of(item) {
+            Some(merge) => self.store_merge(run, &merge, true),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps every run and every other chore away from the worktree until `end_chore`.
+    fn claim_worktree(&self, run: &Run) -> Result<(), Failure> {
+        let (project, number) = (run.project.id, run.number);
+        let planting = self.planting.lock().unwrap();
+        let mut chores = self.chores.lock().unwrap();
+        if let Some(chore) = chores.get(&(project, number)) {
+            return Err(chore.in_the_way());
+        }
+        if planting.contains_key(&(project, number))
+            || self.unfinished_runs(project).contains_key(&number)
+        {
+            let message = format!("#{number} has an unfinished run. Finish or stop it first");
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
+        let chore = Chore {
+            run: run.id,
+            stage: Stage::Teardown,
+            agent: None,
+            farmhand: None,
+        };
+        chores.insert((project, number), chore);
+        Ok(())
+    }
+
+    /// Turns the claim into the project's own teardown, with what ends that one early. `None` when
+    /// the project has no teardown of its own.
+    fn start_own_teardown(
+        &self,
+        run: &mut Run,
+    ) -> Result<Option<mpsc::UnboundedReceiver<Halt>>, Failure> {
+        let project = self.project(run.project.id);
+        let Some(entry) = project.and_then(|p| p.settings.worktree_teardown) else {
+            return Ok(None);
+        };
+        let planting = self.planting.lock().unwrap();
+        let mut chores = self.chores.lock().unwrap();
+        let farmhand = match entry.kind {
+            EntryKind::Script => None,
+            EntryKind::Skill => Some(self.free_farmhand(&self.busy_with(&planting, &chores))?),
+        };
+        run.project.settings.worktree_teardown = Some(entry);
+        let started = self.start_chore(&mut chores, run, Stage::Teardown, farmhand);
+        started.map(Some).map_err(not_stored)
+    }
+
+    fn report_teardown(&self, run: &Run, body: &str) {
+        let mut db = self.db.lock().unwrap();
+        if let Err(e) = inbox::set_teardown_notice(&mut db, run.project.id, run.number, body) {
+            eprintln!(
+                "could not store the teardown notice of #{}: {e}",
+                run.number
+            );
+        }
+    }
+
+    fn close_teardown(&self, project_id: i64, number: i64) {
+        let closed = inbox::close_teardown_notice(&self.db.lock().unwrap(), project_id, number);
+        if let Err(e) = closed {
+            eprintln!("could not close the teardown notice of #{number}: {e}");
+        }
+        let _ = self.changes.send(());
+    }
+}
+
+/// Runs after each poll. Closes the Notices of folders that are gone, starts the teardowns that
+/// are due and raises a Notice for each worktree that is left behind.
+// shortcut: with a worktree left behind, each poll reads a Hidden work item once more, and on Azure
+// DevOps its closed pull requests; keep the answers once dozens of worktrees stay behind.
+pub async fn look_after(state: &Arc<AppState>, id: i64) {
+    let worktrees = state.worktrees(id);
+    let noticed = state.teardown_notices(id);
+    for number in noticed.difference(&worktrees) {
+        state.close_teardown(id, *number);
+    }
+    let Some((tracker, items)) = poll::latest(state, id) else {
+        return;
+    };
+    let mut items: BTreeMap<i64, WorkItem> = items.into_iter().map(|i| (i.number, i)).collect();
+    for number in worktrees {
+        let Some(run) = state.last_working_run(id, number) else {
+            continue;
+        };
+        let busy = state.unfinished_runs(id).contains_key(&number)
+            || state.chores.lock().unwrap().contains_key(&(id, number));
+        if busy {
+            continue;
+        }
+        let not_read = |e: String| eprintln!("could not read the merge of #{number}: {e}");
+        let mut item = items.remove(&number);
+        // Every poll reads the work items that have a worktree, so one that is not there is Hidden.
+        let over = item.as_ref().is_none_or(WorkItem::is_done);
+        if item.is_none() {
+            item = tracker.read_any(number).await.unwrap_or_else(|e| {
+                not_read(e);
+                None
+            });
+        }
+        let merge = item.as_ref().and_then(merge_of);
+        let known = merge.as_ref().map(|m| state.known_merge(id, number, m));
+        if let (Some(item), Some(merge), Some(None)) = (item, merge, known) {
+            let heads = tracker.merges(&item).await.unwrap_or_else(|e| {
+                not_read(e);
+                vec![None]
+            });
+            if let Some(heads) = heads.into_iter().collect::<Option<Vec<_>>>() {
+                if state.claim_worktree(&run).is_err() {
+                    continue;
+                }
+                match state.store_merge(&run, &merge, false) {
+                    Ok(()) => {
+                        poll::refresh(state, id);
+                        tokio::spawn(tear_down_unasked(state.clone(), run, heads));
+                    }
+                    Err(e) => {
+                        eprintln!("could not store the merge of #{number}: {e}");
+                        state.end_chore(&run);
+                    }
+                }
+                continue;
+            }
+        }
+        let due = known == Some(Some(false));
+        if (over || due) && !noticed.contains(&number) {
+            state.report_teardown(
+                &run,
+                if due {
+                    "Every pull request of this work item is merged, and its worktree is still there."
+                } else {
+                    "This work item is done or closed, but not every pull request of it was merged, so its worktree stays until you tear it down."
+                },
+            );
+            let _ = state.changes.send(());
+        }
+    }
+}
+
+async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {
+    let unsaved = unsaved_in(&run, &merged).await;
+    let not_started = match unsaved {
+        Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run) {
+            Ok(own) => return tear_down(&state, &run, own, Some(unsaved)).await,
+            Err((_, Json(refusal))) => {
+                let why = refusal["error"].as_str().unwrap_or_default();
+                format!("the teardown could not start: {why}")
+            }
+        },
+        Ok(unsaved) => format!(
+            "the worktree holds work that is nowhere else.{}",
+            unsaved.described()
+        ),
+        Err(e) => format!("the factory could not check the worktree for unsaved work: {e}"),
+    };
+    let body = format!("Every pull request is merged, but nothing was torn down: {not_started}");
+    state.report_teardown(&run, &body);
+    state.end_chore(&run);
+}
+
+/// Takes the project's own teardown, or else the plain one, and ends the claim. `checked` found no
+/// unsaved work. It is `None` after the dev's click, which takes uncommitted work along.
+async fn tear_down(
+    state: &AppState,
+    run: &Run,
+    own: Option<mpsc::UnboundedReceiver<Halt>>,
+    checked: Option<Unsaved>,
+) {
+    poll::refresh(state, run.project.id);
+    let (problem, halts) = if let Some(commands) = own {
+        let (outcome, halts) = run_chore(state, run, commands).await;
+        let problem = match outcome.status {
+            Status::Done => format!(
+                "The teardown ended well, but the worktree is still there, in `{}`.",
+                run.worktree.display()
+            ),
+            Status::Interrupted => "You stopped the teardown before it ended.".into(),
+            _ => format!("The teardown failed. {}", outcome.summary),
+        };
+        (problem, halts)
+    } else {
+        let removed = remove(run, checked).await;
+        let e = removed.err().unwrap_or_default();
+        (format!("The teardown failed. {e}"), vec![])
+    };
+    if run.worktree.exists() {
+        state.report_teardown(run, &problem);
+    } else {
+        state.close_teardown(run.project.id, run.number);
+    }
+    state.end_chore(run);
+    for halt in halts {
+        let _ = halt.done.send(Ok(()));
+    }
+    if !run.worktree.exists() {
+        check_port(state, run).await;
+    }
+}
+
+/// An app may take a moment to end, so it gets as long as a paused agent.
+async fn check_port(state: &AppState, run: &Run) {
+    let Some(port) = run.port else { return };
+    let ends = async {
+        while TcpStream::connect(("localhost", port as u16)).await.is_ok() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    // A later run may have cut the worktree again by now. Its app has every right to the port.
+    if timeout(state.grace, ends).await.is_ok() || run.worktree.exists() {
+        return;
+    }
+    let body = format!(
+        "The worktree is gone, but something still listens on its port {port}, most likely the project's app. Stop it by hand."
+    );
+    let stored =
+        inbox::insert_port_notice(&state.db.lock().unwrap(), run.project.id, run.number, &body);
+    if let Err(e) = stored {
+        eprintln!("could not store the port notice of #{}: {e}", run.number);
+    }
+    let _ = state.changes.send(());
+}
+
+/// The branch stays when a commit of it would be lost, or when nobody can tell.
+async fn remove(run: &Run, checked: Option<Unsaved>) -> Result<(), String> {
+    let asked = checked.is_none();
+    let unsaved = match checked {
+        Some(unsaved) => Ok(unsaved),
+        None => unsaved_now(run).await,
+    };
+    let clone = &run.project.clone_path;
+    let path = run.worktree.to_string_lossy();
+    let mut remove = vec!["worktree", "remove"];
+    if asked {
+        remove.push("--force");
+    }
+    remove.push(&path);
+    git(clone, &remove).await?;
+    let branch = run.branch.as_deref().unwrap_or_default();
+    let deleted = match unsaved {
+        Ok(unsaved) if !unsaved.commits.is_empty() => return Ok(()),
+        Ok(_) => git(clone, &["branch", "-D", branch]).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = deleted {
+        eprintln!("the branch {branch} stays: {e}");
+    }
+    Ok(())
+}
+
+/// `merged` is the last commit of each merged pull request. A squash merge leaves those commits on
+/// no branch, but their work is on the default branch.
+async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
+    let worktree = run.worktree.to_string_lossy();
+    if !is_worktree(&run.worktree).await {
+        return Err(format!("{worktree} is not a git worktree"));
+    }
+    let lines = |text: String| text.lines().map(String::from).collect();
+    // Whatever the dev's own git settings hide.
+    let mut status = vec!["-C", &worktree, "status", "--porcelain"];
+    status.extend(["--untracked-files=normal", "--ignore-submodules=none"]);
+    let uncommitted = lines(run_command("git", &status).await?);
+
+    let clone = &run.project.clone_path;
+    let branch = format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default());
+    let on_remote = ["-C", clone, "ls-remote", "origin", "HEAD", &branch];
+    let on_remote = run_command("git", &on_remote).await?;
+    let (mut saved, refs): (Vec<&str>, Vec<&str>) =
+        on_remote.lines().filter_map(|l| l.split_once('\t')).unzip();
+    // The clone needs the commits to compare with, but no ref to them: two teardowns at once would
+    // fight over it.
+    let mut fetch = vec!["fetch", "--quiet", "--no-write-fetch-head", "--refmap="];
+    fetch.push("origin");
+    git(clone, &[&fetch[..], &refs].concat()).await?;
+    for head in merged {
+        // The remote may not have it any more. A commit that the clone lacks is just no help.
+        let _ = git(clone, &[&fetch[..], &[head]].concat()).await;
+        saved.push(head);
+    }
+    let mut log = vec!["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
+    log.extend(["HEAD", &branch, "--not"]);
+    log.extend(saved);
+    let commits = lines(run_command("git", &log).await?);
+    Ok(Unsaved {
+        uncommitted,
+        commits,
+    })
+}
+
+/// What the dev would lose with a Tear down right now.
+async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
+    let merges = match run.tracker.read_any(run.number).await? {
+        Some(item) => run.tracker.merges(&item).await?,
+        None => vec![],
+    };
+    let merged: Vec<String> = merges.into_iter().flatten().collect();
+    unsaved_in(run, &merged).await
+}
+
+fn run_with_worktree(state: &AppState, project_id: i64, number: i64) -> Result<Run, Failure> {
+    let run = state.last_working_run(project_id, number);
+    run.filter(|run| run.worktree.exists()).ok_or_else(|| {
+        let message = format!("#{number} has no worktree");
+        refuse(StatusCode::NOT_FOUND, message)
+    })
+}
+
+pub async fn unsaved(
+    State(state): State<Arc<AppState>>,
+    UrlPath((project_id, number)): UrlPath<(i64, i64)>,
+) -> Result<Json<Value>, Failure> {
+    let run = run_with_worktree(&state, project_id, number)?;
+    let unsaved = unsaved_now(&run).await;
+    unsaved
+        .map(|unsaved| Json(json!(unsaved)))
+        .map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))
+}
+
+pub async fn start(
+    State(state): State<Arc<AppState>>,
+    UrlPath((project_id, number)): UrlPath<(i64, i64)>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let mut run = run_with_worktree(&state, project_id, number)?;
+    state.claim_worktree(&run)?;
+    let own = state
+        .start_own_teardown(&mut run)
+        .inspect_err(|_| state.end_chore(&run))?;
+    tokio::spawn(async move { tear_down(&state, &run, own, None).await });
+    Ok(Json(json!({})))
+}

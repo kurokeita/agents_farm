@@ -187,7 +187,7 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
     if !of.tracker_writes {
         denied.extend(TRACKER_WRITE_COMMANDS);
     }
-    if read_only || !of.tracker_writes {
+    if read_only || of.stage == Stage::Teardown || !of.tracker_writes {
         denied.push(ANY_PUSH);
     }
     // Never both: what the CLI does with the two together is not tested.

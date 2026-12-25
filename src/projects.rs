@@ -21,14 +21,14 @@ use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::run_settings;
-use crate::runs::{self, Halt, Planting, SetupAgain};
+use crate::runs::{self, Chore, Halt, Planting};
 use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting, asked or listeners, setups, moving, then db, freed_farmhands or halts.
+// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -42,8 +42,8 @@ pub struct AppState {
     pub planting: Mutex<BTreeMap<(i64, i64), Planting>>,
     /// The same for each move, with the state it leads to once that is known.
     pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
-    /// Each worktree setup that the dev runs again, by project and work item.
-    pub setups: Mutex<BTreeMap<(i64, i64), SetupAgain>>,
+    /// Each worktree setup that the dev runs again and each teardown, by project and work item.
+    pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -66,6 +66,8 @@ impl AppState {
         grace: Duration,
     ) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
+        db.execute_batch(runs::teardown::TABLE)
+            .expect("create merges table");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         db.execute_batch(feedback::TABLE)
             .expect("create feedback table");
@@ -127,7 +129,7 @@ impl AppState {
             repoll: Mutex::default(),
             planting: Mutex::default(),
             moving: Mutex::default(),
-            setups: Mutex::default(),
+            chores: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
@@ -277,19 +279,38 @@ pub struct Variable {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum SetupKind {
+pub enum EntryKind {
     Script,
     Skill,
 }
 
+/// A project's own way to set up a worktree, or to tear one down.
 #[derive(Serialize, Deserialize, Clone)]
-pub struct WorktreeSetup {
-    pub kind: SetupKind,
+pub struct WorktreeEntry {
+    pub kind: EntryKind,
     /// The path of a script relative to the clone, or a skill without its slash.
     pub name: String,
     /// Of a script only, as a shell reads them.
     #[serde(default)]
     pub arguments: String,
+}
+
+impl WorktreeEntry {
+    /// `None` is one that was left blank. `used_for` is setup or teardown.
+    fn checked(mut self, used_for: &str) -> Result<Option<WorktreeEntry>, String> {
+        self.name = self.name.trim().into();
+        self.arguments = self.arguments.trim().into();
+        match self.kind {
+            EntryKind::Script => check_in_clone(&format!("{used_for} script"), &self.name)?,
+            EntryKind::Skill => {
+                self.name = self.name.trim_start_matches('/').trim().into();
+                if self.name.contains(char::is_whitespace) {
+                    return Err(format!("{:?} is not the name of one skill", self.name));
+                }
+            }
+        }
+        Ok(Some(self).filter(|entry| !entry.name.is_empty()))
+    }
 }
 
 /// What a run starts from. A run keeps a copy, so an edit of its project does not reach it.
@@ -301,7 +322,9 @@ pub struct Settings {
     pub environment_variables: Vec<Variable>,
     /// Relative to the clone.
     pub instruction_files: Vec<String>,
-    pub worktree_setup: Option<WorktreeSetup>,
+    pub worktree_setup: Option<WorktreeEntry>,
+    /// A teardown takes the one that the project has by then, not the run's copy.
+    pub worktree_teardown: Option<WorktreeEntry>,
 }
 
 impl Default for Settings {
@@ -312,6 +335,7 @@ impl Default for Settings {
             environment_variables: vec![],
             instruction_files: vec![],
             worktree_setup: None,
+            worktree_teardown: None,
         }
     }
 }
@@ -350,25 +374,15 @@ impl Settings {
                 return Err(format!("{name:?} cannot be an environment variable"));
             }
         }
-        if let Some(setup) = &mut self.worktree_setup {
-            let WorktreeSetup {
-                kind,
-                name,
-                arguments,
-            } = setup;
-            *name = name.trim().into();
-            *arguments = arguments.trim().into();
-            match kind {
-                SetupKind::Script => check_in_clone("setup script", name)?,
-                SetupKind::Skill => {
-                    *name = name.trim_start_matches('/').trim().into();
-                    if name.contains(char::is_whitespace) {
-                        return Err(format!("{name:?} is not the name of one skill"));
-                    }
-                }
-            }
+        for (entry, used_for) in [
+            (&mut self.worktree_setup, "setup"),
+            (&mut self.worktree_teardown, "teardown"),
+        ] {
+            *entry = match entry.take() {
+                Some(entry) => entry.checked(used_for)?,
+                None => None,
+            };
         }
-        self.worktree_setup = self.worktree_setup.filter(|s| !s.name.is_empty());
         for file in &mut self.instruction_files {
             *file = file.trim().into();
             check_in_clone("instruction file", file)?;

@@ -13,8 +13,11 @@ use crate::azure::{Board, Scope};
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
+use crate::runs::teardown;
 use crate::tracker_writes;
-use crate::work_items::{Owner, WorkItem, from_issue, from_pages, plot_holders};
+use crate::work_items::{
+    Facts, Owner, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
+};
 
 const ISSUES_QUERY: &str = include_str!("github_issues.graphql");
 pub const RELEASE: &[&str] = &["--remove-assignee", "@me"];
@@ -42,6 +45,14 @@ pub struct PollResult {
     plots: Plots,
     /// By work item number. Empty until `with_runs`.
     runs: BTreeMap<i64, Vec<ListedRun>>,
+    /// The same, for the work items whose folder of a working run is there.
+    worktrees: BTreeMap<i64, ListedWorktree>,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ListedWorktree {
+    tearing_down: bool,
 }
 
 impl PollResult {
@@ -57,6 +68,7 @@ impl PollResult {
             work_items: None,
             plots,
             runs: BTreeMap::new(),
+            worktrees: BTreeMap::new(),
         }
     }
 
@@ -73,6 +85,12 @@ impl PollResult {
             items.into_iter().map(shown).collect()
         });
         self.runs = state.listed_runs(id);
+        let worktrees = state.worktrees(id).into_iter();
+        let listed = worktrees.map(|number| {
+            let tearing_down = state.is_tearing_down(id, number);
+            (number, ListedWorktree { tearing_down })
+        });
+        self.worktrees = listed.collect();
         self
     }
 }
@@ -105,6 +123,7 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
                 eprintln!("poll of project {id} failed: {e}");
             }
             if record(&state, id, &tracker, replaced, result) {
+                teardown::look_after(&state, id).await;
                 tokio::select! {
                     () = tokio::time::sleep(state.poll_interval) => {}
                     () = repoll.notified() => {}
@@ -191,10 +210,19 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
-/// The work items on a plot or with an unfinished run, which an Azure DevOps poll reads even when
-/// they have left the scope.
+/// The tracker of the latest poll with its work items, as the tracker has them. `None` after a
+/// failed one.
+pub fn latest(state: &AppState, id: i64) -> Option<(Tracker, Vec<WorkItem>)> {
+    let polls = state.polls.lock().unwrap();
+    let poll = polls.get(&id).filter(|p| p.status == Status::Ok)?;
+    Some((poll.tracker.clone(), poll.work_items.clone()?))
+}
+
+/// The work items on a plot, with an unfinished run or with a worktree, which an Azure DevOps poll
+/// reads even when they have left the scope.
 pub fn kept(state: &AppState, id: i64) -> Vec<i64> {
     let mut kept: BTreeSet<i64> = state.unfinished_runs(id).into_keys().collect();
+    kept.extend(state.worktrees(id));
     let polls = state.polls.lock().unwrap();
     let plots = polls.get(&id).into_iter().flat_map(|p| &p.plots);
     kept.extend(plots.copied().flatten());
@@ -355,9 +383,29 @@ impl Tracker {
     /// `None` is Hidden, or outside the scope.
     pub async fn read_one(&self, number: i64, kept: &[i64]) -> Result<Option<WorkItem>, String> {
         match self {
-            Tracker::GitHub(repo) => repo.read_issue(number).await,
+            Tracker::GitHub(repo) => repo.read_issue(number).await.map(derive),
             Tracker::AzureDevOps(board) => Ok(board.read(kept, Some(number)).await?.pop()),
         }
+    }
+
+    /// Reads a Hidden one too, wherever it is in the project. `None` is gone.
+    pub async fn read_any(&self, number: i64) -> Result<Option<WorkItem>, String> {
+        match self {
+            Tracker::GitHub(repo) => Ok(Some(derive_shown(repo.read_issue(number).await?))),
+            Tracker::AzureDevOps(board) => board.read_any(number).await,
+        }
+    }
+
+    /// The last commit of each closed pull request. `None` is one that was closed without a merge.
+    pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
+        let mut merges = vec![];
+        for pull_request in item.closed_pull_requests() {
+            merges.push(match self {
+                Tracker::GitHub(_) => pull_request.merged.clone(),
+                Tracker::AzureDevOps(board) => board.merged(&pull_request.handle).await?,
+            });
+        }
+        Ok(merges)
     }
 }
 
@@ -399,8 +447,7 @@ impl Repo {
         from_pages(&out).map_err(|e| format!("unexpected poll output: {e}"))
     }
 
-    /// `None` is Hidden.
-    async fn read_issue(&self, number: i64) -> Result<Option<WorkItem>, String> {
+    async fn read_issue(&self, number: i64) -> Result<Facts, String> {
         let number = format!("number={number}");
         let out = self.query("OneIssue", &["-F", &number]).await?;
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))

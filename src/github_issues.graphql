@@ -25,6 +25,6 @@ fragment TrackerFacts on Issue {
   labels(first: 100) { nodes { name } }
   assignees(first: 10) { nodes { login } }
   closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
-    nodes { isDraft state url }
+    nodes { isDraft state url headRefOid }
   }
 }
