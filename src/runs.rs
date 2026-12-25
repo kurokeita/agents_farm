@@ -640,14 +640,14 @@ impl AppState {
     /// Read from the outcome files, which hold the parked findings too.
     fn review_of(&self, run: &Run) -> Review {
         let outcomes = |stage: Stage| -> Vec<Option<Outcome>> {
-            let latest = "SELECT MAX(id) FROM agents WHERE run_id = ?1 AND stage = ?2
-                GROUP BY place ORDER BY place";
-            let latest = self.rows(latest, params![run.id, stage.name()], |r| r.get(0));
-            let outcome = |agent| self.outcome_of(run.id, agent);
-            latest.into_iter().map(outcome).collect()
+            let latest = self.latest_agents(run.id, stage).into_iter();
+            latest
+                .map(|agent| self.outcome_of(run.id, agent.id))
+                .collect()
         };
         let reviews = outcomes(Stage::Review);
-        let is_done = |o: &&Option<Outcome>| o.as_ref().is_some_and(|o| o.status == Status::Done);
+        let left = reviews.iter().flatten();
+        let done = left.filter(|o| o.status == Status::Done).count();
         let findings = |outcomes: Vec<Option<Outcome>>| -> Vec<Finding> {
             let outcomes = outcomes.into_iter().flatten();
             outcomes.flat_map(|outcome| outcome.findings).collect()
@@ -655,12 +655,27 @@ impl AppState {
         let fixes = outcomes(Stage::Fix).into_iter().flatten();
         Review {
             reviewers: run.settings.reviewer_count(),
-            failed: reviews.len() - reviews.iter().filter(is_done).count(),
+            failed: reviews.len() - done,
             found: findings(reviews),
             judged: findings(outcomes(Stage::Judge)),
             fixes: fixes.flat_map(|outcome| outcome.fixes).collect(),
         }
     }
+    fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
+        self.rows(
+            "SELECT MAX(id), session_id, farmhand FROM agents WHERE run_id = ?1 AND stage = ?2
+             GROUP BY place ORDER BY place",
+            params![run, stage.name()],
+            |r| {
+                Ok(Agent {
+                    id: r.get(0)?,
+                    session_id: r.get(1)?,
+                    farmhand: r.get(2)?,
+                })
+            },
+        )
+    }
+
 
     fn run(&self, id: i64) -> Option<Run> {
         type Row = (i64, String, i64, bool);
@@ -687,18 +702,7 @@ impl AppState {
         let (row, of_the_run, (clone_path, repo_url)) = row.ok()?;
         let (stage, branch, settings, run_settings, port) = of_the_run;
         let (project, tracker_url, number, claimed) = row;
-        let agents = self.rows(
-            "SELECT MAX(id), session_id, farmhand FROM agents WHERE run_id = ?1 AND stage = ?2
-             GROUP BY place ORDER BY place",
-            params![id, stage.name()],
-            |r| {
-                Ok(Agent {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    farmhand: r.get(2)?,
-                })
-            },
-        );
+        let agents = self.latest_agents(id, stage);
         if agents.is_empty() {
             return None;
         }
