@@ -98,6 +98,10 @@ export function MoveMenu({
 					ref={trigger}
 					className="pixel-button tiny"
 					aria-label={`Move to… #${item.number}`}
+					// The second press of a double click would close it again.
+					onMouseDown={(event) => {
+						if (event.detail > 1) event.preventBaseUIHandler();
+					}}
 				>
 					Move to…
 				</Menu.Trigger>

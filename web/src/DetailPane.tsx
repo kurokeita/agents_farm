@@ -591,18 +591,20 @@ function StartWork({
 	project,
 	number,
 	offered,
+	onError,
 }: {
 	project: Project;
 	number: number;
-	/** While false only the error of the last start shows, since a start takes its own offer away. */
+	/** Going false leaves an open dialog alone, with what the dev chose in it. */
 	offered: boolean;
+	onError: (error: string | undefined) => void;
 }) {
 	const [asking, setAsking] = useState(false);
-	const [error, setError] = useState<string>();
 	async function start(command: StartCommand, settings: RunSettings) {
 		setAsking(false);
-		setError(undefined);
-		setError(await postCommand(project.id, number, command, settings));
+		onError(undefined);
+		const failure = await postCommand(project.id, number, command, settings);
+		if (failure) onError(`Start work failed. #${number}: ${failure}`);
 	}
 	return (
 		<>
@@ -613,7 +615,6 @@ function StartWork({
 					</Button>
 				</span>
 			)}
-			<FormError error={error} />
 			{asking && (
 				<RunSettingsDialog
 					number={number}
@@ -634,6 +635,7 @@ export function DetailPane({
 	poll,
 	container,
 	error,
+	onError,
 	onMove,
 	onClose,
 }: {
@@ -641,7 +643,9 @@ export function DetailPane({
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
+	/** Of the last move or start. The caller holds it, since one can fail after the pane is closed. */
 	error: string | undefined;
+	onError: (error: string | undefined) => void;
 	onMove: (number: number, action: MoveAction) => void;
 	onClose: () => void;
 }) {
@@ -720,6 +724,7 @@ export function DetailPane({
 							project={project}
 							number={number}
 							offered={!!canStart && item.state === "working"}
+							onError={onError}
 						/>
 						<Fix
 							project={project}
