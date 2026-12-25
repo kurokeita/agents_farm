@@ -32,7 +32,7 @@ pub const TABLE: &str = "
         reason TEXT
     );";
 
-const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+pub const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 
 const LOGGED_OUT: &str = "`gh` is not logged in to GitHub, so this project's data is stale. Run \
     `gh auth login` in a terminal. This notice closes on the next good poll.";
@@ -91,12 +91,13 @@ pub const RUN_FINISHED: &str = "run finished";
 pub const SETUP_FAILED: &str = "setup failed";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
+const NOT_STARTED: &str = "not started";
 
 /// The commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" | "missing skill" => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE => &["dismiss"],
+        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
@@ -164,6 +165,16 @@ pub fn insert_port_notice(
 ) -> rusqlite::Result<()> {
     let title = "Port still in use";
     insert_without_run(db, project, work_item, title, body, PORT_IN_USE)
+}
+
+pub fn insert_not_started_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let title = "Run not started";
+    insert_without_run(db, project, work_item, title, body, NOT_STARTED)
 }
 
 fn insert_without_run(
@@ -348,12 +359,13 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4)";
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5)";
+    let dismissible = params![id, RUN_FINISHED, SETUP_FAILED, PORT_IN_USE, NOT_STARTED];
     let deleted = state
         .db
         .lock()
         .unwrap()
-        .execute(delete, params![id, RUN_FINISHED, SETUP_FAILED, PORT_IN_USE])
+        .execute(delete, dismissible)
         .map_err(not_stored)?;
     if deleted == 0 {
         let message = "This entry cannot be dismissed, or is closed";

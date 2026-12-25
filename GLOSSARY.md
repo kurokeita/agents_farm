@@ -96,7 +96,7 @@ The factory assigning a work item to you when a run starts. The run remembers a 
 A run that has stopped at a stage and waits for you to resume it after your own pause, retry it after a failure, continue it after a restart, or stop it. A paused run keeps its claim.
 
 **Waiting**:
-A run you started that has not begun because no farmhand is free. Waiting runs start oldest first.
+A run that needs a farmhand while none is free: one that has not begun, or one that has started and needs its next agent. The started ones go first, then the oldest request.
 _Avoid_: Queued, pending
 
 **Rework run**:

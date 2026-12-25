@@ -571,7 +571,8 @@ test("setup runs again on the newest run with an app once no agent is live", asy
 	}
 });
 
-const idleWorktree = { worktrees: { "7": { tearingDown: false } } };
+const idle = { tearingDown: false, waiting: false };
+const idleWorktree = { worktrees: { "7": idle } };
 const tearDown = () => screen.queryByRole("button", { name: "Tear down" });
 const confirmTearDown = () =>
 	screen.getByRole("dialog", { name: "Tear down the worktree of #7?" });
@@ -601,7 +602,7 @@ test("Tear down names the uncommitted and unpushed work before it starts", async
 	expect(await screen.findByRole("alert")).toHaveTextContent("all busy");
 	expect(posted()).toEqual([["/api/projects/1/work-items/7/teardown", {}]]);
 
-	pollBrings({ worktrees: { "7": { tearingDown: true } } });
+	pollBrings({ worktrees: { "7": { ...idle, tearingDown: true } } });
 	pollBrings(idleWorktree);
 	expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -626,9 +627,13 @@ test("Tear down waits for an unfinished run and for a teardown under way", () =>
 		stage: "teardown",
 		stages: [...withApp.stages, { stage: "teardown", agents: [9] }],
 	};
+	pollBrings({ worktrees: { "7": { tearingDown: true, waiting: true } } });
+	expect(
+		screen.getByRole("button", { name: "Teardown waits for a farmhand" }),
+	).toHaveAttribute("aria-disabled", "true");
 	pollBrings({
 		runs: { "7": [tornDown] },
-		worktrees: { "7": { tearingDown: true } },
+		worktrees: { "7": { ...idle, tearingDown: true } },
 	});
 	const busy = screen.getByRole("button", { name: "Tearing down…" });
 	expect(busy).toHaveAttribute("aria-disabled", "true");
@@ -913,6 +918,32 @@ test("a run the dev paused offers Resume, and one that failed offers Retry stage
 	becomes("paused");
 	expect(bar.queryByRole("button", { name: "Resume" })).toBeNull();
 	expect(bar.getByRole("button", { name: "Retry stage" })).toBeVisible();
+});
+
+test("a waiting run says so, offers Pause and Stop, and still takes feedback", async () => {
+	show(item(), { run: { ...running, state: "waiting", feedback: ["Go."] } });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.getByText(/WAITING FOR A FARMHAND at triage/)).toBeVisible();
+	expect(bar.queryByRole("textbox")).toBeNull();
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/pause", {}]]);
+	expect(bar.getByRole("button", { name: "Stop" })).toBeVisible();
+	expect(screen.getByRole("list")).toHaveAccessibleName(
+		"Not read yet: it goes into the next prompt",
+	);
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+});
+
+test("a Plant that waits offers only Un-plant", async () => {
+	show(item(), { run: { ...running, state: "waiting", stages: [] } });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	expect(bar.queryByRole("button", { name: RUN_ACTION })).toBeNull();
+	fireEvent.click(bar.getByRole("button", { name: "Un-plant" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/stop", {}]]);
 });
 
 test("a paused run takes a note that outlives a look at another tab", async () => {

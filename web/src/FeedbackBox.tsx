@@ -11,7 +11,7 @@ import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { type Run, sendFeedback } from "./store";
 
-const UNREAD: Record<Run["state"], string> = {
+const UNREAD: Record<Exclude<Run["state"], "waiting">, string> = {
 	running: "Not read yet: the agent reads it after its current step",
 	paused: "Not read yet: it goes into the next prompt",
 	stopped: "No agent read this",
@@ -36,7 +36,7 @@ export function FeedbackBox({
 	const state =
 		run.stage === "teardown"
 			? "finished"
-			: run.state === "running" && readsNone
+			: run.state === "waiting" || (run.state === "running" && readsNone)
 				? "paused"
 				: run.state;
 

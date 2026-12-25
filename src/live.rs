@@ -137,7 +137,7 @@ pub fn is_restored(before: &WorkItem, now: &WorkItem) -> Result<(), String> {
 /// Whether the poll Notice for `error` tells the dev to log in.
 pub fn reads_as_logged_out(error: &str) -> bool {
     let db = Connection::open_in_memory().unwrap();
-    let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO);
+    let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
     state.report_poll(1, Some(error)).unwrap();
     json!(state.inbox())[0]["reason"] == "auth failed"
 }

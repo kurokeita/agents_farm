@@ -15,8 +15,10 @@ import { MoveMenu } from "./MoveMenu";
 import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
+	commandRun,
 	type InboxEntry,
 	isOver,
+	isWaitingPlant,
 	type MoveAction,
 	type Poll,
 	type Project,
@@ -61,6 +63,7 @@ function LastEvent({ run }: { run: Run }) {
 }
 
 const RUN_STATES = {
+	waiting: { label: "◷ WAITING FOR A FARMHAND", chip: "warn" },
 	running: { label: "▶ RUNNING", chip: "go" },
 	paused: { label: "❚❚ PAUSED", chip: "warn" },
 	stopped: { label: "■ STOPPED", chip: "warn" },
@@ -144,6 +147,7 @@ function Reviewers({
 }
 
 const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
+	waiting: ["pause", "stop"],
 	running: ["pause", "stop"],
 	paused: ["retry", "stop"],
 	stopped: [],
@@ -454,17 +458,24 @@ function PaneTabs({
 										<LastEvent run={run} />
 									</span>
 								</Button>
-								<RunActions
-									run={run.id}
-									actions={
-										canSetUpAgain(run, runs)
-											? [...RUN_ACTIONS[run.state], "setup"]
-											: RUN_ACTIONS[run.state]
-									}
-									interrupted={run.interrupted}
-									note={latest ? note : undefined}
-									onNote={latest ? setNote : undefined}
-								/>
+								{isWaitingPlant(run) ? (
+									<CommandButton
+										label="Un-plant"
+										send={() => commandRun(run.id, "stop", {})}
+									/>
+								) : (
+									<RunActions
+										run={run.id}
+										actions={
+											canSetUpAgain(run, runs)
+												? [...RUN_ACTIONS[run.state], "setup"]
+												: RUN_ACTIONS[run.state]
+										}
+										interrupted={run.interrupted}
+										note={latest ? note : undefined}
+										onNote={latest ? setNote : undefined}
+									/>
+								)}
 							</div>
 							{open && shown && shown.agents.length > 1 && (
 								<Reviewers

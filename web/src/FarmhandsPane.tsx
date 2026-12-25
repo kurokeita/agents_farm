@@ -1,5 +1,6 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
+import { Field } from "@base-ui/react/field";
 import { useState } from "react";
 import { FormError } from "./FormError";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
@@ -14,19 +15,25 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 		useFarm.getState().tabTitlePrefix,
 	);
 	const [hideOthers, setHideOthers] = useState(useFarm.getState().hideOthers);
+	const [limit, setLimit] = useState(
+		`${useFarm.getState().farm.farmhands.limit}`,
+	);
+	const max = useFarm((s) => s.maxFarmhands);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	async function save() {
 		setSaving(true);
 		setError(undefined);
-		const [defaults, title, hiding] = await Promise.all([
+		const [defaults, title, hiding, limiting] = await Promise.all([
 			request("/api/run-defaults", "PUT", runDefaults),
 			request<{ tabTitlePrefix: string }>("/api/tab-title-prefix", "PUT", {
 				tabTitlePrefix,
 			}),
 			request("/api/hide-others", "PUT", { hideOthers }),
+			request("/api/farmhand-limit", "PUT", { farmhandLimit: Number(limit) }),
 		]);
-		const error = defaults.error ?? title.error ?? hiding.error;
+		const error =
+			defaults.error ?? title.error ?? hiding.error ?? limiting.error;
 		setSaving(false);
 		setError(error);
 		if (error) return;
@@ -43,6 +50,20 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 						These settings are for the whole factory. Every new run starts from
 						the run settings here, in every project.
 					</Dialog.Description>
+					<Field.Root className="field">
+						<Field.Label>Farmhand limit</Field.Label>
+						<Field.Control
+							className="pixel-input"
+							type="number"
+							min={1}
+							max={max}
+							value={limit}
+							onValueChange={setLimit}
+						/>
+						<Field.Description render={<small />}>
+							From 1 to {max}. A lower limit interrupts nobody.
+						</Field.Description>
+					</Field.Root>
 					<RunSettingsFields
 						settings={runDefaults}
 						onChange={(changes) =>

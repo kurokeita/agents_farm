@@ -1,4 +1,4 @@
-import type { Poll, WorkItem } from "./store";
+import { isOver, type Poll, type Run, type WorkItem } from "./store";
 
 export type GrowthStep =
 	| "triage"
@@ -106,12 +106,13 @@ export const isPaused = (poll: Poll | undefined, number: number) =>
 function signText(
 	item: WorkItem,
 	label: string,
-	paused: boolean,
+	run: Run | undefined,
 	waitingOnDev: boolean,
 ) {
 	if (item.pending) return "Writing to tracker…";
-	if (paused) return `${label} · paused`;
+	if (run?.state === "paused") return `${label} · paused`;
 	if (waitingOnDev) return `${label} · waiting on you`;
+	if (run?.state === "waiting") return `${label} · waiting for a farmhand`;
 	if (item.agentActive) return `${label} · agent active`;
 	return item.state === "working" ? `${label} · no agent` : label;
 }
@@ -127,6 +128,19 @@ export function plotViews(
 		const waitingOnDev = paused || itemsWaitingOnDev.includes(number);
 		const item = poll?.workItems?.find((w) => w.number === number);
 		const growth = item && IN_PROGRESS[item.state];
+		const worktree = poll?.worktrees[number];
+		if (item && !growth && !item.pending && worktree?.tearingDown) {
+			const state = worktree.waiting
+				? "Teardown waits for a farmhand"
+				: "Being torn down";
+			return {
+				step: null,
+				title: `#${number} ${item.title}`,
+				state: waitingOnDev ? `${state} · waiting on you` : state,
+				faded: false,
+				waitingOnDev,
+			};
+		}
 		if (!growth) {
 			return {
 				step: null,
@@ -138,16 +152,14 @@ export function plotViews(
 				waitingOnDev,
 			};
 		}
-		const run = poll?.runs[number]?.find(
-			(r) => r.state === "running" || r.state === "paused",
-		);
+		const run = poll?.runs[number]?.find((r) => !isOver(r));
 		return {
 			step:
 				run && run.stage !== "setup" && run.stage !== "teardown"
 					? run.stage
 					: growth.step,
 			title: `#${number} ${item.title}`,
-			state: signText(item, growth.label, paused, waitingOnDev),
+			state: signText(item, growth.label, run, waitingOnDev),
 			faded: item.pending,
 			waitingOnDev,
 		};

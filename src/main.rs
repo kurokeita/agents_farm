@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,7 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 mod agent;
 mod azure;
 mod branch;
+mod farmhands;
 mod feedback;
 mod filters;
 mod folders;
@@ -54,6 +56,7 @@ struct Config {
     poll_interval: Duration,
     heartbeat: Duration,
     grace: Duration,
+    max_farmhands: NonZeroU16,
 }
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -78,6 +81,7 @@ impl Config {
             poll_interval: Duration::from_millis(env_or("AGENTS_FARM_POLL_INTERVAL_MS", 60_000)),
             heartbeat: Duration::from_millis(env_or("AGENTS_FARM_HEARTBEAT_MS", 15_000)),
             grace: Duration::from_millis(env_or("AGENTS_FARM_GRACE_MS", 10_000)),
+            max_farmhands: env_or("AGENTS_FARM_MAX_FARMHANDS", NonZeroU16::new(24).unwrap()),
         }
     }
 }
@@ -150,7 +154,14 @@ async fn main() {
     let db = open_db(&config);
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
-    let state = AppState::new(db, data_dir, config.poll_interval, config.grace);
+    let max_farmhands = config.max_farmhands.get().into();
+    let state = AppState::new(
+        db,
+        data_dir,
+        config.poll_interval,
+        config.grace,
+        max_farmhands,
+    );
     teardown::end_left_over(&state).await;
     tokio::spawn(tracker_writes::watch(state.changes.clone()));
     let app = Router::new()
@@ -168,6 +179,7 @@ async fn main() {
         )
         .route("/api/projects/{id}/filters/{panel}", put(filters::save))
         .route("/api/run-defaults", put(run_settings::save_defaults))
+        .route("/api/farmhand-limit", put(farmhands::save_limit))
         .route("/api/tab-title-prefix", put(tab_title::save_prefix))
         .route("/api/hide-others", put(filters::save_hide_others))
         .route(

@@ -80,6 +80,33 @@ test("a work item on its way back to the bag keeps its plot until its writes are
 	]);
 });
 
+test("the sign of a seed that is torn down says whether the teardown waits or runs", () => {
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [5, 6, 7],
+			runs: {},
+			worktrees: {
+				"5": { tearingDown: true, waiting: true },
+				"6": { tearingDown: true, waiting: false },
+				"7": { tearingDown: true, waiting: false },
+			},
+			removalBlockers: [],
+			workItems: [
+				workItem(5, "new"),
+				workItem(6, "needs-info"),
+				workItem(7, "new"),
+			],
+		},
+		[7],
+	);
+	expect(views).toMatchObject([
+		{ title: "#5 Item 5", state: "Teardown waits for a farmhand" },
+		{ title: "#6 Item 6", state: "Being torn down" },
+		{ state: "Being torn down · waiting on you", waitingOnDev: true },
+	]);
+});
+
 test("each plot shows the growth step and the sign of its own work item", () => {
 	const views = plotViews(
 		{
@@ -120,13 +147,14 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	const views = plotViews(
 		{
 			status: "ok",
-			plots: [4, 7, 8, 9, 10, 11, 12, 13],
+			plots: [4, 7, 8, 9, 10, 11, 12, 13, 14],
 			worktrees: {},
 			removalBlockers: [],
 			runs: {
 				"11": [run("review", "running")],
 				"12": [run("judge", "running")],
 				"13": [run("fix", "running")],
+				"14": [run("judge", "waiting")],
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
@@ -142,6 +170,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				workItem(11, "working"),
 				workItem(12, "working"),
 				workItem(13, "working"),
+				workItem(14, "working"),
 			],
 		},
 		[],
@@ -155,6 +184,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		{ step: "review" },
 		{ step: "judge" },
 		{ step: "fix" },
+		{ step: "judge", state: "Working · waiting for a farmhand" },
 	]);
 });
 

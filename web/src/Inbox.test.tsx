@@ -89,7 +89,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		workItems: [triaging(number, title)],
 		plots: [number],
 		runs: {},
-		worktrees: { [number]: { tearingDown: false } },
+		worktrees: { [number]: { tearingDown: false, waiting: false } },
 		removalBlockers: [],
 	});
 	history.replaceState(null, "", path);

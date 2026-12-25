@@ -92,10 +92,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	if (live && !wasLive) setWasLive(true);
 	const pinnedInboxOpen = inboxPinned && wasLive && !pinnedClosed;
 	const open = dialog !== null || (wasLive && projects.length === 0);
-	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
-		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
-	const seedsLabel = counted("Seed bag", isSeed);
-	const warehouseLabel = counted("Warehouse", (w) => w.state === "done");
+	const seeds = items.filter(
+		(w) => isSeed(w) && !poll?.plots.includes(w.number),
+	);
+	const done = items.filter((w) => w.state === "done");
+	const counted = (label: string, belong: WorkItem[]) =>
+		poll?.workItems ? `${label} · ${belong.length}` : label;
+	const seedsLabel = counted("Seed bag", seeds);
+	const warehouseLabel = counted("Warehouse", done);
 
 	return (
 		<>
@@ -261,7 +265,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				focusItem={lastOpened}
 				open={shownPanel === "seeds"}
 				onClose={() => setPanel(null)}
-				items={items}
+				items={seeds}
+				runs={poll?.runs}
 				onOpenItem={openItem}
 			/>
 			<Warehouse

@@ -48,7 +48,8 @@ pub struct PollResult {
     plots: Plots,
     /// By work item number. Empty until `with_runs`.
     runs: BTreeMap<i64, Vec<ListedRun>>,
-    /// The same, for the work items whose folder of a working run is there.
+    /// The same, for the work items whose folder of a working run is there, or whose teardown is not
+    /// over yet.
     worktrees: BTreeMap<i64, ListedWorktree>,
     removal_blockers: Vec<String>,
 }
@@ -57,6 +58,8 @@ pub struct PollResult {
 #[serde(rename_all = "camelCase")]
 struct ListedWorktree {
     tearing_down: bool,
+    /// The teardown is a skill and has no farmhand yet.
+    waiting: bool,
 }
 
 impl PollResult {
@@ -91,9 +94,15 @@ impl PollResult {
         });
         let worktrees = state.worktrees(id);
         self.runs = state.listed_runs(id, &worktrees);
-        let listed = worktrees.into_iter().map(|number| {
-            let tearing_down = state.is_tearing_down(id, number);
-            (number, ListedWorktree { tearing_down })
+        let torn_down = state.torn_down(id);
+        let in_line = state.numbers_in_line(id);
+        let listed = worktrees.union(&torn_down).map(|number| {
+            let tearing_down = torn_down.contains(number);
+            let listed = ListedWorktree {
+                tearing_down,
+                waiting: tearing_down && in_line.contains(number),
+            };
+            (*number, listed)
         });
         self.worktrees = listed.collect();
         self.removal_blockers = state.removal_blockers(id);
@@ -173,7 +182,8 @@ fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
     let Some(items) = poll.work_items.clone() else {
         return;
     };
-    let plots = settle(&poll.plots, &plot_holders(&with_runs(state, id, items)));
+    let holders = plot_holders(&with_runs(state, id, items), &state.torn_down(id));
+    let plots = settle(&poll.plots, &holders);
     if plots != poll.plots {
         store_plots(state, id, &plots);
         poll.plots = plots;
@@ -527,7 +537,7 @@ mod tests {
     #[test]
     fn a_poll_that_began_before_a_replace_is_dropped() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO);
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
         let url = "https://github.com/acme/widgets";
         let tracker = Tracker::GitHub(Repo::of(url).unwrap());
         let poll = PollResult::waiting(tracker.clone(), vec![None]);
