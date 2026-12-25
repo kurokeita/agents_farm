@@ -830,6 +830,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A `result` event ends each turn. It carries a `subtype`, cost, usage and `session_id`.
 - Other events arrive too, such as API retries, compaction boundaries, hook lifecycle events, task notifications and rate-limit events.
 - The parser ignores unknown message types.
+- The CLI can cut a text in the middle of an emoji, which leaves half of a surrogate pair in the line, such as `\ud83c`. The parser reads each such half as U+FFFD and keeps the rest of the line. The stream log keeps the line as it came.
 - A message can follow a `result` and start another turn, so one process can emit several `result` events.
 - A feedback message sent with priority now yields extra `result` events, one of them with empty text.
 - A crash can end with no `result`, or with one whose cost fields are zero.

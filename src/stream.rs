@@ -312,8 +312,32 @@ fn outcome(result: &Value) -> Result<Option<Outcome>, String> {
         .map_err(|e| format!("the agent's outcome is invalid: {e}"))
 }
 
+/// The CLI writes half an escape pair where it cut a text inside an emoji, and serde_json refuses it.
+fn without_half_pairs(line: &[u8]) -> Vec<u8> {
+    let escaped = |at: usize| {
+        let digits = line.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let mut whole = line.to_vec();
+    let mut at = 0;
+    while at < line.len() {
+        at += match (escaped(at), escaped(at + 6)) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => 12,
+            (Some(0xD800..=0xDFFF), _) => {
+                whole[at..at + 6].copy_from_slice(b"\\ufffd");
+                6
+            }
+            _ if line[at] == b'\\' => 2,
+            _ => 1,
+        };
+    }
+    whole
+}
+
 pub fn parse(line: &[u8]) -> Line {
-    let message: Value = serde_json::from_slice(line).unwrap_or_default();
+    let message: Value = serde_json::from_slice(line)
+        .or_else(|_| serde_json::from_slice(&without_half_pairs(line)))
+        .unwrap_or_default();
     match message["type"].as_str() {
         Some("system") if message["subtype"] == "init" => Line::Init {
             skills: serde_json::from_value(message["skills"].clone()).unwrap_or_default(),
@@ -488,6 +512,22 @@ mod tests {
         );
         assert_eq!(parse(b"not json"), Line::Events(vec![]));
         assert_eq!(parse(b""), Line::Events(vec![]));
+    }
+
+    #[test]
+    fn half_an_emoji_is_replaced_and_the_rest_of_its_line_is_kept() {
+        for (written, read) in [
+            (r"cut \ud83c", "cut \u{fffd}"),
+            (r"\uDF3B cut", "\u{fffd} cut"),
+            (r"\ud83c\ud83c\udf3b\udf3b", "\u{fffd}🌻\u{fffd}"),
+            (r"\ud83c\n\u0041", "\u{fffd}\nA"),
+            (r"\\ud83c \\\ud83c", "\\ud83c \\\u{fffd}"),
+        ] {
+            let line = format!(r#"{{"type":"user","message":{{"content":"{written}"}}}}"#);
+            let (role, text) = ("user".into(), read.into());
+            let message = Event::Message { role, text };
+            assert_eq!(parse(line.as_bytes()), Line::Events(vec![message]));
+        }
     }
 
     #[test]

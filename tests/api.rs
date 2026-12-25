@@ -1657,6 +1657,27 @@ async fn a_result_does_not_end_the_stage_while_a_question_is_open() {
 }
 
 #[tokio::test]
+async fn a_result_with_half_an_emoji_ends_the_stage() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let replay = farm.host.fakes.path().join("replay");
+    let result = r#"{"type":"result","subtype":"success",
+        "structured_output":{"status":"done","summary":"Cut \ud83c"}}"#;
+    std::fs::write(&replay, result.replace('\n', "")).unwrap();
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = triage_scenario(seed, &[], json!({ "replay": replay }));
+    farm.host.script(&scenario);
+
+    farm.plant().await;
+
+    farm.until_run_is("finished").await;
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert!(log.contains(r"Cut \ud83c"), "it is logged as it came");
+    let events = transcript(&farm.host).await.1["events"].clone();
+    let end = &events.as_array().unwrap().last().unwrap()["event"];
+    assert_eq!(end["outcome"]["summary"], "Cut \u{fffd}");
+}
+
+#[tokio::test]
 async fn a_question_closes_when_its_agent_dies() {
     let input = json!({"questions": [question("Which?", false)]});
     let farm = TriageFarm::asked(&[request("ask", "AskUserQuestion", &input)]).await;
