@@ -233,6 +233,8 @@ type FarmState = Snapshot & {
 	paneTab: PaneTab;
 	/** Unsent answers by inbox entry, so they outlive the panel or tab they were made in. */
 	drafts: Record<number, Draft>;
+	/** Unsent feedback by run, so it outlives the detail pane. */
+	feedbackDrafts: Record<number, string>;
 	/** Shown until they are saved, so a snapshot in between undoes none. By `project/panel`. */
 	unsavedFilters: Record<string, UnsavedFilter | undefined>;
 };
@@ -257,11 +259,17 @@ export const useFarm = create<FarmState>(() => ({
 	path: location.pathname,
 	paneTab: "overview",
 	drafts: {},
+	feedbackDrafts: {},
 	unsavedFilters: {},
 }));
 
 export const saveDraft = (entry: number, draft: Draft) =>
 	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
+
+export const saveFeedbackDraft = (run: number, text: string) =>
+	useFarm.setState((s) => ({
+		feedbackDrafts: { ...s.feedbackDrafts, [run]: text },
+	}));
 
 export function navigate(path: string, paneTab?: PaneTab) {
 	if (path !== useFarm.getState().path) {

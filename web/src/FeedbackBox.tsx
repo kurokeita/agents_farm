@@ -1,15 +1,9 @@
 import { Field } from "@base-ui/react/field";
-import {
-	type Dispatch,
-	type FormEvent,
-	type SetStateAction,
-	useId,
-	useState,
-} from "react";
+import { type FormEvent, useId, useState } from "react";
 import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
-import { type Run, sendFeedback } from "./store";
+import { type Run, saveFeedbackDraft, sendFeedback, useFarm } from "./store";
 
 const UNREAD: Record<Exclude<Run["state"], "waiting">, string> = {
 	running: "Not read yet: the agent reads it after its current step",
@@ -18,15 +12,8 @@ const UNREAD: Record<Exclude<Run["state"], "waiting">, string> = {
 	finished: "No agent read this",
 };
 
-export function FeedbackBox({
-	run,
-	draft,
-	onDraft,
-}: {
-	run: Run;
-	draft: string;
-	onDraft: Dispatch<SetStateAction<string>>;
-}) {
+export function FeedbackBox({ run }: { run: Run }) {
+	const draft = useFarm((s) => s.feedbackDrafts[run.id]) ?? "";
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const unreadLabel = useId();
@@ -46,7 +33,8 @@ export function FeedbackBox({
 		const failure = await sendFeedback(run.id, draft, now);
 		setError(failure);
 		setBusy(false);
-		if (!failure) onDraft((current) => (current === draft ? "" : current));
+		if (!failure && useFarm.getState().feedbackDrafts[run.id] === draft)
+			saveFeedbackDraft(run.id, "");
 	}
 
 	function submit(event: FormEvent) {
@@ -74,7 +62,7 @@ export function FeedbackBox({
 						<Field.Control
 							className="pixel-input"
 							value={draft}
-							onValueChange={onDraft}
+							onValueChange={(text) => saveFeedbackDraft(run.id, text)}
 						/>
 					</Field.Root>
 					<div className="pane-actions">
