@@ -60,14 +60,6 @@ pub struct Review {
     pub fixes: Vec<FixResult>,
 }
 
-#[derive(PartialEq, Debug)]
-pub struct Parked<'a> {
-    pub finding: &'a Finding,
-    pub score: u8,
-    pub verdict: Verdict,
-    pub reason: &'a str,
-}
-
 pub fn are_judged(findings: &[Finding]) -> bool {
     findings.iter().all(|finding| {
         let judgment = finding.judgment.as_ref();
@@ -93,25 +85,20 @@ impl Review {
             .collect()
     }
 
-    /// Every finding that the run did not fix.
-    pub fn parked(&self) -> Vec<Parked<'_>> {
-        let parked = |(number, finding, judgment)| {
-            let judgment: &Judgment = judgment;
-            let result = self.fixes.iter().find(|fix| fix.finding == number);
-            let reason = match result {
-                _ if !is_to_fix(judgment) => judgment.reason.as_str(),
-                Some(fix) if fix.fixed => return None,
-                Some(fix) => &fix.reason,
-                None => "The Fix agent reported no result for it.",
-            };
-            Some(Parked {
-                finding,
-                score: judgment.score,
-                verdict: judgment.verdict,
-                reason,
+    /// Every finding that the run did not fix, with the reason why not.
+    pub fn parked(&self) -> Vec<(&Finding, &Judgment, &str)> {
+        self.numbered()
+            .filter_map(|(number, finding, judgment)| {
+                let result = self.fixes.iter().find(|fix| fix.finding == number);
+                let reason = match result {
+                    _ if !is_to_fix(judgment) => judgment.reason.as_str(),
+                    Some(fix) if fix.fixed => return None,
+                    Some(fix) => &fix.reason,
+                    None => "The Fix agent reported no result for it.",
+                };
+                Some((finding, judgment, reason))
             })
-        };
-        self.numbered().filter_map(parked).collect()
+            .collect()
     }
 }
 
@@ -174,7 +161,7 @@ mod tests {
         let parked: Vec<_> = review
             .parked()
             .iter()
-            .map(|p| (p.score, p.verdict, p.reason))
+            .map(|(_, judgment, reason)| (judgment.score, judgment.verdict, *reason))
             .collect();
         assert_eq!(
             parked,

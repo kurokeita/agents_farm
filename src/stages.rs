@@ -397,16 +397,13 @@ The findings to fix, each with its number:
         if !parked.is_empty() {
             left += "- The run's own review parked the findings below: the run did not fix them. Name every one in your summary, with its score and the reason.\n";
         }
-        for parked in parked {
+        for (finding, judgment, reason) in parked {
             let Finding {
                 title, file, line, ..
-            } = parked.finding;
+            } = finding;
             let line = line.map(|line| format!(":{line}")).unwrap_or_default();
-            let (score, verdict) = (parked.score, parked.verdict.name());
-            left += &format!(
-                "  - {title} ({file}{line}), score {score}, {verdict}: {}\n",
-                parked.reason
-            );
+            let (score, verdict) = (judgment.score, judgment.verdict.name());
+            left += &format!("  - {title} ({file}{line}), score {score}, {verdict}: {reason}\n");
         }
         left
     }
