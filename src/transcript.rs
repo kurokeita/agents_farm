@@ -85,18 +85,16 @@ impl AgentFiles {
 /// `files` is `None` for an agent that has not started yet.
 fn read_all(earlier: &[AgentFiles], files: Option<AgentFiles>) -> std::io::Result<Value> {
     let mut before = vec![];
-    let mut deleted = None;
+    let mut deleted = false;
     for files in earlier {
         match files.read() {
             Ok((events, _)) => before.extend(events),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                deleted = files.outcome.exists().then_some(e).or(deleted);
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => deleted |= files.outcome.exists(),
             Err(e) => eprintln!("left {} out of a transcript: {e}", files.log.display()),
         }
     }
-    if let Some(e) = deleted.filter(|_| files.is_none() && before.is_empty()) {
-        return Err(e);
+    if deleted && files.is_none() && before.is_empty() {
+        return Err(ErrorKind::NotFound.into());
     }
     let (events, last_event_at) = files.map(|f| f.read()).transpose()?.unzip();
     Ok(
@@ -128,37 +126,32 @@ pub async fn load(
     })
 }
 
-/// The run and the bytes of each stream log that is still there.
-fn sizes(state: &AppState, agents: &[(i64, i64)]) -> Vec<(i64, u64)> {
-    let size = |&(run, agent): &(i64, i64)| {
+/// A work item counts only the runs that still have a stream log, which Delete transcripts would
+/// delete. A project counts every run, since a removal takes those without one too.
+fn size(state: &AppState, project_id: i64, number: Option<i64>) -> Json<Value> {
+    let (mut runs, mut bytes) = (BTreeSet::new(), 0);
+    for (run, agent) in state.agents_of(project_id, number) {
         let log = std::fs::metadata(AgentFiles::of(state, run, agent).log);
-        Some((run, log.ok()?.len()))
-    };
-    agents.iter().filter_map(size).collect()
+        if number.is_none() || log.is_ok() {
+            runs.insert(run);
+        }
+        bytes += log.map_or(0, |log| log.len());
+    }
+    Json(json!({"runs": runs.len(), "bytes": bytes}))
 }
 
-fn total(runs: impl Iterator<Item = i64>, sizes: &[(i64, u64)]) -> Json<Value> {
-    let runs = runs.collect::<BTreeSet<_>>().len();
-    let bytes: u64 = sizes.iter().map(|(_, bytes)| bytes).sum();
-    Json(json!({"runs": runs, "bytes": bytes}))
-}
-
-/// Counts every run, since a removal takes those without a stream log too.
 pub async fn size_of_project(
     State(state): State<Arc<AppState>>,
     UrlPath(project_id): UrlPath<i64>,
 ) -> Json<Value> {
-    let agents = state.agents_of(project_id, None);
-    total(agents.iter().map(|(run, _)| *run), &sizes(&state, &agents))
+    size(&state, project_id, None)
 }
 
-/// What Delete transcripts would delete: the runs that still have a stream log.
 pub async fn size_of_work_item(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
 ) -> Json<Value> {
-    let sizes = sizes(&state, &state.agents_of(project_id, Some(number)));
-    total(sizes.iter().map(|(run, _)| *run), &sizes)
+    size(&state, project_id, Some(number))
 }
 
 pub async fn delete(
