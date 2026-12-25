@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -410,7 +410,11 @@ impl AppState {
     }
 
     /// Every run of the project by work item number, the newest first.
-    pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
+    pub fn listed_runs(
+        &self,
+        project_id: i64,
+        worktrees: &BTreeSet<i64>,
+    ) -> BTreeMap<i64, Vec<ListedRun>> {
         let reached = self.rows(
             "SELECT a.run_id, a.stage, MAX(a.id) FROM agents a JOIN runs r ON r.id = a.run_id
              WHERE r.project_id = ?1 GROUP BY a.run_id, a.stage ORDER BY MIN(a.id)",
@@ -425,7 +429,6 @@ impl AppState {
             stages.entry(run).or_default().push(stage);
         }
         let chores = self.chores.lock().unwrap().clone();
-        let worktrees = self.worktrees(project_id);
         let unread = self.rows(
             "SELECT f.run_id, f.text FROM feedback f JOIN runs r ON r.id = f.run_id
              WHERE r.project_id = ?1 ORDER BY f.id",

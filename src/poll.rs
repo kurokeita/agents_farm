@@ -84,9 +84,9 @@ impl PollResult {
             };
             items.into_iter().map(shown).collect()
         });
-        self.runs = state.listed_runs(id);
-        let worktrees = state.worktrees(id).into_iter();
-        let listed = worktrees.map(|number| {
+        let worktrees = state.worktrees(id);
+        self.runs = state.listed_runs(id, &worktrees);
+        let listed = worktrees.into_iter().map(|number| {
             let tearing_down = state.is_tearing_down(id, number);
             (number, ListedWorktree { tearing_down })
         });
