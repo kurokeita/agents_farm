@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type Farm, ghCalls, issue, startFarm, trackerUrl } from "./farm";
 
-test.use({ contextOptions: { reducedMotion: "reduce" } });
+test.use({ reducedMotion: "reduce" });
 
 const replay = resolve("fakes/fixtures/claude-triage.jsonl");
 const briefed = { status: "done", summary: "Tagged and briefed." };
@@ -52,8 +52,7 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	await expect(dialog).toBeHidden();
 	const canvas = page.getByRole("img", { name: "Farm of Widgets" });
 	await expect(canvas).toBeVisible();
-	const seedBag = toolbarButton(page, "Seed bag");
-	await expect(seedBag).toHaveText(/Seed bag · 1/);
+	const seedBag = toolbarButton(page, "Seed bag · 1");
 	await seedBag.press("Enter");
 	const bag = page.getByRole("dialog", { name: /Seed bag/ });
 	await expect(
@@ -119,8 +118,7 @@ test("the dev answers an agent's question in the inbox, by keyboard, and the run
 	const inbox = page.getByRole("dialog", { name: "Inbox" });
 	await expect(inbox).toContainText("Should the farewell say Bye or Goodbye?");
 	await expect(inbox).toContainText("Open #7 Add a farewell");
-	const option = inbox.getByRole("button", { name: /^Goodbye/ });
-	await option.press("Enter");
+	await inbox.getByRole("button", { name: /^Goodbye/ }).press("Enter");
 	await expect(inbox).toContainText("Nothing waits on you.");
 	await expect(inbox).toBeFocused();
 	await page.keyboard.press("Escape");
