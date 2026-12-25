@@ -5,7 +5,7 @@ const path = require('path');
 
 const out = process.argv[2] || 'farm-scene.html';
 const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'farm-export-'));
-execFileSync('npx', ['vite', 'build', '--base', './', '--outDir', dist, '--emptyOutDir', '--assetsInlineLimit', '100000000'], { stdio: 'inherit' });
+execFileSync('pnpm', ['exec', 'vite', 'build', '--base', './', '--outDir', dist, '--emptyOutDir', '--assetsInlineLimit', '100000000'], { stdio: 'inherit' });
 
 const asset = (file) => fs.readFileSync(path.join(dist, file), 'utf8');
 const html = asset('index.html')

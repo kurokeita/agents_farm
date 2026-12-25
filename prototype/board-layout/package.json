@@ -2,6 +2,7 @@
   "name": "prototype-board-layout",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.14.0",
   "description": "THROWAWAY PROTOTYPE for the Board layout ticket. Not production code.",
   "scripts": {
     "dev": "vite"
