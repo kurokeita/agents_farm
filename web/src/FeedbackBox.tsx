@@ -32,7 +32,7 @@ export function FeedbackBox({
 	const unreadLabel = useId();
 	const blocked = busy || !draft.trim();
 	/** These read no feedback, so it waits as on a paused run. */
-	const readsNone = run.stage === "setup" || run.stage === "review";
+	const readsNone = ["setup", "review", "judge"].includes(run.stage);
 	const state = run.state === "running" && readsNone ? "paused" : run.state;
 
 	async function send(now: boolean) {

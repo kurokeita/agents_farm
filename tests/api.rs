@@ -3196,7 +3196,9 @@ async fn reviewers_work_at_once_and_what_they_find_is_fixed_or_parked() {
     has(judge, "0 of the 3 reviewers did not get done");
     has(judge, "First goes wrong.");
     has(judge, "Second goes wrong.");
+    assert!(!judge.contains("Mind the cache."), "{judge}");
     let fix = &farm.prompts_of("fix")[0];
+    has(fix, "Mind the cache.");
     has(fix, "At 80 goes wrong.");
     has(fix, "Left at 95 goes wrong.");
     has(fix, "  pnpm lint\n  cargo test\n");

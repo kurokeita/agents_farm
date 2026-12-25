@@ -86,7 +86,7 @@ impl Stage {
 
     /// Else the feedback waits for an agent that does the work of the run.
     pub fn takes_feedback(self) -> bool {
-        !matches!(self, Stage::Setup | Stage::Review)
+        !matches!(self, Stage::Setup | Stage::Review | Stage::Judge)
     }
 
     /// The one its prompt invokes, as the CLI's `init` event lists it. A setup's is in the project.

@@ -622,6 +622,11 @@ test("a run with reviewers has a chip for Review, Judge and Fix too", () => {
 		"summary",
 	]);
 	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+
+	pollBrings({ runs: { "7": [{ ...reviewing, stage: "judge" }] } });
+	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+	pollBrings({ runs: { "7": [{ ...reviewing, stage: "fix" }] } });
+	expect(screen.getByRole("button", { name: "Interrupt now" })).toBeVisible();
 });
 
 test("a stage with several agents shows the one that is picked, also after a Resume", async () => {

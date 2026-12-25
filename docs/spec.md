@@ -891,7 +891,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - Feedback belongs to the run.
 - When a stage has several agents, feedback goes only to the agent whose transcript the dev is viewing. See Farm view.
-- Until that is built, feedback sent during Review waits for the Judge.
+- Until that is built, feedback sent during Review waits.
+- The Judge takes no feedback either, since it changes nothing. What the dev sends during Review or Judge goes to the stage after them: Fix, or Draft PR when there is nothing to fix.
 - With a live agent, feedback is one user message line on stdin:
 
 ```json
