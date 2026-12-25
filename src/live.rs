@@ -21,21 +21,17 @@ pub mod recording;
 const OPT_IN: &str = "AGENTS_FARM_LIVE";
 const PRIVATE_NAMES: &str = "AGENTS_FARM_LIVE_PRIVATE_NAMES";
 
-fn opted_in(value: Option<&str>) -> Result<(), String> {
-    let refused = || {
-        format!(
-            "Refused: a live case uses your logins, costs tokens and can write to a tracker. Use \
-             `pnpm live` with {OPT_IN}=1."
-        )
-    };
-    (value == Some("1")).then_some(()).ok_or_else(refused)
+fn opted_in(value: Option<&str>) -> bool {
+    value == Some("1")
 }
 
 /// Every live case begins with this or with `place`, before it starts any process.
 pub fn require_opt_in() {
-    if let Err(refused) = opted_in(std::env::var(OPT_IN).ok().as_deref()) {
-        panic!("{refused}");
-    }
+    assert!(
+        opted_in(std::env::var(OPT_IN).ok().as_deref()),
+        "Refused: a live case uses your logins, costs tokens and can write to a tracker. Use \
+         `pnpm live` with {OPT_IN}=1."
+    );
 }
 
 fn named(value: Option<String>) -> Option<String> {
@@ -188,9 +184,9 @@ mod tests {
 
     #[test]
     fn only_a_1_opts_in() {
-        assert!(opted_in(Some("1")).is_ok());
+        assert!(opted_in(Some("1")));
         for value in [None, Some(""), Some("0"), Some("true")] {
-            assert!(opted_in(value).unwrap_err().contains("AGENTS_FARM_LIVE=1"));
+            assert!(!opted_in(value));
         }
     }
 
@@ -232,6 +228,7 @@ mod tests {
         let cases = out.matches("... FAILED").count();
         assert!(cases > 20, "{out}");
         assert_eq!(out.matches("Refused: ").count(), cases, "{out}");
+        assert_eq!(out.matches("AGENTS_FARM_LIVE=1").count(), cases, "{out}");
         assert!(!mark.exists(), "{:?}", std::fs::read_to_string(mark));
     }
 
