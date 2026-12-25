@@ -1,6 +1,6 @@
 ---
 name: work-pipeline
-description: "The AFK delivery pipeline around /mattpocock-skills:implement for one agents_farm GitHub issue: verify the issue against latest main, ask every question up front, implement, /simplify, optional security scan, N parallel /code-review high rounds with one fix commit per finding, draft PR with gh, detailed summary. Load it whenever the user asks to start implementing an issue, whether or not the message names /work-pipeline; typically `/mattpocock-skills:implement <issue> /work-pipeline <flags>`. Never start it when the user has not asked for implementation."
+description: "The AFK delivery pipeline around /mattpocock-skills:implement for one agents_farm GitHub issue: verify the issue against latest main, ask every question up front, implement, /simplify, optional security scan, N parallel /code-review high rounds with one fix commit per finding, the verify skill, draft PR with gh, detailed summary. Load it whenever the user asks to start implementing an issue, whether or not the message names /work-pipeline; typically `/mattpocock-skills:implement <issue> /work-pipeline <flags>`. Never start it when the user has not asked for implementation."
 argument-hint: "[--new-worktree] [--rounds <n>] [--security-scan]"
 ---
 
@@ -64,16 +64,20 @@ Run `/claude-security:scan` on this branch's changes from the main session: a su
 3. Merge the reports: dedupe, and score each finding from 0 to 100 on confidence that it is real and in scope. Verify every finding scored 50 or higher against the code. It is in scope only when this branch changed that file.
 4. Fix each finding scored 80 or higher, one commit per finding, rerunning the affected tests after each. Park the rest with score and reason. Run `./gate.sh` once at the end.
 
-### 6. Push and draft PR
+### 6. Verify
+
+Run the `verify` skill from the main session. No flag turns this stage off: only a branch that changes nothing but docs or tests skips it. Fix each confirmed break this branch caused in a commit of its own, then rerun the case that broke and `./gate.sh`. Park a break that was there before, or that needs a design decision.
+
+### 7. Push and draft PR
 
 Push the branch. Write the body to a scratchpad file: what, why, how to test, `Closes #<issue>`, and what the tracking issue asks a PR to name (deleted or relaxed tests, fixture and CI changes, Unverified facts, visible differences from the prototype). Then `gh pr create --draft --base main --title "<subject>" --body-file <file>`. The title is only the Conventional Commits subject, with no issue reference. Read the PR back to confirm its draft state and title. This repository is public: no secrets, account data or home paths in the body.
 
-### 7. Summary
+### 8. Summary
 
 Close the work-state list. Write the summary in plain language, under these headings:
 
 - **What was built**: one line per commit (sha, message), grouped by stage.
-- **Verification**: gate and tests run.
+- **Verification**: gate and tests run, what `verify` tried, and each break with its outcome.
 - **Security scan**: findings, and the fix commit for each.
 - **Review rounds**: every merged finding with its score, which agents raised it, and its outcome (fixed with sha, parked, or rejected with evidence).
 - **Open, waiting for you**: parked findings, later questions, and the actions this run may not take.
