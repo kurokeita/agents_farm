@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::review::{Finding, FixResult};
@@ -39,8 +39,21 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
     /// Of the Fix stage.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "readable_fixes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub fixes: Vec<FixResult>,
+}
+
+/// The agent writes them without a schema. A bad entry must not fail a stage that did its work.
+fn readable_fixes<'de, D: Deserializer<'de>>(fixes: D) -> Result<Vec<FixResult>, D::Error> {
+    let fixes = Value::deserialize(fixes)?;
+    let fixes = fixes.as_array().into_iter().flatten();
+    Ok(fixes
+        .filter_map(|fix| FixResult::deserialize(fix).ok())
+        .collect())
 }
 
 impl Outcome {

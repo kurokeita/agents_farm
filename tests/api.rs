@@ -3126,10 +3126,13 @@ async fn reviewers_work_at_once_and_what_they_find_is_fixed_or_parked() {
     ]));
     judge["until"] = judged.clone().into();
     let fixed = json!({"status": "done", "summary": "What fix found.", "fixes": [
-        {"finding": 4, "fixed": true, "reason": "In a commit."},
+        {"finding": 4, "fixed": true},
         {"finding": 6, "fixed": false, "reason": "The dev has to decide."},
+        {"finding": "4"},
     ]});
+    let checked = json!({"status": "done", "summary": "Still to do.", "findings": ["A note."]});
     let claude = working(json!({
+        "verify": {"outcome": checked},
         "review": {"until": reviewed},
         "review-1": found(json!([finding("First")])),
         "review-2": found(json!([finding("Second")])),

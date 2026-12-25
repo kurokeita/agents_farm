@@ -48,6 +48,7 @@ pub struct FixResult {
     /// Its place in the Judge's list, from 1.
     pub finding: usize,
     pub fixed: bool,
+    #[serde(default)]
     pub reason: String,
 }
 

@@ -1648,8 +1648,14 @@ fn failed(summary: String) -> Outcome {
 /// Reads the outcome file that the agent of a writing stage has to leave.
 fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, String> {
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
-    let outcome: Outcome = serde_json::from_slice(&written)
-        .map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let outcome = serde_json::from_slice(&written).and_then(|mut written: Value| {
+        // Only the read-only stages have findings. The agent may use the name for something else.
+        if let Some(fields) = written.as_object_mut() {
+            fields.remove("findings");
+        }
+        serde_json::from_value::<Outcome>(written)
+    });
+    let outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
     let link = outcome.pull_request.as_deref().unwrap_or_default();
     let has_link = link.starts_with("https://") || !tracker_writes;
     match outcome.status {
