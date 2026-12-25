@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,7 +9,8 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
 use crate::agent::{self, Handlers, Spawn};
 use crate::azure::Scope;
@@ -21,6 +22,7 @@ use crate::projects::{
     AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, WorktreeSetup, refuse,
     run_command,
 };
+use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
 use crate::setup;
 use crate::stages::{self, Stage, Subject, Work};
@@ -56,8 +58,10 @@ pub const TABLES: &str = "
         farmhand INTEGER,
         asking INTEGER,
         interrupted INTEGER,
-        unread_prompt TEXT
-    );";
+        unread_prompt TEXT,
+        place INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the
 /// URL it started under. Runs once every run has the column: a file from before it gets it late.
@@ -100,7 +104,7 @@ pub struct SetupAgain {
     farmhand: Option<i64>,
 }
 
-/// A run with the latest agent of its stage.
+/// A run with the latest agents of its stage.
 struct Run {
     id: i64,
     stage: Stage,
@@ -114,20 +118,46 @@ struct Run {
     number: i64,
     claimed: bool,
     worktree: PathBuf,
-    agent: i64,
+    /// By place. Only a parallel stage has more than one, and never none.
+    agents: Vec<Agent>,
+}
+
+struct Agent {
+    id: i64,
     session_id: String,
+    /// `None` for a script, and for a reviewer that waits for one.
     farmhand: Option<i64>,
 }
 
+/// What the agent at a place of the run's stage is told.
+struct Turn {
+    place: usize,
+    prompt: String,
+    resume: bool,
+}
+
+/// An agent that a paused run needs again.
+struct Again {
+    place: usize,
+    /// In the session of the one before.
+    resume: bool,
+    /// The prompt that the one before never got to.
+    unread: Option<String>,
+}
+
 impl Run {
-    fn asker(&self) -> Asker<'static> {
+    fn asker(&self, agent: i64) -> Asker<'static> {
         Asker {
             project: self.project.id,
             work_item: self.number,
             run: self.id,
             stage: self.stage.name(),
-            agent: self.agent,
+            agent,
         }
+    }
+
+    fn farmhands(&self) -> impl Iterator<Item = i64> {
+        self.agents.iter().filter_map(|agent| agent.farmhand)
     }
 
     fn setup(&self, kind: SetupKind) -> Option<&WorktreeSetup> {
@@ -146,7 +176,7 @@ impl Run {
 /// The dev's Pause or Stop of a run with a live agent.
 pub struct Halt {
     stop: bool,
-    /// Gets the result once the agent has ended and the run is stored.
+    /// Gets the result once every agent has ended and the run is stored.
     done: oneshot::Sender<Result<(), String>>,
 }
 
@@ -167,7 +197,6 @@ pub struct ListedRun {
     id: i64,
     stage: String,
     state: String,
-    agent: i64,
     /// By the dev's Pause or Stop, so a paused run goes on with Resume, not with Retry stage.
     interrupted: bool,
     last_event_at: Option<u64>,
@@ -176,6 +205,7 @@ pub struct ListedRun {
     port: Option<i64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
+    reviewers: usize,
     /// What no agent has read yet, the oldest first.
     feedback: Vec<String>,
 }
@@ -183,15 +213,20 @@ pub struct ListedRun {
 #[derive(Serialize, Clone, PartialEq, Debug)]
 struct ReachedStage {
     stage: String,
-    /// The latest one.
-    agent: i64,
+    /// The latest one at each place.
+    agents: Vec<i64>,
 }
 
-fn next_farmhand(busy: &[BusyFarmhand], freed: &[i64]) -> Option<i64> {
+fn next_farmhands(busy: &[BusyFarmhand], freed: &[i64], count: usize) -> Vec<i64> {
     let last_freed_first = freed.iter().rev().copied();
-    last_freed_first
-        .chain(0..FARMHAND_LIMIT)
-        .find(|number| busy.iter().all(|b| b.farmhand != *number))
+    let mut next = vec![];
+    for number in last_freed_first.chain(0..FARMHAND_LIMIT) {
+        let is_free = busy.iter().all(|b| b.farmhand != number) && !next.contains(&number);
+        if is_free && next.len() < count {
+            next.push(number);
+        }
+    }
+    next
 }
 
 impl AppState {
@@ -205,10 +240,13 @@ impl AppState {
         planting: &BTreeMap<(i64, i64), Planting>,
         setups: &BTreeMap<(i64, i64), SetupAgain>,
     ) -> Vec<BusyFarmhand> {
+        // Only the run's first farmhand fetches the seed. The other reviewers walk straight in.
         let mut busy = self.rows(
             "SELECT DISTINCT a.farmhand, r.project_id, r.work_item,
-                EXISTS (SELECT 1 FROM inbox i WHERE i.run_id = r.id),
-                COALESCE(r.planted, 1)
+                EXISTS (SELECT 1 FROM inbox i JOIN agents q ON q.id = i.agent_id
+                    WHERE q.run_id = r.id AND q.farmhand = a.farmhand),
+                COALESCE(r.planted, 1) AND a.farmhand IS
+                    (SELECT f.farmhand FROM agents f WHERE f.run_id = r.id ORDER BY f.id LIMIT 1)
              FROM agents a JOIN runs r ON r.id = a.run_id
              WHERE r.state NOT IN ('stopped', 'finished') AND a.farmhand IS NOT NULL",
             [],
@@ -285,13 +323,15 @@ impl AppState {
     }
 
     fn free_farmhand(&self, busy: &[BusyFarmhand]) -> Result<i64, Failure> {
+        self.free_farmhands(busy, 1).pop().ok_or_else(all_busy)
+    }
+
+    /// As many as there are, up to `count`.
+    fn free_farmhands(&self, busy: &[BusyFarmhand], count: usize) -> Vec<i64> {
         let mut freed = self.freed_farmhands.lock().unwrap();
-        let farmhand = next_farmhand(busy, &freed).ok_or_else(|| {
-            let message = format!("all {FARMHAND_LIMIT} farmhands are busy");
-            refuse(StatusCode::CONFLICT, message)
-        })?;
-        freed.retain(|f| *f != farmhand);
-        Ok(farmhand)
+        let farmhands = next_farmhands(busy, &freed, count);
+        freed.retain(|f| !farmhands.contains(f));
+        farmhands
     }
 
     /// Turns `run` into its new setup, with what ends that one early.
@@ -336,7 +376,7 @@ impl AppState {
             let db = self.db.lock().unwrap();
             let session_id = new_uuid(&db)?;
             // Without the farmhand: `setups` holds it, and a run that is retried must not count it.
-            add_agent(&db, run.id, Stage::Setup, &session_id, None)?;
+            add_agent(&db, run.id, Stage::Setup, 0, &session_id, None)?;
             Ok((session_id, db.last_insert_rowid()))
         };
         let (session_id, agent) = stored().map_err(not_stored)?;
@@ -350,9 +390,11 @@ impl AppState {
         self.halts.lock().unwrap().insert(run.id, sender);
         let setup = Run {
             stage: Stage::Setup,
-            agent,
-            session_id,
-            farmhand,
+            agents: vec![Agent {
+                id: agent,
+                session_id,
+                farmhand,
+            }],
             ..run
         };
         Ok((setup, commands))
@@ -377,16 +419,20 @@ impl AppState {
     pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
         let reached = self.rows(
             "SELECT a.run_id, a.stage, MAX(a.id) FROM agents a JOIN runs r ON r.id = a.run_id
-             WHERE r.project_id = ?1 GROUP BY a.run_id, a.stage ORDER BY MIN(a.id)",
+             WHERE r.project_id = ?1 GROUP BY a.run_id, a.stage, a.place ORDER BY MIN(a.id)",
             [project_id],
-            |r| {
-                let (stage, agent) = (r.get(1)?, r.get(2)?);
-                Ok((r.get::<_, i64>(0)?, ReachedStage { stage, agent }))
-            },
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?)),
         );
         let mut stages: BTreeMap<i64, Vec<ReachedStage>> = BTreeMap::new();
-        for (run, stage) in reached {
-            stages.entry(run).or_default().push(stage);
+        for (run, stage, agent) in reached {
+            let stages = stages.entry(run).or_default();
+            match stages.iter_mut().find(|reached| reached.stage == stage) {
+                Some(reached) => reached.agents.push(agent),
+                None => stages.push(ReachedStage {
+                    stage,
+                    agents: vec![agent],
+                }),
+            }
         }
         let setups = self.setups.lock().unwrap().clone();
         let unread = self.rows(
@@ -401,33 +447,40 @@ impl AppState {
         }
         let rows = self.rows(
             &format!(
-                "SELECT r.work_item, r.id, r.stage, r.state, MAX(a.id), a.interrupted IS NOT NULL,
+                "SELECT r.work_item, r.id, r.stage, r.state,
+                    EXISTS (SELECT 1 FROM agents i WHERE i.run_id = r.id AND i.stage = r.stage
+                        AND i.interrupted IS NOT NULL
+                        AND i.id = (SELECT MAX(l.id) FROM agents l WHERE l.run_id = i.run_id
+                            AND l.stage = i.stage AND l.place = i.place)),
                     CASE WHEN json_extract(r.settings, '$.worktreeSetup') IS NOT NULL
                         AND r.id = (SELECT MAX(w.id) FROM runs w
                             WHERE w.project_id = r.project_id AND w.tracker_url = r.tracker_url
                                 AND w.work_item = r.work_item AND w.branch IS NOT NULL)
-                        THEN r.port END
-                 FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
-                 WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER}
-                 GROUP BY r.id ORDER BY r.id DESC"
+                        THEN r.port END, r.run_settings
+                 FROM runs r WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER} ORDER BY r.id DESC"
             ),
             [project_id],
             |r| {
                 let id = r.get(1)?;
-                let again = setups.values().find(|setup| setup.run == id);
-                let (stage, state, agent) = match again {
-                    Some(setup) => (Stage::Setup.name().into(), "running".into(), setup.agent),
-                    None => (r.get(2)?, r.get(3)?, r.get(4)?),
+                let (stage, state) = if setups.values().any(|setup| setup.run == id) {
+                    (Stage::Setup.name().into(), "running".into())
+                } else {
+                    (r.get(2)?, r.get(3)?)
                 };
+                let stages = stages.remove(&id).unwrap_or_default();
+                let at_stage = stages.iter().find(|reached| reached.stage == stage);
+                let agents = at_stage.iter().flat_map(|reached| &reached.agents);
+                let last_events = agents
+                    .filter_map(|agent| AgentFiles::of(self, id, *agent).last_event_at().ok());
                 let run = ListedRun {
                     id,
-                    stage,
                     state,
-                    agent,
-                    interrupted: r.get(5)?,
-                    last_event_at: AgentFiles::of(self, id, agent).last_event_at().ok(),
-                    port: r.get(6)?,
-                    stages: stages.remove(&id).unwrap_or_default(),
+                    interrupted: r.get(4)?,
+                    last_event_at: last_events.max(),
+                    port: r.get(5)?,
+                    reviewers: RunSettings::stored(r.get(6)?).reviewer_count(),
+                    stage,
+                    stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
                 };
                 Ok((r.get(0)?, run))
@@ -451,12 +504,11 @@ impl AppState {
         .ok()
     }
 
-    /// The agents that worked on the same stage of the run before this one, the oldest first.
-    // shortcut: takes them all for one line of attempts, until a stage has several agents at once.
+    /// The agents that worked at the same place of the run's stage before this one, the oldest first.
     pub fn earlier_agents(&self, agent: i64) -> Vec<i64> {
         self.rows(
-            "SELECT e.id FROM agents a
-             JOIN agents e ON e.run_id = a.run_id AND e.stage = a.stage AND e.id < a.id
+            "SELECT e.id FROM agents a JOIN agents e ON e.run_id = a.run_id
+                AND e.stage = a.stage AND e.place = a.place AND e.id < a.id
              WHERE a.id = ?1 ORDER BY e.id",
             [agent],
             |r| r.get(0),
@@ -512,13 +564,25 @@ impl AppState {
         )?;
         let run = tx.last_insert_rowid();
         let session_id = new_uuid(&tx)?;
-        add_agent(&tx, run, *stage, &session_id, Some(planting.farmhand))?;
+        add_agent(&tx, run, *stage, 0, &session_id, Some(planting.farmhand))?;
         tx.commit()?;
         Ok(run)
     }
 
-    /// Hands the run on to a fresh agent of `stage`, on the same farmhand.
+    /// Hands the run on to the fresh agents of `stage`. One goes on with the farmhand of the run, and
+    /// the others get those that are free, if any.
     fn enter_stage(&self, run: &Run, stage: Stage) -> Result<Run, String> {
+        let agents = match stage {
+            Stage::Review => run.settings.reviewer_count(),
+            _ => 1,
+        };
+        let kept = run.farmhands().next();
+        // Held to the end, so nobody else takes the same farmhands.
+        let planting = self.planting.lock().unwrap();
+        let busy = self.busy_with(&planting, &self.setups.lock().unwrap());
+        let mut farmhands = vec![kept];
+        farmhands.extend(self.free_farmhands(&busy, agents - 1).into_iter().map(Some));
+        farmhands.resize(agents, None);
         let stored = || {
             let mut db = self.db.lock().unwrap();
             let tx = db.transaction()?;
@@ -526,32 +590,97 @@ impl AppState {
                 "UPDATE runs SET stage = ?1 WHERE id = ?2",
                 params![stage.name(), run.id],
             )?;
-            let session_id = new_uuid(&tx)?;
-            add_agent(&tx, run.id, stage, &session_id, run.farmhand)?;
+            tx.execute(
+                "UPDATE agents SET farmhand = NULL WHERE run_id = ?1 AND farmhand != ?2",
+                params![run.id, kept],
+            )?;
+            for (place, farmhand) in farmhands.into_iter().enumerate() {
+                let session_id = new_uuid(&tx)?;
+                add_agent(&tx, run.id, stage, place, &session_id, farmhand)?;
+            }
             tx.commit()
         };
         stored().map_err(|e: rusqlite::Error| format!("could not store the next stage: {e}"))?;
+        let done_with = run.farmhands().filter(|farmhand| Some(*farmhand) != kept);
+        self.freed_farmhands.lock().unwrap().extend(done_with);
         self.run(run.id)
             .ok_or_else(|| "could not read the stored run".into())
     }
 
-    /// The outcome of the stage before the one the run is in.
+    /// Gives an agent the farmhand that the reviewer before it is done with.
+    fn hand_over(&self, farmhand: Option<i64>, agent: i64) -> rusqlite::Result<()> {
+        let sql = "UPDATE agents SET farmhand = ?1 WHERE id = ?2";
+        self.db
+            .lock()
+            .unwrap()
+            .execute(sql, params![farmhand, agent])?;
+        Ok(())
+    }
+
+    fn outcome_of(&self, run: i64, agent: i64) -> Option<Outcome> {
+        let outcome = std::fs::read(AgentFiles::of(self, run, agent).outcome);
+        serde_json::from_slice(&outcome.ok()?).ok()
+    }
+
+    /// The outcome of the last stage before the one the run is in, Review and Judge left out.
     fn previous_outcome(&self, run: &Run) -> Option<Outcome> {
         if run.stage == Stage::Setup {
             return None;
         }
         let agent = self.db.lock().unwrap().query_row(
-            "SELECT id FROM agents WHERE run_id = ?1 AND stage NOT IN (?2, 'setup')
-             ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM agents WHERE run_id = ?1
+                AND stage NOT IN (?2, 'setup', 'review', 'judge') ORDER BY id DESC LIMIT 1",
             params![run.id, run.stage.name()],
             |r| r.get(0),
         );
-        let outcome = std::fs::read(AgentFiles::of(self, run.id, agent.ok()?).outcome);
-        serde_json::from_slice(&outcome.ok()?).ok()
+        self.outcome_of(run.id, agent.ok()?)
+    }
+
+    /// Read from the outcome files, which hold the parked findings too.
+    fn review_of(&self, run: &Run) -> Review {
+        let outcomes = |stage: Stage| -> Vec<Option<Outcome>> {
+            let latest = self.latest_agents(run.id, stage).into_iter();
+            latest
+                .map(|agent| self.outcome_of(run.id, agent.id))
+                .collect()
+        };
+        let reviews = outcomes(Stage::Review);
+        let left = reviews.iter().flatten();
+        let done = left.filter(|o| o.status == Status::Done).count();
+        let findings = |outcomes: Vec<Option<Outcome>>| -> Vec<Finding> {
+            let outcomes = outcomes.into_iter().flatten();
+            outcomes.flat_map(|outcome| outcome.findings).collect()
+        };
+        // A Retry stage leaves several Fix agents, each with its own results. The latest wins.
+        let fixers = "SELECT id FROM agents WHERE run_id = ?1 AND stage = 'fix' ORDER BY id DESC";
+        let fixers = self.rows(fixers, [run.id], |r| r.get(0)).into_iter();
+        let fixes = fixers.filter_map(|agent| self.outcome_of(run.id, agent));
+        Review {
+            reviewers: run.settings.reviewer_count(),
+            failed: reviews.len() - done,
+            found: findings(reviews),
+            judged: findings(outcomes(Stage::Judge)),
+            fixes: fixes.flat_map(|outcome| outcome.fixes).collect(),
+        }
+    }
+
+    fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
+        self.rows(
+            "SELECT MAX(id), session_id, farmhand FROM agents WHERE run_id = ?1 AND stage = ?2
+             GROUP BY place ORDER BY place",
+            params![run, stage.name()],
+            |r| {
+                Ok(Agent {
+                    id: r.get(0)?,
+                    session_id: r.get(1)?,
+                    farmhand: r.get(2)?,
+                })
+            },
+        )
     }
 
     fn run(&self, id: i64) -> Option<Run> {
-        type Row = (i64, String, i64, bool, i64, String, Option<i64>);
+        type Row = (i64, String, i64, bool);
         type OfTheRun = (
             Stage,
             Option<String>,
@@ -561,21 +690,24 @@ impl AppState {
         );
         type Clone = (Option<String>, Option<String>);
         let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
-            "SELECT r.project_id, r.tracker_url, r.work_item, r.claimed, a.id, a.session_id,
-                a.farmhand, r.stage, r.branch, r.settings, r.clone_path, r.repo_url,
-                r.run_settings, r.port
-             FROM runs r JOIN agents a ON a.run_id = r.id AND a.stage = r.stage
-             WHERE r.id = ?1 ORDER BY a.id DESC LIMIT 1",
+            "SELECT project_id, tracker_url, work_item, claimed, stage, branch, settings,
+                run_settings, port, clone_path, repo_url
+             FROM runs WHERE id = ?1",
             [id],
             |r| {
-                let stage = stage_in(r, 7)?;
-                let of_the_run = (stage, r.get(8)?, r.get(9)?, r.get(12)?, r.get(13)?);
-                Ok((r.try_into()?, of_the_run, (r.get(10)?, r.get(11)?)))
+                let row = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+                let stage = stage_in(r, 4)?;
+                let of_the_run = (stage, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?);
+                Ok((row, of_the_run, (r.get(9)?, r.get(10)?)))
             },
         );
         let (row, of_the_run, (clone_path, repo_url)) = row.ok()?;
         let (stage, branch, settings, run_settings, port) = of_the_run;
-        let (project, tracker_url, number, claimed, agent, session_id, farmhand) = row;
+        let (project, tracker_url, number, claimed) = row;
+        let agents = self.latest_agents(id, stage);
+        if agents.is_empty() {
+            return None;
+        }
         let mut project = self.project(project)?;
         // The run stays with the tracker it started under, whatever the project reads now.
         project.tracker_url = tracker_url;
@@ -597,9 +729,7 @@ impl AppState {
             project,
             number,
             claimed,
-            agent,
-            session_id,
-            farmhand,
+            agents,
         })
     }
 
@@ -619,9 +749,25 @@ impl AppState {
         self.run(*last.first()?)
     }
 
-    /// Gives a paused run its next agent, on a free farmhand. Returns whether that agent resumes the
-    /// session of the one before and the prompt that one never got to.
-    fn start_retry(&self, run: &Run) -> Result<(bool, Option<String>), Failure> {
+    /// The places of the run's stage that a Resume or a Retry stage works on again.
+    fn unfinished(&self, run: &Run) -> Vec<usize> {
+        let every = 0..run.agents.len();
+        let is_done = |place: &usize| {
+            let outcome = self.outcome_of(run.id, run.agents[*place].id);
+            outcome.is_some_and(|outcome| outcome.status == Status::Done)
+        };
+        let left: Vec<_> = every.clone().filter(|place| !is_done(place)).collect();
+        // The run can also be paused because its next stage could not be stored.
+        if left.is_empty() {
+            every.collect()
+        } else {
+            left
+        }
+    }
+
+    /// Gives a paused run its next agents, on free farmhands: at least one, and the rest wait.
+    fn start_retry(&self, run: &Run) -> Result<Vec<Again>, Failure> {
+        let unfinished = self.unfinished(run);
         let planting = self.planting.lock().unwrap();
         let setups = self.setups.lock().unwrap();
         if setups.contains_key(&(run.project.id, run.number)) {
@@ -634,29 +780,43 @@ impl AppState {
             return Err(not_now());
         }
         // A refusal rolls back, so the run stays paused.
-        let farmhand = self.free_farmhand(&busy)?;
+        let farmhands = self.free_farmhands(&busy, unfinished.len());
+        if farmhands.is_empty() {
+            return Err(all_busy());
+        }
+        let mut farmhands = farmhands.into_iter();
         let stored = || {
-            // An agent that was interrupted or asking had not failed. A session holds something once
-            // one of its agents began, and an agent shares it only with those it resumed.
-            let sql =
-                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
-                    OR EXISTS (SELECT 1 FROM agents e
-                        WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
-                 FROM agents a WHERE id = ?1";
-            let (resume, unread): (bool, Option<String>) =
-                tx.query_row(sql, [run.agent], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let resume = resume && run.stage != Stage::Setup;
-            let session_id = if resume {
-                run.session_id.clone()
-            } else {
-                new_uuid(&tx)?
-            };
-            add_agent(&tx, run.id, run.stage, &session_id, Some(farmhand))?;
-            // This farmhand fetches no seed.
+            let mut started = vec![];
+            for place in unfinished {
+                let before = &run.agents[place];
+                // An agent that was interrupted or asking had not failed. A session holds something
+                // once one of its agents began, and an agent shares it only with those it resumed.
+                let sql =
+                    "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
+                        OR EXISTS (SELECT 1 FROM agents e
+                            WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+                     FROM agents a WHERE id = ?1";
+                let (resume, unread): (bool, Option<String>) =
+                    tx.query_row(sql, [before.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let resume = resume && run.stage != Stage::Setup;
+                let session_id = if resume {
+                    before.session_id.clone()
+                } else {
+                    new_uuid(&tx)?
+                };
+                let farmhand = farmhands.next();
+                add_agent(&tx, run.id, run.stage, place, &session_id, farmhand)?;
+                started.push(Again {
+                    place,
+                    resume,
+                    unread,
+                });
+            }
+            // These farmhands fetch no seed.
             tx.execute("UPDATE runs SET planted = 0 WHERE id = ?1", [run.id])?;
             inbox::delete_notices_of(&tx, run.id)?;
             tx.commit()?;
-            Ok((resume, unread))
+            Ok(started)
         };
         stored().map_err(not_stored)
     }
@@ -677,10 +837,11 @@ impl AppState {
         tx.execute("UPDATE runs SET state = 'paused' WHERE id = ?1", [run.id])?;
         tx.execute(PAUSED_HOLD_NO_FARMHAND, [])?;
         if let Some((reason, body)) = notice {
-            inbox::insert_notice(&tx, &run.asker(), reason.name(), body)?;
+            let asker = run.asker(run.agents[0].id);
+            inbox::insert_notice(&tx, &asker, reason.name(), body)?;
         }
         tx.commit()?;
-        self.freed_farmhands.lock().unwrap().extend(run.farmhand);
+        self.freed_farmhands.lock().unwrap().extend(run.farmhands());
         Ok(())
     }
 
@@ -694,10 +855,11 @@ impl AppState {
         )?;
         inbox::delete_notices_of(&tx, run.id)?;
         if let Some(summary) = summary {
-            inbox::insert_notice(&tx, &run.asker(), RUN_FINISHED, summary)?;
+            let asker = run.asker(run.agents[0].id);
+            inbox::insert_notice(&tx, &asker, RUN_FINISHED, summary)?;
         }
         tx.commit()?;
-        self.freed_farmhands.lock().unwrap().extend(run.farmhand);
+        self.freed_farmhands.lock().unwrap().extend(run.farmhands());
         Ok(())
     }
 
@@ -726,12 +888,14 @@ fn add_agent(
     db: &Connection,
     run: i64,
     stage: Stage,
+    place: usize,
     session_id: &str,
     farmhand: Option<i64>,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO agents (run_id, stage, session_id, farmhand) VALUES (?1, ?2, ?3, ?4)",
-        params![run, stage.name(), session_id, farmhand],
+        "INSERT INTO agents (run_id, stage, place, session_id, farmhand)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![run, stage.name(), place as i64, session_id, farmhand],
     )?;
     Ok(())
 }
@@ -903,8 +1067,8 @@ async fn start_run(
         poll::refresh(&state, project_id);
         result.map(|run| {
             let id = run.id;
-            let prompt = stage_prompt(&state, &run);
-            launch(&state, run, prompt, false);
+            let turns = first_turns(&state, &run);
+            launch(&state, run, turns);
             Json(json!({"run": id}))
         })
     });
@@ -1039,7 +1203,17 @@ async fn branch_name(project: &Project, item: &WorkItem) -> Result<String, Strin
     ))
 }
 
-fn stage_prompt(state: &AppState, run: &Run) -> String {
+/// Of a stage that nobody worked on yet.
+fn first_turns(state: &AppState, run: &Run) -> Vec<Turn> {
+    let turn = |place| Turn {
+        place,
+        prompt: stage_prompt(state, run, place),
+        resume: false,
+    };
+    (0..run.agents.len()).map(turn).collect()
+}
+
+fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
     let subject = Subject {
         tracker: &run.tracker,
         number: run.number,
@@ -1059,42 +1233,137 @@ fn stage_prompt(state: &AppState, run: &Run) -> String {
         skill: run.skill(),
         continues: state.continues_a_run(run),
         previous: state.previous_outcome(run).as_ref(),
+        review: &state.review_of(run),
+        reviewer: place + 1,
     }
     .prompt();
     prompt + &instructions
 }
 
-/// Starts the run's latest agent in the background.
-fn launch(state: &Arc<AppState>, run: Run, prompt: String, resume: bool) {
+/// Starts the turns in the background, and the stages after them.
+fn launch(state: &Arc<AppState>, run: Run, turns: Vec<Turn>) {
     let (sender, commands) = mpsc::unbounded_channel();
     state.halts.lock().unwrap().insert(run.id, sender);
-    tokio::spawn(run_stages(state.clone(), run, prompt, resume, commands));
+    tokio::spawn(run_stages(state.clone(), run, turns, commands));
 }
 
-async fn next_halt(commands: &mut mpsc::UnboundedReceiver<Halt>, halts: &mut Vec<Halt>) {
-    match commands.recv().await {
-        Some(halt) => halts.push(halt),
-        None => std::future::pending().await,
+/// Runs all turns at once, as far as they have farmhands. Each other one takes over the farmhand of
+/// a turn that ended. A halt reaches every live agent and lands in `halts`.
+async fn run_stage(
+    state: &Arc<AppState>,
+    run: &Arc<Run>,
+    turns: Vec<Turn>,
+    commands: &mut mpsc::UnboundedReceiver<Halt>,
+    halts: &mut Vec<Halt>,
+) -> Outcome {
+    // The run got here with a place left out only if that one is done.
+    let done_before = turns.len() < run.agents.len();
+    let (halt, halted) = watch::channel(false);
+    let mut at_work = JoinSet::new();
+    let start = |at_work: &mut JoinSet<_>, turn: Turn, farmhand: Option<i64>| {
+        let (state, run, mut halted) = (state.clone(), run.clone(), halted.clone());
+        at_work.spawn(async move {
+            let on_halt = async {
+                if halted.wait_for(|halted| *halted).await.is_err() {
+                    std::future::pending().await
+                }
+            };
+            (farmhand, run_agent(&state, &run, &turn, on_halt).await)
+        });
+    };
+    let mut waiting = VecDeque::new();
+    for turn in turns {
+        let farmhand = run.agents[turn.place].farmhand;
+        // The script of a setup needs none.
+        if farmhand.is_some() || run.stage == Stage::Setup {
+            start(&mut at_work, turn, farmhand);
+        } else {
+            waiting.push_back(turn);
+        }
+    }
+    let mut outcomes = vec![];
+    loop {
+        let ended = tokio::select! {
+            ended = at_work.join_next() => ended,
+            Some(command) = commands.recv() => {
+                halts.push(command);
+                halt.send_replace(true);
+                continue;
+            }
+        };
+        let Some(ended) = ended else { break };
+        let (farmhand, outcome) =
+            ended.unwrap_or_else(|e| (None, failed(format!("the agent's task ended: {e}"))));
+        outcomes.push(outcome);
+        if !halts.is_empty() {
+            continue;
+        }
+        if let Some(turn) = waiting.pop_front() {
+            let agent = run.agents[turn.place].id;
+            if let Err(e) = state.hand_over(farmhand, agent) {
+                eprintln!("could not store the farmhand of agent {agent}: {e}");
+            }
+            start(&mut at_work, turn, farmhand);
+            poll::refresh(state, run.project.id);
+        }
+    }
+    for turn in waiting {
+        outcomes.push(paused_before_it_began(state, run, &turn));
+    }
+    stage_outcome(outcomes, done_before)
+}
+
+fn paused_before_it_began(state: &AppState, run: &Run, turn: &Turn) -> Outcome {
+    match state.set_interrupted(run.agents[turn.place].id, Some(&turn.prompt)) {
+        Ok(()) => Outcome::new(Status::Interrupted, "Paused before it began."),
+        Err(e) => failed(format!("could not store the pause: {e}")),
     }
 }
 
-/// Runs the latest agent and then the stages after it, until one does not end done or the dev
-/// halts the run.
+/// One agent that got done is enough. `done_before` is whether one did ahead of a Resume.
+fn stage_outcome(mut outcomes: Vec<Outcome>, done_before: bool) -> Outcome {
+    let place_of = |status| outcomes.iter().position(|o: &Outcome| o.status == status);
+    let decides = place_of(Status::Interrupted).or(place_of(Status::Done));
+    if let Some(place) = decides {
+        return outcomes.swap_remove(place);
+    }
+    if done_before {
+        return Outcome::new(Status::Done, "An earlier agent of the stage got done.");
+    }
+    if outcomes.len() == 1 {
+        return outcomes.remove(0);
+    }
+    let first = outcomes[0].status;
+    let status = if outcomes.iter().all(|outcome| outcome.status == first) {
+        first
+    } else {
+        Status::Failed
+    };
+    let summaries: Vec<_> = outcomes
+        .iter()
+        .map(|o| format!("- {}", o.summary))
+        .collect();
+    let summary = format!("Every reviewer failed:\n{}", summaries.join("\n"));
+    Outcome::new(status, summary)
+}
+
+/// Runs the turns and then the stages after them, until one does not end done or the dev halts the
+/// run.
 async fn run_stages(
     state: Arc<AppState>,
-    mut run: Run,
-    mut prompt: String,
-    mut resume: bool,
+    run: Run,
+    mut turns: Vec<Turn>,
     mut commands: mpsc::UnboundedReceiver<Halt>,
 ) {
+    let mut run = Arc::new(run);
     let mut halts = vec![];
     let outcome = loop {
-        let on_halt = next_halt(&mut commands, &mut halts);
-        let outcome = run_agent(&state, &run, &prompt, resume, on_halt).await;
+        let outcome = run_stage(&state, &run, turns, &mut commands, &mut halts).await;
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        let next = run.stage.next().filter(|_| outcome.status == Status::Done);
+        let next = run.stage.next(&state.review_of(&run));
+        let next = next.filter(|_| outcome.status == Status::Done);
         let Some(next) = next.filter(|_| !halts.iter().any(|h| h.stop)) else {
             break outcome;
         };
@@ -1102,18 +1371,14 @@ async fn run_stages(
             reread(&state, &run).await;
         }
         run = match state.enter_stage(&run, next) {
-            Ok(run) => run,
+            Ok(run) => Arc::new(run),
             Err(e) => break failed(e),
         };
-        prompt = stage_prompt(&state, &run);
-        resume = false;
+        turns = first_turns(&state, &run);
         if !halts.is_empty() {
             // The Pause came as the stage before ended, so Resume starts this one.
-            let interrupted = Outcome::new(Status::Interrupted, "Paused before it began.");
-            if let Err(e) = state.set_interrupted(run.agent, Some(&prompt)) {
-                break failed(format!("could not store the pause: {e}"));
-            }
-            break interrupted;
+            let pause = |turn| paused_before_it_began(&state, &run, turn);
+            break stage_outcome(turns.iter().map(pause).collect(), false);
         }
         poll::refresh(&state, run.project.id);
     };
@@ -1144,7 +1409,7 @@ async fn run_stages(
                         "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
                     );
                     // The prompt of a retry reads it from here.
-                    let file = AgentFiles::of(&state, run.id, run.agent).outcome;
+                    let file = AgentFiles::of(&state, run.id, run.agents[0].id).outcome;
                     if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
                         eprintln!("could not write the outcome of run {}: {e}", run.id);
                     }
@@ -1206,7 +1471,7 @@ async fn has_ready_tag(run: &Run) -> Result<bool, String> {
     Ok(item.is_some_and(|i| !i.ready_tags().is_empty()))
 }
 
-/// Ends the live agent of a run and waits until the run is stored. `None` when no agent is live.
+/// Ends the live agents of a run and waits until the run is stored. `None` when no agent is live.
 async fn halt(state: &AppState, run: i64, stop: bool) -> Option<Result<(), String>> {
     let (done, ended) = oneshot::channel();
     // Sent under the lock, so the run's task finds it if it has just taken its own entry away.
@@ -1222,6 +1487,11 @@ async fn halt(state: &AppState, run: i64, stop: bool) -> Option<Result<(), Strin
 
 fn not_now() -> Failure {
     let message = "The run is not paused, and no agent of it is live";
+    refuse(StatusCode::CONFLICT, message)
+}
+
+fn all_busy() -> Failure {
+    let message = format!("all {FARMHAND_LIMIT} farmhands are busy");
     refuse(StatusCode::CONFLICT, message)
 }
 
@@ -1290,22 +1560,29 @@ pub async fn retry(
     Json(Retry { note }): Json<Retry>,
 ) -> Result<Json<Value>, Failure> {
     let before = run_or_404(&state, id)?;
-    let (resume, unread) = state.start_retry(&before)?;
+    let again = state.start_retry(&before)?;
     let run = run_or_404(&state, id)?;
-    let mut prompt = if let Some(unread) = unread {
-        unread
-    } else if resume {
-        "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
-    } else {
-        let files = AgentFiles::of(&state, id, before.agent);
-        let outcome = std::fs::read_to_string(files.outcome).unwrap_or_default();
-        stage_prompt(&state, &run) + &stages::retry(&outcome)
+    let turn = |again: Again| {
+        let mut prompt = if let Some(unread) = again.unread {
+            unread
+        } else if again.resume {
+            "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
+        } else {
+            let ended = state.outcome_of(id, before.agents[again.place].id);
+            stage_prompt(&state, &run, again.place) + &stages::retry(ended)
+        };
+        if !note.trim().is_empty() {
+            prompt += &format!("\n\nThe dev's note:\n{}\n", note.trim());
+        }
+        Turn {
+            place: again.place,
+            prompt,
+            resume: again.resume,
+        }
     };
-    if !note.trim().is_empty() {
-        prompt += &format!("\n\nThe dev's note:\n{}\n", note.trim());
-    }
+    let turns = again.into_iter().map(turn).collect();
     let project = run.project.id;
-    launch(&state, run, prompt, resume);
+    launch(&state, run, turns);
     poll::refresh(&state, project);
     Ok(Json(json!({})))
 }
@@ -1332,10 +1609,10 @@ async fn run_setup_again(
     setup: Run,
     mut commands: mpsc::UnboundedReceiver<Halt>,
 ) {
+    let setup = Arc::new(setup);
     let mut halts = vec![];
-    let prompt = stage_prompt(&state, &setup);
-    let on_halt = next_halt(&mut commands, &mut halts);
-    let outcome = run_agent(&state, &setup, &prompt, false, on_halt).await;
+    let turns = first_turns(&state, &setup);
+    let outcome = run_stage(&state, &setup, turns, &mut commands, &mut halts).await;
     state.halts.lock().unwrap().remove(&setup.id);
     while let Ok(halt) = commands.try_recv() {
         halts.push(halt);
@@ -1343,7 +1620,8 @@ async fn run_setup_again(
     if !matches!(outcome.status, Status::Done | Status::Interrupted) {
         let db = state.db.lock().unwrap();
         let body = &outcome.summary;
-        if let Err(e) = inbox::insert_notice(&db, &setup.asker(), SETUP_FAILED, body) {
+        let asker = setup.asker(setup.agents[0].id);
+        if let Err(e) = inbox::insert_notice(&db, &asker, SETUP_FAILED, body) {
             eprintln!("could not store the failed setup of run {}: {e}", setup.id);
         }
     }
@@ -1357,7 +1635,9 @@ async fn run_setup_again(
     };
     let of = (setup.project.id, setup.number);
     state.setups.lock().unwrap().remove(&of);
-    state.freed_farmhands.lock().unwrap().extend(setup.farmhand);
+    let mut freed = state.freed_farmhands.lock().unwrap();
+    freed.extend(setup.farmhands());
+    drop(freed);
     poll::refresh(&state, setup.project.id);
     for halt in halts {
         let _ = halt.done.send(result.clone());
@@ -1371,8 +1651,14 @@ fn failed(summary: String) -> Outcome {
 /// Reads the outcome file that the agent of a writing stage has to leave.
 fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, String> {
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
-    let outcome: Outcome = serde_json::from_slice(&written)
-        .map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let outcome = serde_json::from_slice(&written).and_then(|mut written: Value| {
+        // Only the read-only stages have findings. The agent may use the name for something else.
+        if let Some(fields) = written.as_object_mut() {
+            fields.remove("findings");
+        }
+        serde_json::from_value::<Outcome>(written)
+    });
+    let outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
     let link = outcome.pull_request.as_deref().unwrap_or_default();
     let has_link = link.starts_with("https://") || !tracker_writes;
     match outcome.status {
@@ -1388,11 +1674,15 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
 async fn run_agent(
     state: &AppState,
     run: &Run,
-    prompt: &str,
-    resume: bool,
+    turn: &Turn,
     halt: impl Future<Output = ()>,
 ) -> Outcome {
-    let agent = run.agent;
+    let (prompt, resume) = (turn.prompt.as_str(), turn.resume);
+    let Agent {
+        id: agent,
+        ref session_id,
+        ..
+    } = run.agents[turn.place];
     let line = AtomicU64::new(0);
     let (began, halted) = (AtomicBool::new(false), AtomicBool::new(false));
     let halt = async {
@@ -1405,8 +1695,7 @@ async fn run_agent(
         }
     };
     let drop_read_feedback = || {
-        // A setup reads none: the feedback is for the agents that do the work.
-        if run.stage != Stage::Setup
+        if run.stage.takes_feedback()
             && let Err(e) = state.drop_read_feedback(run.id)
         {
             eprintln!("could not drop the read feedback of run {}: {e}", run.id);
@@ -1443,16 +1732,19 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         let writes = tracker_writes::are_on();
-        let (queued, feedback) = if run.stage == Stage::Setup {
-            (Vec::new(), mpsc::unbounded_channel().1)
-        } else {
+        let (queued, feedback) = if run.stage.takes_feedback() {
             state
                 .listen_for_feedback(run.id)
                 .map_err(|e| format!("could not read the stored feedback: {e}"))?
+        } else {
+            (Vec::new(), mpsc::unbounded_channel().1)
         };
         let mut prompt = stages::with_feedback(prompt, &queued);
         if !run.stage.is_read_only() {
             prompt += &stages::outcome_request(run.stage, &files.report);
+        }
+        if run.stage == Stage::Review {
+            prompt = stages::without_review_options(&prompt);
         }
         match (writes, resume) {
             (false, _) => prompt += &format!("\n{}", stages::writes_off(run.stage, &run.tracker)),
@@ -1470,7 +1762,7 @@ async fn run_agent(
                 group: run.settings.group_of(run.stage),
                 worktree: &run.worktree,
                 run_folder: &files.folder,
-                session_id: &run.session_id,
+                session_id,
                 resume,
                 tracker_writes: writes,
                 environment: &run.project.settings.environment_variables,
@@ -1485,7 +1777,7 @@ async fn run_agent(
                 .set_agent_process(agent, pid, &started)
                 .map_err(|e| format!("could not store the agent's process: {e}"))?;
         }
-        let asker = run.asker();
+        let asker = run.asker(agent);
         let ask = |asking| {
             begin();
             state
@@ -1528,6 +1820,13 @@ async fn run_agent(
             let _ = child.kill().await;
         }
         match result? {
+            Some(judged) if run.stage == Stage::Judge && judged.status == Status::Done => {
+                let lost = judged.findings.is_empty() && !state.review_of(run).found.is_empty();
+                if lost || !are_judged(&judged.findings) {
+                    return Err("the Judge left findings out or unchecked".into());
+                }
+                Ok(judged)
+            }
             Some(outcome) => Ok(outcome),
             None if halted.load(Ordering::Relaxed) && !files.report.exists() => {
                 Ok(Outcome::interrupted())
@@ -1574,10 +1873,29 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(next_farmhand(&[], &[]), Some(0));
-        assert_eq!(next_farmhand(&busy(0..3), &[]), Some(3));
-        assert_eq!(next_farmhand(&busy(0..3), &[7, 5]), Some(5));
-        assert_eq!(next_farmhand(&busy(0..12), &[]), None);
+        assert_eq!(next_farmhands(&[], &[], 1), [0]);
+        assert_eq!(next_farmhands(&busy(0..3), &[], 1), [3]);
+        assert_eq!(next_farmhands(&busy(0..3), &[7, 5], 1), [5]);
+        assert_eq!(next_farmhands(&busy(0..3), &[7, 5, 7], 4), [7, 5, 3, 4]);
+        assert_eq!(next_farmhands(&busy(0..10), &[], 3), [10, 11]);
+        assert!(next_farmhands(&busy(0..12), &[], 1).is_empty());
+    }
+
+    #[test]
+    fn one_reviewer_that_got_done_is_enough() {
+        use Status::{Blocked, Done, Failed, Interrupted};
+        let of = |statuses: &[Status], done_before| {
+            let outcomes = statuses.iter().map(|s| Outcome::new(*s, s.name()));
+            stage_outcome(outcomes.collect(), done_before)
+        };
+        assert_eq!(of(&[Failed, Done, Blocked], false).status, Done);
+        assert_eq!(of(&[Done, Interrupted], false).status, Interrupted);
+        assert_eq!(of(&[Failed, Failed], true).status, Done);
+        assert_eq!(of(&[Blocked, Blocked], false).status, Blocked);
+        let mixed = of(&[Failed, Blocked], false);
+        assert_eq!(mixed.status, Failed);
+        assert_eq!(mixed.summary, "Every reviewer failed:\n- failed\n- blocked");
+        assert_eq!(of(&[Blocked], false).summary, "blocked");
     }
 
     #[test]

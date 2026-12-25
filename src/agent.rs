@@ -12,6 +12,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::feedback::Message;
 use crate::projects::Variable;
+use crate::review::Verdict;
 use crate::run_settings::Group;
 use crate::stages::Stage;
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
@@ -151,17 +152,33 @@ const TRACKER_WRITE_COMMANDS: [&str; 41] = [
     "gh pr update-branch *",
 ];
 
-fn outcome_schema() -> String {
-    json!({
-        "type": "object",
-        "properties": {
-            "status": {"type": "string", "enum": [Status::Done, Status::Blocked, Status::Failed]},
-            "summary": {"type": "string"},
-        },
-        "required": ["status", "summary"],
-        "additionalProperties": false,
-    })
-    .to_string()
+fn outcome_schema(stage: Stage) -> String {
+    let closed = |properties: Value| {
+        let required: Vec<_> = properties
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.keys())
+            .collect();
+        json!({"type": "object", "required": required, "properties": properties,
+            "additionalProperties": false})
+    };
+    let text = json!({"type": "string"});
+    let mut properties = json!({
+        "status": {"type": "string", "enum": [Status::Done, Status::Blocked, Status::Failed]},
+        "summary": text,
+    });
+    if matches!(stage, Stage::Review | Stage::Judge) {
+        let mut finding = json!({"title": text, "file": text, "body": text,
+            "line": {"type": ["integer", "null"], "minimum": 1}});
+        if stage == Stage::Judge {
+            finding["score"] = json!({"type": "integer", "minimum": 0, "maximum": 100});
+            finding["verdict"] = json!({"type": "string",
+                "enum": [Verdict::Confirmed, Verdict::Refuted, Verdict::Unchecked]});
+            finding["reason"] = text;
+        }
+        properties["findings"] = json!({"type": "array", "items": closed(finding)});
+    }
+    closed(properties).to_string()
 }
 
 pub struct Spawn<'a> {
@@ -215,7 +232,7 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
         command.args(["--effort", effort.name()]);
     }
     if read_only {
-        command.args(["--json-schema", &outcome_schema()]);
+        command.args(["--json-schema", &outcome_schema(of.stage)]);
     } else {
         command.arg("--add-dir").arg(of.run_folder);
     }

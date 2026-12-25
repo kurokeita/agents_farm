@@ -1,5 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+use crate::review::{Finding, FixResult};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +35,25 @@ pub struct Outcome {
     /// Of the Draft PR stage.
     #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
+    /// Of the Review and Judge stages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    /// Of the Fix stage.
+    #[serde(
+        default,
+        deserialize_with = "readable_fixes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub fixes: Vec<FixResult>,
+}
+
+/// The agent writes them without a schema. A bad entry must not fail a stage that did its work.
+fn readable_fixes<'de, D: Deserializer<'de>>(fixes: D) -> Result<Vec<FixResult>, D::Error> {
+    let fixes = Value::deserialize(fixes)?;
+    let fixes = fixes.as_array().into_iter().flatten();
+    Ok(fixes
+        .filter_map(|fix| FixResult::deserialize(fix).ok())
+        .collect())
 }
 
 impl Outcome {
@@ -41,6 +62,8 @@ impl Outcome {
             status,
             summary: summary.into(),
             pull_request: None,
+            findings: vec![],
+            fixes: vec![],
         }
     }
 
@@ -308,7 +331,7 @@ mod tests {
         assert_eq!(
             seen,
             [
-                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify",
+                "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify, code-review",
                 "user message",
                 "call Read",
                 "result, error false",

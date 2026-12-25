@@ -289,6 +289,13 @@ test("a farmhand stays through a stage change while others join and leave", () =
 	expect(isWalking(fewer, 1, 40.1)).toBe(true);
 });
 
+test("the most reviewers a run can have each get a place of their own", () => {
+	const busy = ids(5).map((farmhand) => ({ farmhand, waitingOnDev: true }));
+	const scene = nextScene(null, farm([40], busy), 0);
+	const places = ids(5).map((id) => JSON.stringify(place(scene, id, 1)));
+	expect(new Set(places).size).toBe(5);
+});
+
 test("a farmhand that waits stands still on its plot until its run goes on", () => {
 	const works = nextScene(null, farm([40], [{}]), 0);
 	const waits = nextScene(works, farm([40], [{ waitingOnDev: true }]), 33);
