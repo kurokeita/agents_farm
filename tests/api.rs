@@ -6495,39 +6495,77 @@ async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
     assert!(!farm.worktree().exists());
 }
 
-#[tokio::test]
-async fn a_submodule_goes_with_a_clean_worktree_but_not_with_a_commit_of_its_own() {
+/// A drafted run whose pushed branch has the submodule `library`.
+async fn drafted_with_a_submodule() -> TriageFarm {
     let library = tempfile::tempdir().unwrap();
     git(library.path(), &["init", "-q", "-b", "main"]);
-    let commit = ["commit", "-q", "--allow-empty", "-m"];
-    git(library.path(), &[&commit[..], &["library"]].concat());
-    let drafted = async || {
-        let farm = TriageFarm::drafted(json!({})).await;
-        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
-        let from = library.path().to_str().unwrap();
-        git(&farm.worktree(), &[&add[..], &[from, "library"]].concat());
-        git(&farm.worktree(), &["commit", "-q", "-m", "with a library"]);
-        git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
-        farm
+    git(library.path(), &COMMIT_IN_LIBRARY);
+    let farm = TriageFarm::drafted(json!({})).await;
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    let from = library.path().to_str().unwrap();
+    git(&farm.worktree(), &[&add[..], &[from, "library"]].concat());
+    git(&farm.worktree(), &["commit", "-q", "-m", "with a library"]);
+    git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+    farm
+}
+
+const COMMIT_IN_LIBRARY: [&str; 5] = ["commit", "-q", "--allow-empty", "-m", "only here"];
+
+fn commit_on_a_side_branch(library: &Path) {
+    git(library, &["checkout", "-q", "-b", "side"]);
+    git(library, &COMMIT_IN_LIBRARY);
+    git(library, &["checkout", "-q", "main"]);
+}
+
+#[tokio::test]
+async fn a_submodule_goes_with_a_clean_worktree() {
+    let farm = drafted_with_a_submodule().await;
+    farm.squash_merge(json!({}));
+    wait_for(|| !farm.worktree().exists()).await;
+    farm.inbox_of(0).await;
+}
+
+/// What `work` leaves in the submodule keeps the worktree, and the Notice names it as `named`.
+async fn a_submodule_keeps_its_worktree(work: impl Fn(&Path), named: &str) {
+    let farm = drafted_with_a_submodule().await;
+    work(&farm.worktree().join("library"));
+    farm.squash_merge(json!({}));
+    let notice = farm.teardown_notice().await;
+    assert!(notice["body"].as_str().unwrap().contains(named), "{notice}");
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_submodule_with_a_commit_of_its_own_keeps_the_worktree() {
+    a_submodule_keeps_its_worktree(commit_on_a_side_branch, "only here").await;
+}
+
+#[tokio::test]
+async fn a_commit_in_a_submodule_that_is_not_checked_out_keeps_the_worktree() {
+    let work = |library: &Path| {
+        commit_on_a_side_branch(library);
+        let worktree = library.parent().unwrap();
+        git(worktree, &["submodule", "--quiet", "deinit", "library"]);
     };
+    a_submodule_keeps_its_worktree(work, "only here").await;
+}
 
-    let clean = drafted().await;
-    clean.squash_merge(json!({}));
-    wait_for(|| !clean.worktree().exists()).await;
-    clean.inbox_of(0).await;
+#[tokio::test]
+async fn a_stash_in_a_submodule_keeps_the_worktree() {
+    let work = |library: &Path| {
+        std::fs::write(library.join("notes.md"), "mine").unwrap();
+        git(library, &["stash", "-q", "--include-untracked"]);
+    };
+    a_submodule_keeps_its_worktree(work, "WIP on main").await;
+}
 
-    let unsaved = drafted().await;
-    let submodule = unsaved.worktree().join("library");
-    git(&submodule, &["checkout", "-q", "-b", "side"]);
-    git(&submodule, &[&commit[..], &["only here"]].concat());
-    git(&submodule, &["checkout", "-q", "main"]);
-    unsaved.squash_merge(json!({}));
-    let notice = unsaved.teardown_notice().await;
-    assert!(
-        notice["body"].as_str().unwrap().contains("only here"),
-        "{notice}"
-    );
-    assert!(submodule.exists());
+#[tokio::test]
+async fn a_file_that_git_settings_hide_in_a_submodule_keeps_the_worktree() {
+    let work = |library: &Path| {
+        git(library, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(library.join("notes.md"), "mine").unwrap();
+    };
+    a_submodule_keeps_its_worktree(work, "library: ?? notes.md").await;
 }
 
 #[tokio::test]

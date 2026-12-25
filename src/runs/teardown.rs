@@ -2,6 +2,7 @@
 //! click.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -372,7 +373,10 @@ async fn remove(run: &Run, asked: bool) -> Result<(), String> {
     let path = run.worktree.to_string_lossy();
     let mut remove = vec!["worktree", "remove"];
     // Without force git refuses work that came after the check, but also every submodule.
-    if asked || run.worktree.join(".gitmodules").exists() {
+    if asked
+        || run.worktree.join(".gitmodules").exists()
+        || kept_submodules(&path).await.is_ok_and(|kept| kept.exists())
+    {
         remove.push("--force");
     }
     remove.push(&path);
@@ -404,12 +408,7 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     if !is_worktree(&run.worktree).await {
         return Err(format!("{worktree} is not a git worktree"));
     }
-    let lines = |text: String| text.lines().map(String::from).collect();
-    // Whatever the dev's own git settings hide.
-    let mut status = vec!["-C", &worktree, "status", "--porcelain"];
-    status.extend(["--untracked-files=normal", "--ignore-submodules=none"]);
-    let uncommitted = lines(run_command("git", &status).await?);
-
+    let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
     let clone = &run.project.clone_path;
     let branch = format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default());
     let on_remote = ["-C", clone, "ls-remote", "origin", "HEAD", &branch];
@@ -429,16 +428,70 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let mut log = vec!["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
     log.extend(["HEAD", &branch, "--not"]);
     log.extend(saved);
-    let mut commits: Vec<String> = lines(run_command("git", &log).await?);
-    // A submodule's clone is part of the worktree, so its local branches go too.
-    let log = "git log --format='%h %s' HEAD --branches --not --remotes";
-    let mut submodules = vec!["-C", &worktree, "submodule", "--quiet", "foreach"];
-    submodules.extend(["--recursive", log]);
-    commits.extend(lines(run_command("git", &submodules).await?));
+    let mut commits = lines(run_command("git", &log).await?);
+    for repository in submodule_repositories(&worktree).await? {
+        let repository = repository.to_string_lossy();
+        // The checkout that the repository names may be gone.
+        let mut log = vec!["--git-dir", &repository, "--work-tree", &repository, "log"];
+        log.extend(["--format=%h %s", "HEAD", "--exclude=refs/tags/*", "--all"]);
+        log.extend(["--not", "--remotes"]);
+        commits.extend(lines(run_command("git", &log).await?));
+    }
+
+    // Last, so that work which came during the calls to the remote counts. The options show what
+    // the dev's own git settings hide.
+    let status = "status --porcelain --untracked-files=normal --ignore-submodules=none";
+    let mut own = vec!["-C", &worktree];
+    own.extend(status.split(' '));
+    let mut uncommitted = lines(run_command("git", &own).await?);
+    let in_submodule = format!(
+        "changed=$(git {status}) || exit
+        test -z \"$changed\" || printf '%s\\n' \"$changed\" | sed \"s|^|$displaypath: |\""
+    );
+    uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
     Ok(Unsaved {
         uncommitted,
         commits,
     })
+}
+
+async fn in_submodules(worktree: &str, script: &str) -> Result<String, String> {
+    let each = ["submodule", "--quiet", "foreach", "--recursive", script];
+    run_command("git", &[&["-C", worktree], &each[..]].concat()).await
+}
+
+/// All that go with the worktree, with their local branches and stashes. Git keeps the repository
+/// of a submodule that is no longer checked out.
+async fn submodule_repositories(worktree: &str) -> Result<BTreeSet<PathBuf>, String> {
+    let checked_out = in_submodules(worktree, "git rev-parse --absolute-git-dir").await?;
+    let mut found = checked_out.lines().map(PathBuf::from).collect();
+    let kept = kept_submodules(worktree).await?;
+    repositories_in(&kept, &mut found)
+        .map_err(|e| format!("could not read {}: {e}", kept.display()))?;
+    Ok(found)
+}
+
+async fn kept_submodules(worktree: &str) -> Result<PathBuf, String> {
+    let find = ["rev-parse", "--path-format=absolute", "--git-path"];
+    let find = [&["-C", worktree], &find[..], &["modules"]].concat();
+    let folder = run_command("git", &find).await?;
+    Ok(folder.trim_end().into())
+}
+
+fn repositories_in(folder: &Path, found: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.join("HEAD").is_file() {
+            repositories_in(&path.join("modules"), found)?;
+            found.insert(path);
+        } else {
+            repositories_in(&path, found)?;
+        }
+    }
+    Ok(())
 }
 
 /// What the dev would lose with a Tear down right now.
