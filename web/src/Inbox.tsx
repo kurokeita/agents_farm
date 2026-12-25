@@ -206,7 +206,7 @@ export function InboxPanel({
 					{pinned ? "Unpin" : "Pin"}
 				</Button>
 				<Button
-					className="pixel-button close"
+					className="pixel-button tiny close"
 					aria-label="Close the inbox"
 					onClick={onClose}
 				>

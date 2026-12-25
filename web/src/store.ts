@@ -181,6 +181,18 @@ export type Snapshot = {
 	trackerWrites: boolean;
 	runDefaults: RunDefaults;
 	tabTitlePrefix: string;
+	hideOthers: boolean;
+	/** The saved ones, by project. */
+	filters: Record<string, Partial<Record<FilteredPanel, Filter>>>;
+};
+
+export type FilteredPanel = "seed-bag" | "warehouse";
+
+export type Filter = {
+	tags: string[];
+	match: "or" | "and";
+	/** Any part of the work item id. */
+	id: string;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -193,7 +205,11 @@ type FarmState = Snapshot & {
 	paneTab: PaneTab;
 	/** Unsent answers by inbox entry, so they outlive the panel or tab they were made in. */
 	drafts: Record<number, Draft>;
+	/** Shown until they are saved, so a snapshot in between undoes none. By `project/panel`. */
+	unsavedFilters: Record<string, UnsavedFilter | undefined>;
 };
+
+export type UnsavedFilter = { filter: Filter; error?: string };
 
 export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
@@ -206,10 +222,13 @@ export const useFarm = create<FarmState>(() => ({
 		doing: { model: "sonnet", effort: null },
 	},
 	tabTitlePrefix: "Agents Farm",
+	hideOthers: false,
+	filters: {},
 	live: false,
 	path: location.pathname,
 	paneTab: "overview",
 	drafts: {},
+	unsavedFilters: {},
 }));
 
 export const saveDraft = (entry: number, draft: Draft) =>

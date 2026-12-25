@@ -36,6 +36,9 @@ beforeEach(() => {
 		inbox: [],
 		runDefaults,
 		tabTitlePrefix: "Agents Farm",
+		hideOthers: false,
+		filters: {},
+		unsavedFilters: {},
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -875,8 +878,10 @@ test("the seed bag groups not-started work items and marks others' read-only", (
 	expect(group("Needs-info")).toHaveTextContent("#2 Item 2");
 	expect(group("Ready-for-human")).toHaveTextContent("#3 Item 3");
 	expect(group("Ready-for-agent")).toHaveTextContent("#4 Item 4");
-	expect(group("Ready-for-agent")).toHaveTextContent("Not yours to plant");
-	expect(group("New")).not.toHaveTextContent("Not yours to plant");
+	expect(group("Ready-for-agent")).toHaveTextContent(
+		"Read-only · assigned to someone",
+	);
+	expect(group("New")).not.toHaveTextContent("Read-only");
 	for (const absent of ["Item 5", "Item 6", "Item 7"]) {
 		expect(bag).not.toHaveTextContent(absent);
 	}
@@ -1072,13 +1077,246 @@ test("the warehouse lists Done work items, newest first, linked to the tracker",
 		screen.getByRole("dialog", { name: /^Warehouse/ }),
 	).getAllByRole("listitem");
 	expect(rows.map((r) => r.textContent)).toEqual([
-		"📦 #9 · done · read-only Item 9",
+		"📦 #9 · done Item 9Read-only · assigned to someone",
 		"📦 #3 · done Item 3",
 	]);
 	expect(within(rows[1]).getByRole("link")).toHaveAttribute(
 		"href",
 		"https://github.com/acme/widgets/issues/3",
 	);
+});
+
+test("others' work items take no command, and Hide others' items takes only them out of both panels", () => {
+	polled([
+		workItem(1, "new"),
+		workItem(2, "ready-for-agent", "mine"),
+		workItem(3, "new", "other"),
+		workItem(4, "done"),
+		workItem(5, "done", "other"),
+	]);
+	fireEvent.click(toolbarButton("Seed bag · 3"));
+	const bag = within(screen.getByRole("dialog", { name: /^Seed bag · 3 / }));
+	const row = bag.getByText("Item 3").closest("li") as HTMLElement;
+	expect(
+		within(row)
+			.getAllByRole("button")
+			.map((b) => b.textContent),
+	).toEqual(["Item 3"]);
+
+	act(() => useFarm.setState({ hideOthers: true }));
+
+	expect(row).not.toBeInTheDocument();
+	expect(bag.getByText("Item 1")).toBeVisible();
+	expect(bag.getByText("Item 2")).toBeVisible();
+	fireEvent.click(bag.getByRole("button", { name: "Close the bag" }));
+	expect(toolbarButton("Seed bag · 2")).toBeVisible();
+	fireEvent.click(toolbarButton("Warehouse · 1"));
+	const warehouse = screen.getByRole("dialog", { name: /^Warehouse · 1 / });
+	expect(within(warehouse).getAllByRole("listitem")).toHaveLength(1);
+	expect(warehouse).toHaveTextContent("Item 4");
+});
+
+const tagged = (number: number, ...labels: string[]) => ({
+	...workItem(number, "done"),
+	labels,
+});
+
+function openWarehouse(...items: WorkItem[]) {
+	polled(items);
+	fireEvent.click(toolbarButton(`Warehouse · ${items.length}`));
+	return screen.getByRole("dialog", { name: /^Warehouse/ });
+}
+
+const rowsOf = (panel: HTMLElement) =>
+	[...panel.querySelectorAll(".card-title")].map((title) => title.textContent);
+
+async function toggleTags(...tags: string[]) {
+	const trigger = screen.getByRole("combobox", { name: "Tags" });
+	fireEvent.click(trigger);
+	for (const tag of tags) {
+		const option = await screen.findByRole("option", { name: tag });
+		fireEvent.pointerDown(option);
+		fireEvent.click(option);
+	}
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(screen.queryAllByRole("option")).toEqual([]));
+}
+
+test("the tag filter takes any of its tags, or all of them once it is switched to and", async () => {
+	stubFetch(200, {});
+	const warehouse = openWarehouse(
+		tagged(1, "bug"),
+		tagged(2, "bug", "ui"),
+		tagged(3, "ui"),
+		tagged(4),
+	);
+	expect(warehouse).not.toHaveTextContent("Filtered");
+
+	await toggleTags("bug", "ui");
+	expect(rowsOf(warehouse)).toEqual(["Item 3", "Item 2", "Item 1"]);
+	expect(warehouse).toHaveTextContent("Filtered: 3 of 4 shown");
+
+	await choose("Match", "and (all of them)");
+	expect(rowsOf(warehouse)).toEqual(["Item 2"]);
+	fireEvent.click(screen.getByRole("button", { name: "Close the warehouse" }));
+	expect(toolbarButton("Warehouse · 4")).toBeVisible();
+});
+
+test("the tag filter offers the tags of its own panel without the triage tags", async () => {
+	polled([
+		{ ...workItem(1, "needs-info"), labels: ["ui", "needs-info", "api"] },
+		{ ...workItem(2, "new"), labels: ["ui", "needs-triage"] },
+		tagged(3, "released"),
+	]);
+	fireEvent.click(toolbarButton("Seed bag · 2"));
+	fireEvent.click(screen.getByRole("combobox", { name: "Tags" }));
+	const offered = await screen.findAllByRole("option");
+	expect(offered.map((option) => option.textContent)).toEqual(["api", "ui"]);
+});
+
+test("the id filter matches any part of the id, together with the tags, and one button clears both", async () => {
+	stubFetch(200, {});
+	const warehouse = openWarehouse(
+		tagged(12, "bug"),
+		tagged(312, "ui"),
+		tagged(125, "ui"),
+		tagged(7, "ui"),
+	);
+	fill("Work item id", "#12");
+	expect(screen.getByLabelText("Work item id")).toHaveValue("12");
+	expect(rowsOf(warehouse)).toEqual(["Item 312", "Item 125", "Item 12"]);
+
+	await toggleTags("ui");
+	expect(rowsOf(warehouse)).toEqual(["Item 312", "Item 125"]);
+
+	const clear = screen.getByRole("button", { name: "Clear filters" });
+	act(() => clear.focus());
+	fireEvent.click(clear);
+	expect(rowsOf(warehouse)).toHaveLength(4);
+	expect(warehouse).not.toHaveTextContent("Filtered");
+	expect(screen.getByLabelText("Work item id")).toHaveValue("");
+	expect(screen.getByRole("combobox", { name: "Tags" })).toHaveTextContent(
+		"No tags chosen",
+	);
+	expect(warehouse).toHaveFocus();
+	const cleared = { tags: [], match: "or", id: "" };
+	await waitFor(() =>
+		expect(useFarm.getState().filters["1"]?.warehouse).toEqual(cleared),
+	);
+});
+
+test("a saved filter is on when its own panel opens, with a tag that no work item carries any more", async () => {
+	stubFetch(200, {});
+	const filters = {
+		"1": { warehouse: { tags: ["gone"], match: "or" as const, id: "" } },
+		"2": { "seed-bag": { tags: [], match: "or" as const, id: "9" } },
+	};
+	useFarm.setState({ filters });
+	polled([workItem(1, "new"), tagged(2, "bug")]);
+	fireEvent.click(toolbarButton("Seed bag · 1"));
+	const bag = screen.getByRole("dialog", { name: /^Seed bag/ });
+	expect(rowsOf(bag)).toEqual(["Item 1"]);
+	fireEvent.click(within(bag).getByRole("button", { name: "Close the bag" }));
+
+	fireEvent.click(toolbarButton("Warehouse · 1"));
+	const warehouse = screen.getByRole("dialog", { name: /^Warehouse/ });
+	expect(rowsOf(warehouse)).toEqual([]);
+	expect(warehouse).toHaveTextContent("Filtered: 0 of 1 shown");
+	expect(screen.getByRole("combobox", { name: "Tags" })).toHaveTextContent(
+		"gone",
+	);
+
+	await toggleTags("gone");
+	expect(rowsOf(warehouse)).toEqual(["Item 2"]);
+});
+
+test("each change of a filter is one save, typing waits for a pause, and a snapshot in between undoes nothing", async () => {
+	const fetchMock = stubFetch(200, {});
+	const warehouse = openWarehouse(tagged(12, "bug"), tagged(7, "bug"));
+	const saves = () =>
+		fetchMock.mock.calls.map((call) => {
+			const [url, init] = call as unknown as [string, RequestInit];
+			return [url, init.method, JSON.parse(init.body as string)];
+		});
+	const route = "/api/projects/1/filters/warehouse";
+
+	fill("Work item id", "1");
+	fill("Work item id", "12");
+	act(() => useFarm.setState({ filters: {} }));
+	expect(rowsOf(warehouse)).toEqual(["Item 12"]);
+	expect(fetchMock).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: "Close the warehouse" }));
+
+	const typed = { tags: [], match: "or", id: "12" };
+	await waitFor(() => expect(saves()).toEqual([[route, "PUT", typed]]));
+	await waitFor(() =>
+		expect(useFarm.getState().filters["1"]?.warehouse).toEqual(typed),
+	);
+
+	fireEvent.click(toolbarButton("Warehouse · 2"));
+	await toggleTags("bug");
+	const both = { ...typed, tags: ["bug"] };
+	await waitFor(() =>
+		expect(saves()).toEqual([
+			[route, "PUT", typed],
+			[route, "PUT", both],
+		]),
+	);
+});
+
+test("a filter that is not saved stays on and says why, also after a look at another project", async () => {
+	stubFetch(500, { error: "not saved: disk full" });
+	openWarehouse(tagged(12), tagged(7));
+	const warehouse = () => screen.getByRole("dialog", { name: /^Warehouse/ });
+	fill("Work item id", "12");
+	const why = "Saving the filter failed. not saved: disk full";
+	expect(await within(warehouse()).findByRole("alert")).toHaveTextContent(why);
+	expect(rowsOf(warehouse())).toEqual(["Item 12"]);
+
+	const { polls } = farm();
+	act(() =>
+		useFarm.setState({
+			farm: {
+				...farm(),
+				projects: [widgets, gadgets],
+				polls: { "2": polls[1] },
+			},
+			path: "/projects/2",
+		}),
+	);
+	expect(rowsOf(warehouse())).toEqual(["Item 12", "Item 7"]);
+	expect(warehouse()).not.toHaveTextContent(why);
+
+	act(() =>
+		useFarm.setState({ farm: { ...farm(), polls }, path: "/projects/1" }),
+	);
+	expect(rowsOf(warehouse())).toEqual(["Item 12"]);
+	expect(warehouse()).toHaveTextContent(why);
+});
+
+test("a tag that no work item carries keeps its option, and so the focus, once it is unticked", async () => {
+	stubFetch(200, {});
+	const gone = { tags: ["gone"], match: "or" as const, id: "" };
+	useFarm.setState({ filters: { "1": { warehouse: gone } } });
+	openWarehouse(tagged(1));
+	fireEvent.click(screen.getByRole("combobox", { name: "Tags" }));
+	const option = await screen.findByRole("option", { name: "gone" });
+	expect(option).toHaveAttribute("aria-selected", "true");
+
+	fireEvent.pointerDown(option);
+	fireEvent.click(option);
+
+	expect(option).toBeInTheDocument();
+	expect(option).toHaveAttribute("aria-selected", "false");
+});
+
+test("Edit project does not take the place of the seed bag", () => {
+	const complaint = vi.spyOn(console, "error").mockReturnValue();
+	polled([workItem(1, "new")]);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(screen.getByRole("dialog", { name: /Edit/ })).toBeVisible();
+	expect(complaint).not.toHaveBeenCalled();
+	complaint.mockRestore();
 });
 
 test("clicking the barn opens the warehouse", () => {
@@ -1193,6 +1431,35 @@ test("the Farmhands pane saves the tab title prefix, and the title shows what th
 		body: { tabTitlePrefix: " My Farm " },
 	});
 	expect(document.title).toBe("My Farm ● Widgets");
+});
+
+test("the Farmhands pane saves Hide others' items by itself, and stays open when only that fails", async () => {
+	const fetchMock = stubFetch(200, {});
+	polled([workItem(1, "new", "other")]);
+	fireEvent.click(toolbarButton("Farmhands"));
+	const pane = screen.getByRole("dialog", { name: "Farmhands" });
+	const hide = screen.getByRole("checkbox", { name: "Hide others' items" });
+	expect(hide).not.toBeChecked();
+	fireEvent.click(hide);
+
+	fetchMock.mockImplementation(async (url) =>
+		url === "/api/hide-others"
+			? Response.json({ error: "not saved: disk full" }, { status: 500 })
+			: Response.json({}),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+	expect(hide).toBeChecked();
+	expect(useFarm.getState().hideOthers).toBe(false);
+
+	fetchMock.mockImplementation(async () => Response.json({}));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	expect(sentTo(fetchMock, "/api/hide-others")).toEqual({
+		method: "PUT",
+		body: { hideOthers: true },
+	});
+	expect(toolbarButton("Seed bag · 0")).toBeVisible();
 });
 
 test("the Farmhands pane opens only once the factory's run defaults are known", () => {

@@ -301,6 +301,10 @@ textarea.pixel-input {
 	border-radius: 0;
 }
 
+.field > :is(.pixel-button, input) {
+	min-height: 38px;
+}
+
 .pixel-input:focus-visible,
 .pixel-option[data-highlighted] {
 	outline: 3px dashed var(--ink);
@@ -331,6 +335,7 @@ textarea.pixel-input {
 
 .form-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 12px;
 	justify-content: flex-end;
 	margin-top: 8px;
@@ -340,6 +345,12 @@ textarea.pixel-input {
 	flex: 1;
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+
+@media (max-width: 385px) {
+	.remove-project {
+		flex-basis: 100%;
+	}
 }
 
 .remove-project small {
@@ -408,6 +419,42 @@ textarea.pixel-input {
 .panel {
 	max-height: 80vh;
 	overflow-y: auto;
+}
+
+.filters,
+.filtered {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+.filters .field {
+	flex: 1;
+	min-width: 140px;
+}
+
+.filters :is(.pixel-button, .pixel-input) {
+	height: 44px;
+}
+
+.chosen-tags {
+	display: -webkit-box;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.filtered {
+	align-items: center;
+}
+
+.tag-options {
+	max-width: 90vw;
+	max-height: var(--available-height);
+	overflow-y: auto;
+	overflow-wrap: anywhere;
 }
 
 .unsaved {
@@ -550,6 +597,10 @@ textarea.pixel-input {
 	padding: 5px 6px;
 	font-size: 8px;
 	box-shadow: 2px 2px 0 var(--ink);
+}
+
+.filtered .pixel-button.tiny {
+	margin: 0;
 }
 
 .pane-backdrop {

@@ -26,7 +26,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const active = useFarm(activeProject);
 	const poll = useFarm((s) => (active ? s.farm.polls[active.id] : undefined));
 	const farmhands = useFarm((s) => s.farm.farmhands);
-	const items = poll?.workItems ?? [];
+	const hideOthers = useFarm((s) => s.hideOthers);
+	const items = (poll?.workItems ?? []).filter(
+		(w) => !hideOthers || w.owner !== "other",
+	);
 	const inPane = useFarm(workItemInPane);
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
@@ -250,7 +253,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				</footer>
 			</main>
 			<SeedBag
-				key={active?.id}
+				key={`seed-bag-${active?.id}`}
 				project={active}
 				error={commandError}
 				onError={setCommandError}
@@ -262,6 +265,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				onOpenItem={openItem}
 			/>
 			<Warehouse
+				key={`warehouse-${active?.id}`}
+				project={active}
 				focusItem={lastOpened}
 				open={shownPanel === "warehouse"}
 				onClose={() => setPanel(null)}

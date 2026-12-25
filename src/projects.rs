@@ -17,6 +17,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::azure::{self, Board, Scope};
 use crate::branch;
 use crate::feedback::{self, Message};
+use crate::filters;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
@@ -78,6 +79,8 @@ impl AppState {
             .expect("create run defaults table");
         db.execute_batch(tab_title::TABLE)
             .expect("create tab title table");
+        db.execute_batch(filters::TABLES)
+            .expect("create filter tables");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -213,6 +216,8 @@ impl AppState {
             "trackerWrites": tracker_writes::are_on(),
             "runDefaults": self.run_defaults(),
             "tabTitlePrefix": self.tab_title_prefix(),
+            "hideOthers": self.hides_others(),
+            "filters": self.filters(),
         })
         .to_string()
     }

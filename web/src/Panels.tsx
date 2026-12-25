@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
+import { FilterBar, useFilter } from "./Filters";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { MoveMenu } from "./MoveMenu";
@@ -35,6 +36,7 @@ export const isSeed = (item: WorkItem) =>
 
 type OpenItem = (number: number) => void;
 type PanelProps = {
+	project: Project | undefined;
 	open: boolean;
 	onClose: () => void;
 	items: WorkItem[];
@@ -114,6 +116,9 @@ function Card({
 			>
 				{item.title}
 			</Button>
+			{item.owner === "other" && (
+				<small>Read-only · assigned to {item.assignees.join(", ")}</small>
+			)}
 			{children}
 		</li>
 	);
@@ -128,12 +133,12 @@ export function SeedBag({
 	onMove,
 	...props
 }: PanelProps & {
-	project: Project | undefined;
 	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
 	onMove: (number: number, action: MoveAction) => void;
 }) {
+	const filtering = useFilter(project?.id, "seed-bag", items.filter(isSeed));
 	const [asking, setAsking] = useState<WorkItem>();
 	if (asking && !props.open) setAsking(undefined);
 
@@ -151,15 +156,16 @@ export function SeedBag({
 	return (
 		<Panel
 			icon="🌰"
-			title={`Seed bag · ${items.filter(isSeed).length} items not planted yet`}
+			title={`Seed bag · ${filtering.items.length} items not planted yet`}
 			close="Close the bag"
 			className="seed-bag"
 			{...props}
 		>
 			<FormError error={error} />
+			<FilterBar {...filtering} />
 			<div className="seed-groups">
 				{SEED_GROUPS.map(({ state, label, plant }) => {
-					const seeds = items.filter((w) => w.state === state);
+					const seeds = filtering.shown.filter((w) => w.state === state);
 					return (
 						<section key={state} aria-label={label} className="seed-group">
 							<h3>
@@ -168,9 +174,6 @@ export function SeedBag({
 							<ul className="cards">
 								{seeds.map((seed) => (
 									<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
-										{seed.owner === "other" && (
-											<small>Not yours to plant</small>
-										)}
 										{seed.pending && <small>Writing to tracker…</small>}
 										{seed.owner !== "other" && !seed.pending && (
 											<span ref={passFocusOn} className="card-actions">
@@ -210,10 +213,16 @@ export function SeedBag({
 	);
 }
 
-export function Warehouse({ items, onOpenItem, ...props }: PanelProps) {
+export function Warehouse({
+	project,
+	items,
+	onOpenItem,
+	...props
+}: PanelProps) {
 	const done = items
 		.filter((w) => w.state === "done")
 		.sort((a, b) => b.number - a.number);
+	const filtering = useFilter(project?.id, "warehouse", done);
 	return (
 		<Panel
 			icon="🏚"
@@ -222,14 +231,15 @@ export function Warehouse({ items, onOpenItem, ...props }: PanelProps) {
 			className="warehouse"
 			{...props}
 		>
+			<FilterBar {...filtering} />
 			<ul className="cards">
-				{done.map((w) => (
+				{filtering.shown.map((w) => (
 					<Card
 						key={w.number}
 						item={w}
 						onOpenItem={onOpenItem}
 						icon="📦"
-						note={w.owner === "other" ? " · done · read-only" : " · done"}
+						note=" · done"
 					/>
 				))}
 			</ul>
