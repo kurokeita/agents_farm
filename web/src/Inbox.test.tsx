@@ -576,7 +576,7 @@ class FakeNotification {
 function stubNotifications(answer: NotificationPermission = "granted") {
 	Object.assign(FakeNotification, { permission: "default", answer, shown: [] });
 	vi.stubGlobal("Notification", FakeNotification);
-	return vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+	return vi.spyOn(document, "hasFocus").mockReturnValue(false);
 }
 
 const notifySwitch = () =>
@@ -588,11 +588,11 @@ async function flipSwitch() {
 }
 
 async function showSwitchedOn(...inbox: InboxEntry[]) {
-	const hidden = stubNotifications();
+	const hasFocus = stubNotifications();
 	show(inbox);
 	openInbox(inbox.length);
 	await flipSwitch();
-	return hidden;
+	return hasFocus;
 }
 
 const arrive = (...inbox: InboxEntry[]) =>
@@ -601,7 +601,7 @@ const arrive = (...inbox: InboxEntry[]) =>
 const shown = () =>
 	FakeNotification.shown.map(({ title, options }) => [title, options]);
 
-test("a new entry notifies a hidden tab once the switch is on, and only a new one", async () => {
+test("a new entry notifies a page without the focus once the switch is on, and only a new one", async () => {
 	stubNotifications();
 	show([farewell]);
 	openInbox(1);
@@ -617,11 +617,11 @@ test("a new entry notifies a hidden tab once the switch is on, and only a new on
 	]);
 });
 
-test("a new entry does not notify while the tab is visible, nor once it is hidden", async () => {
-	const hidden = await showSwitchedOn();
-	hidden.mockReturnValue(false);
+test("a new entry does not notify while the page has the focus, nor once it loses it", async () => {
+	const hasFocus = await showSwitchedOn();
+	hasFocus.mockReturnValue(true);
 	arrive(farewell);
-	hidden.mockReturnValue(true);
+	hasFocus.mockReturnValue(false);
 	arrive(farewell);
 	expect(shown()).toEqual([]);
 });

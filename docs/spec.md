@@ -1578,7 +1578,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 ### Desktop notifications
 
 - Desktop notifications use the browser's Notification API.
-- Every new entry of any kind notifies, only while the tab is hidden.
+- Every new entry of any kind notifies, unless the page has the keyboard focus. So one also arrives while the tab shows on a second monitor, or behind another app.
 - Nothing arrives when the tab is closed.
 - A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
 - One on/off switch sits in the inbox panel header. It is off by default and remembered in the browser.
