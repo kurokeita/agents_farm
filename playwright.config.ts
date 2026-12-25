@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const onRelease = ["release.spec.ts", "transcript.spec.ts"];
+const onRelease = ["release.spec.ts", "transcript.spec.ts", "journeys.spec.ts"];
 
 export default defineConfig({
 	testDir: "e2e",
