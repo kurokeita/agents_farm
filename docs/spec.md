@@ -1392,7 +1392,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - **After Stop:** a new run on the same work item starts in the kept worktree on the kept branch.
 - Uncommitted changes stay for the agent to judge, as with Retry stage.
-- Setup does not run again. The one exception is a setup that never finished: the new run runs it, with the entry the project has by then, so a wrong entry can be corrected.
+- Setup does not run again, with two exceptions: a setup that never finished, and a worktree that a teardown script or skill left behind, since the app's data may be gone. The new run then runs the entry the project has by then, so a wrong entry can be corrected.
 - An existing draft pull request stays the run's pull request. Draft PR pushes to it and opens no second one.
 - **Worktree gone** (deleted by hand, or torn down): the host cuts a new worktree on the existing branch, the local one or else the remote one, and runs the project's setup again.
 - **Another folder at its path**, one that git does not know as a worktree or that no stored run accounts for: the run start is refused and names the folder. The host removes nothing there, since it may hold work.

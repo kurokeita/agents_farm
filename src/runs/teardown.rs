@@ -121,6 +121,13 @@ impl AppState {
         }
     }
 
+    /// Whether a teardown came after the run's last setup, so the app's data may be gone.
+    pub(super) fn is_partly_torn_down(&self, run: i64) -> bool {
+        let last = "SELECT stage = 'teardown' FROM agents
+             WHERE run_id = ?1 AND stage IN ('setup', 'teardown') ORDER BY id DESC LIMIT 1";
+        self.rows(last, [run], |r| r.get(0)).first() == Some(&true)
+    }
+
     /// Keeps every run and every other chore away from the worktree until `end_chore`.
     fn claim_worktree(&self, run: &Run) -> Result<(), Failure> {
         let (project, number) = (run.project.id, run.number);

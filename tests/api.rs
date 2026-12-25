@@ -6318,6 +6318,23 @@ async fn a_restart_ends_the_teardown_script_that_was_under_way() {
 }
 
 #[tokio::test]
+async fn a_run_after_a_failed_teardown_sets_its_worktree_up_again() {
+    let farm = TriageFarm::stopped().await;
+    let entries = json!({
+        "worktreeSetup": script_running(SETUP),
+        "worktreeTeardown": script_running("exit 1"),
+    });
+    assert_eq!(farm.save_settings(entries).await.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.teardown_notice().await;
+
+    let run = farm.work_again().await;
+
+    assert_eq!(run["stages"][0]["stage"], "setup");
+    assert_eq!(farm.setups().len(), 2);
+}
+
+#[tokio::test]
 async fn a_teardown_skill_runs_unasked_on_a_farmhand_of_the_doing_group() {
     let skill = json!({"worktreeTeardown": {"kind": "skill", "name": SETUP_SKILL}});
     let farm = TriageFarm::drafted(skill).await;

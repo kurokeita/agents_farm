@@ -992,7 +992,8 @@ async fn prepare_run(
     }
     let in_kept = earlier.as_ref().filter(|_| kept);
     // One whose setup never got done is set up as the project has it now: the old way may be broken.
-    let set_up = in_kept.is_some_and(|run| run.stage != Stage::Setup);
+    let set_up =
+        in_kept.is_some_and(|run| run.stage != Stage::Setup && !state.is_partly_torn_down(run.id));
     if let Some(Run { project: of, .. }) = in_kept {
         project.clone_path.clone_from(&of.clone_path);
         project.repo_url.clone_from(&of.repo_url);
