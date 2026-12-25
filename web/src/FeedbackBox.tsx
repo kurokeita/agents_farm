@@ -31,9 +31,9 @@ export function FeedbackBox({
 	const [error, setError] = useState<string>();
 	const unreadLabel = useId();
 	const blocked = busy || !draft.trim();
-	/** A setup reads no feedback, so it waits as on a paused run. */
-	const state =
-		run.state === "running" && run.stage === "setup" ? "paused" : run.state;
+	/** These read no feedback, so it waits as on a paused run. */
+	const readsNone = run.stage === "setup" || run.stage === "review";
+	const state = run.state === "running" && readsNone ? "paused" : run.state;
 
 	async function send(now: boolean) {
 		if (blocked) return;

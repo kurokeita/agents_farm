@@ -130,6 +130,10 @@ impl RunSettings {
         }
     }
 
+    pub fn reviewer_count(&self) -> usize {
+        self.chosen.reviewer_count.into()
+    }
+
     pub fn group_of(&self, stage: Stage) -> Group {
         if stage.judges() {
             self.chosen.judging

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::review::{Finding, FixResult};
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -33,6 +35,12 @@ pub struct Outcome {
     /// Of the Draft PR stage.
     #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
+    /// Of the Review and Judge stages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    /// Of the Fix stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<FixResult>,
 }
 
 impl Outcome {
@@ -41,6 +49,8 @@ impl Outcome {
             status,
             summary: summary.into(),
             pull_request: None,
+            findings: vec![],
+            fixes: vec![],
         }
     }
 

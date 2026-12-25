@@ -48,10 +48,10 @@ pub struct AppState {
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
-    /// Ends the live agent of a run, by run.
+    /// Ends the live agents of a run, by run.
     pub halts: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Halt>>>,
     /// Takes the dev's feedback to the live agent of a run, by run.
-    // shortcut: one agent per run, until a stage has several agents at once.
+    // shortcut: one agent per run, so none in Review, until feedback names the agent it is for.
     pub listeners: Mutex<BTreeMap<i64, mpsc::UnboundedSender<Message>>>,
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
@@ -95,6 +95,9 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN run_settings TEXT", []);
         // And for one from before worktrees had a port.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN port INTEGER", []);
+        // And for one from before a stage had several agents.
+        let place = "ALTER TABLE agents ADD COLUMN place INTEGER NOT NULL DEFAULT 0";
+        let _ = db.execute(place, []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,

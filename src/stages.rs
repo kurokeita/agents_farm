@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
+use serde_json::{Value, json};
+
 use crate::agent::PORT_VARIABLE;
 use crate::azure::{self, Board};
 use crate::poll::Tracker;
 use crate::projects::host_and_path;
+use crate::review::{CHECK_FROM, FIX_FROM, Finding, Review};
 use crate::stream::Outcome;
 use crate::work_items::State;
 
@@ -18,17 +21,23 @@ pub enum Stage {
     Verify,
     Implement,
     Simplify,
+    Review,
+    Judge,
+    Fix,
     DraftPr,
     Summary,
 }
 
 impl Stage {
-    const ALL: [Stage; 7] = [
+    const ALL: [Stage; 10] = [
         Stage::Triage,
         Stage::Setup,
         Stage::Verify,
         Stage::Implement,
         Stage::Simplify,
+        Stage::Review,
+        Stage::Judge,
+        Stage::Fix,
         Stage::DraftPr,
         Stage::Summary,
     ];
@@ -40,6 +49,9 @@ impl Stage {
             Stage::Verify => "verify",
             Stage::Implement => "implement",
             Stage::Simplify => "simplify",
+            Stage::Review => "review",
+            Stage::Judge => "judge",
+            Stage::Fix => "fix",
             Stage::DraftPr => "draft-pr",
             Stage::Summary => "summary",
         }
@@ -49,13 +61,16 @@ impl Stage {
         Stage::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// `None` ends the run.
-    pub fn next(self) -> Option<Stage> {
+    /// `None` ends the run. `has_fixes` is whether the Judge left anything to fix.
+    pub fn next(self, reviewers: usize, has_fixes: bool) -> Option<Stage> {
         match self {
             Stage::Setup => Some(Stage::Verify),
             Stage::Verify => Some(Stage::Implement),
             Stage::Implement => Some(Stage::Simplify),
-            Stage::Simplify => Some(Stage::DraftPr),
+            Stage::Simplify if reviewers > 0 => Some(Stage::Review),
+            Stage::Review => Some(Stage::Judge),
+            Stage::Judge if has_fixes => Some(Stage::Fix),
+            Stage::Simplify | Stage::Judge | Stage::Fix => Some(Stage::DraftPr),
             Stage::DraftPr => Some(Stage::Summary),
             Stage::Triage | Stage::Summary => None,
         }
@@ -63,7 +78,15 @@ impl Stage {
 
     /// In the judging group. Every other stage is in the doing group.
     pub fn judges(self) -> bool {
-        matches!(self, Stage::Triage | Stage::Verify)
+        matches!(
+            self,
+            Stage::Triage | Stage::Verify | Stage::Review | Stage::Judge
+        )
+    }
+
+    /// Else the feedback waits for an agent that does the work of the run.
+    pub fn takes_feedback(self) -> bool {
+        !matches!(self, Stage::Setup | Stage::Review)
     }
 
     /// The one its prompt invokes, as the CLI's `init` event lists it. A setup's is in the project.
@@ -72,13 +95,19 @@ impl Stage {
             Stage::Triage => Some(TRIAGE_SKILL),
             Stage::Implement => Some("mattpocock-skills:implement"),
             Stage::Simplify => Some("simplify"),
-            Stage::Setup | Stage::Verify | Stage::DraftPr | Stage::Summary => None,
+            Stage::Review => Some("code-review"),
+            Stage::Setup
+            | Stage::Verify
+            | Stage::Judge
+            | Stage::Fix
+            | Stage::DraftPr
+            | Stage::Summary => None,
         }
     }
 
     /// A read-only agent cannot write its outcome file, so it reports in its last message.
     pub fn is_read_only(self) -> bool {
-        self == Stage::Triage
+        matches!(self, Stage::Triage | Stage::Review | Stage::Judge)
     }
 
     pub fn work_item_state(self) -> State {
@@ -167,8 +196,12 @@ pub struct Work<'a> {
     pub skill: Option<&'a str>,
     /// An earlier run worked on the same branch.
     pub continues: bool,
-    /// Of the stage before this one. `None` at the first stage.
+    /// Of the last stage before this one, Review and Judge left out: theirs is in `review`. `None`
+    /// at the first stage.
     pub previous: Option<&'a Outcome>,
+    pub review: &'a Review,
+    /// Among the agents of a parallel stage, from 1.
+    pub reviewer: usize,
 }
 
 impl Work<'_> {
@@ -193,11 +226,14 @@ impl Work<'_> {
                     "Simplify the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
                 )
             }
+            Stage::Review => format!(
+                "high Review the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
+            ),
             _ => "You".into(),
         };
         let previous = match self.previous {
             Some(outcome) => format!(
-                "\nThe summary of the stage before you:\n{}\n{}",
+                "\nThe summary that the work before you ended with:\n{}\n{}",
                 outcome.summary,
                 outcome
                     .pull_request
@@ -208,7 +244,7 @@ impl Work<'_> {
             None => String::new(),
         };
         format!(
-            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, with one fresh agent per stage: verify, implement, simplify, draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
+            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, in stages, each with a fresh agent: verify, implement, simplify, {review}draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
@@ -218,6 +254,11 @@ impl Work<'_> {
 Your stage:
 {task}
 {denied}{previous}",
+            review = if self.review.reviewers > 0 {
+                "review, judge, fix, "
+            } else {
+                ""
+            },
             origin = if self.continues {
                 format!("where an earlier run of the {} ended. That run's commits, uncommitted changes and pull request may be in place, so judge them and build on what is right", subject.noun())
             } else {
@@ -271,6 +312,50 @@ Your stage:
 {}",
                 self.gates()
             ),
+            Stage::Review => format!(
+                "- You are reviewer {} of {}. Each reviews the whole change alone, and a judge merges what you all find.
+- You share the worktree with the other reviewers. Change no file in it, commit nothing and push nothing.
+- Settle a doubt from the code, not with a question to the dev.
+- End your turn with the outcome as structured output, whatever form the skill gives its findings:
+  - status: done when the review is complete, also when it found nothing; blocked when something stops you, such as missing access; failed when the review went wrong.
+  - summary: what you reviewed and what you found, in a few sentences.
+  - findings: every finding of the review, the minor ones too. Each has a title, the file as a path in the repository, the line or null, and a body that says what goes wrong and when.
+",
+                self.reviewer, self.review.reviewers
+            ),
+            Stage::Judge => format!(
+                "- The reviewers read the changes that the branch {branch} makes since it left the default branch. Judge what they found, and look for nothing new.
+- {failed} of the {reviewers} reviewers did not get done. When that is not 0, say so in your summary.
+- Change no file, commit nothing and push nothing.
+- Merge the findings that name the same defect into one.
+- Score each finding from 0 to 100: how sure you are that it is a real defect of these changes and worth a fix now.
+- Check every finding that scores {CHECK_FROM} or higher against the code, by reading it or by running it. Its verdict is then confirmed or refuted, and its score says what the check showed. A finding below {CHECK_FROM} needs no check, and its verdict is then unchecked.
+- The agent after you fixes every confirmed finding that scores {FIX_FROM} or higher. The dev gets all others, with your score and your reason.
+- End your turn with the outcome as structured output:
+  - status: done when every finding is judged, also when there is none; blocked when something other than an answer stops you; failed when the judging went wrong.
+  - summary: what you made of the findings, in a few sentences.
+  - findings: every finding after the merge, none left out. Each has its title, file, line and body, and also its score, its verdict and the reason for both.
+
+The findings of the reviewers:
+{found}
+",
+                branch = self.branch,
+                failed = self.review.failed,
+                reviewers = self.review.reviewers,
+                found = json!(self.review.found),
+            ),
+            Stage::Fix => format!(
+                "- Fix each finding below, and nothing else. Make one commit per finding on this branch. Push nothing and open no pull request.
+- When a finding turns out to be wrong, or its fix needs a decision of the dev, leave it and say why. The dev then gets it.
+- An agent before you may have fixed some of them already, so look at the commits of this branch first.
+- In your summary, pass on what the pull request has to say about the whole branch. The next agent reads no summary but yours.
+{}
+The findings to fix, each with its number:
+{}
+",
+                self.gates(),
+                json!(self.review.to_fix().into_iter().map(numbered).collect::<Vec<_>>()),
+            ),
             Stage::DraftPr => format!(
                 "- Commit nothing. When the worktree holds uncommitted changes, end blocked and name them.
 - Push the branch with exactly `git push -u origin {branch}`.
@@ -294,8 +379,36 @@ Your stage:
             Stage::Summary => format!("- Change nothing: no file, commit, push, pull request or comment.
 - Read the {noun}, the commits of this branch and the pull request.
 - Your summary is the run's summary. The dev reads it as Markdown in the factory's inbox: what was built, the link of the pull request, what to look at first in the review, and what is left open.
-"),
+{}", self.left_by_the_review()),
         }
+    }
+
+    fn left_by_the_review(&self) -> String {
+        let Review {
+            reviewers, failed, ..
+        } = self.review;
+        let mut left = String::new();
+        if *failed > 0 {
+            left += &format!(
+                "- {failed} of the run's {reviewers} reviewers did not get done. Say so in your summary.\n"
+            );
+        }
+        let parked = self.review.parked();
+        if !parked.is_empty() {
+            left += "- The run's own review parked the findings below: the run did not fix them. Name every one in your summary, with its score and the reason.\n";
+        }
+        for parked in parked {
+            let Finding {
+                title, file, line, ..
+            } = parked.finding;
+            let line = line.map(|line| format!(":{line}")).unwrap_or_default();
+            let (score, verdict) = (parked.score, parked.verdict.name());
+            left += &format!(
+                "  - {title} ({file}{line}), score {score}, {verdict}: {}\n",
+                parked.reason
+            );
+        }
+        left
     }
 
     fn how_to_open_a_pull_request(&self) -> String {
@@ -340,6 +453,12 @@ Your stage:
     }
 }
 
+fn numbered((number, finding): (usize, &Finding)) -> Value {
+    let mut finding = json!(finding);
+    finding["number"] = number.into();
+    finding
+}
+
 fn never(push_elsewhere: &str) -> String {
     format!(
         "
@@ -370,10 +489,12 @@ Before anything else, read these instruction files of the project in full, and f
 
 /// For an agent that writes its own outcome file. Each agent has another path, a resumed one too.
 pub fn outcome_request(stage: Stage, file: &Path) -> String {
-    let extra = if stage == Stage::DraftPr {
-        "\n- pullRequest: the link of the pull request."
-    } else {
-        ""
+    let extra = match stage {
+        Stage::DraftPr => "\n- pullRequest: the link of the pull request.",
+        Stage::Fix => {
+            "\n- fixes: a list with one object per finding you were given: `finding`, its number; `fixed`, true or false; and `reason`, what you changed or why you did not."
+        }
+        _ => "",
     };
     format!(
         "
