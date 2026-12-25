@@ -845,8 +845,7 @@ impl AppState {
             inbox::insert_notice(&tx, &asker, reason.name(), body)?;
         }
         tx.commit()?;
-        let mut freed = self.freed_farmhands.lock().unwrap();
-        freed.extend(run.farmhands());
+        self.freed_farmhands.lock().unwrap().extend(run.farmhands());
         Ok(())
     }
 
@@ -864,8 +863,7 @@ impl AppState {
             inbox::insert_notice(&tx, &asker, RUN_FINISHED, summary)?;
         }
         tx.commit()?;
-        let mut freed = self.freed_farmhands.lock().unwrap();
-        freed.extend(run.farmhands());
+        self.freed_farmhands.lock().unwrap().extend(run.farmhands());
         Ok(())
     }
 
