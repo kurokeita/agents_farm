@@ -427,7 +427,7 @@ textarea.pixel-input {
 	align-items: center;
 }
 
-.filtered .pixel-button {
+.filtered .pixel-button.tiny {
 	margin: 0;
 }
 

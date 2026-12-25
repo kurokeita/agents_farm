@@ -1198,6 +1198,10 @@ test("the id filter matches any part of the id, together with the tags, and one 
 		"No tags chosen",
 	);
 	expect(warehouse).toHaveFocus();
+	const cleared = { tags: [], match: "or", id: "" };
+	await waitFor(() =>
+		expect(useFarm.getState().filters["1"]?.warehouse).toEqual(cleared),
+	);
 });
 
 test("a saved filter is on when its own panel opens, with a tag that no work item carries any more", async () => {
