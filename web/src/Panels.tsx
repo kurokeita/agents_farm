@@ -226,6 +226,7 @@ export function SeedBag({
 					number={asking.number}
 					command={ONLY_COMMAND[asking.state]}
 					instructionFiles={project?.instructionFiles ?? []}
+					hasBrowserSkill={Boolean(project?.browserSkill)}
 					onClose={() => setAsking(undefined)}
 					onStart={(command, settings) =>
 						start(asking.number, command, settings)

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { CROPS } from "./cropArt";
-import { item } from "./fixtures";
+import { item, running } from "./fixtures";
 import {
 	fieldAt,
 	plotAt,
@@ -138,6 +138,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		stage,
 		stages: [{ stage, agents: [5] }],
 		reviewers: 3,
+		browserChecks: false,
 		state,
 		interrupted: false,
 		lastEventAt: null,
@@ -192,6 +193,25 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		},
 	]);
 });
+
+test.each(["browser-check", "final-browser-check"] as const)(
+	"a run at %s shows the crop of that stage",
+	(stage) => {
+		const views = plotViews(
+			{
+				status: "ok",
+				plots: [7],
+				worktrees: {},
+				removalBlockers: [],
+				runs: { "7": [{ ...running, stage }] },
+				workItems: [workItem(7, "working")],
+			},
+			[],
+		);
+		expect(views).toMatchObject([{ step: stage }]);
+		expect(CROPS[stage].length).toBeGreaterThan(0);
+	},
+);
 
 test("a stored plot shows its number before the first poll returns", () => {
 	expect(

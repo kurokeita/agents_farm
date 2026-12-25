@@ -220,11 +220,28 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
+			browserSkill: "",
 			worktreeSetup: { kind: "script", name: "", arguments: "" },
 			worktreeTeardown: { kind: "script", name: "", arguments: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
+});
+
+test("a project's browser skill is optional, and the dialog says what it must do", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	showProjects("/projects/1", { ...widgets, browserSkill: "sign-in" });
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const skill = screen.getByLabelText("Browser skill (optional)");
+	expect(skill).toHaveValue("sign-in");
+	expect(skill).not.toBeRequired();
+	expect(skill).toHaveAccessibleDescription(/WORKTREE_PORT.*signs in/);
+	fill("Browser skill (optional)", "/open-app");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	const saved = sentTo(fetchMock, "/api/projects/1").body;
+	expect(saved.browserSkill).toBe("/open-app");
 });
 
 const farmOnAzure: Project = {
@@ -966,6 +983,52 @@ test("the run settings start from the factory's defaults and send what the dev c
 				instructionFiles: ["docs/style.md"],
 			},
 		),
+	);
+});
+
+test.each([true, false])(
+	"with a browser skill, Browser checks starts from the factory default (%s) and can be switched",
+	async (byDefault) => {
+		const fetchMock = stubFetch(200, { run: 1 });
+		useFarm.setState({
+			runDefaults: { ...runDefaults, browserChecks: byDefault },
+		});
+		const bag = openSeedBag(workItem(4, "ready-for-agent"));
+		const projects = [{ ...widgets, browserSkill: "sign-in" }];
+		act(() => useFarm.setState({ farm: { ...farm(), projects } }));
+		const plant = () => {
+			fireEvent.click(
+				bag.getByRole("button", { name: "Plant and start work #4" }),
+			);
+			return screen.getByRole("checkbox", { name: "Browser checks" });
+		};
+		const sent = () =>
+			sentTo(fetchMock, "/api/projects/1/work-items/4/work").body;
+
+		const browserChecks = plant();
+		expect(browserChecks).toHaveAttribute("aria-checked", `${byDefault}`);
+		expect(browserChecks).not.toHaveAttribute("aria-disabled", "true");
+		expect(browserChecks).not.toHaveAccessibleDescription();
+		fireEvent.click(browserChecks);
+		expect(browserChecks).toHaveAttribute("aria-checked", `${!byDefault}`);
+		startRun();
+
+		await waitFor(() => expect(sent().browserChecks).toBe(!byDefault));
+	},
+);
+
+test("a triage run never asks for browser checks, whatever the factory default is", async () => {
+	const fetchMock = stubFetch(200, { run: 1 });
+	useFarm.setState({ runDefaults: { ...runDefaults, browserChecks: true } });
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	const projects = [{ ...widgets, browserSkill: "sign-in" }];
+	act(() => useFarm.setState({ farm: { ...farm(), projects } }));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	startRun();
+	await waitFor(() =>
+		expect(
+			sentTo(fetchMock, "/api/projects/1/work-items/2/triage").body,
+		).toEqual(runSettings),
 	);
 });
 

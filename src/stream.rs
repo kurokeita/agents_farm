@@ -47,6 +47,23 @@ pub struct Outcome {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub fixes: Vec<FixResult>,
+    /// Of the browser checks. Strict, unlike the fixes: an entry left out could be one that failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<CriterionResult>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct CriterionResult {
+    criterion: String,
+    passed: bool,
+    reason: Option<String>,
+}
+
+impl CriterionResult {
+    pub fn line(&self) -> String {
+        let reason = self.reason.as_deref().unwrap_or("no reason given");
+        format!("- {}: {reason}\n", self.criterion)
+    }
 }
 
 /// The agent writes them without a schema. A bad entry must not fail a stage that did its work.
@@ -66,7 +83,13 @@ impl Outcome {
             pull_request: None,
             findings: vec![],
             fixes: vec![],
+            criteria: vec![],
         }
+    }
+
+    pub fn failing_criteria(&self) -> String {
+        let failing = self.criteria.iter().filter(|c| !c.passed);
+        failing.map(CriterionResult::line).collect()
     }
 
     pub fn missing_skill(skill: &str) -> Outcome {

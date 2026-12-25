@@ -20,6 +20,8 @@ export type Project = {
 	environmentVariables: { name: string; value: string }[];
 	/** Relative to the clone. */
 	instructionFiles: string[];
+	/** Null leaves browser checks off in every run. */
+	browserSkill: string | null;
 	/** Null gives a run a plain worktree. */
 	worktreeSetup: WorktreeEntry | null;
 	/** Null removes the worktree, and its branch when no commit is lost. */
@@ -51,10 +53,12 @@ export type Stage =
 	| "setup"
 	| "verify"
 	| "implement"
+	| "browser-check"
 	| "simplify"
 	| "review"
 	| "judge"
 	| "fix"
+	| "final-browser-check"
 	| "draft-pr"
 	| "summary"
 	| "teardown";
@@ -66,6 +70,7 @@ export type Run = {
 	stages: { stage: Stage; agents: number[] }[];
 	/** 0 leaves Review, Judge and Fix out. */
 	reviewers: number;
+	browserChecks: boolean;
 	/** A waiting run waits for a farmhand. */
 	state: "waiting" | "running" | "paused" | "stopped" | "finished";
 	/** The dev's Pause or Stop ended an agent, so a paused run goes on with Resume. */

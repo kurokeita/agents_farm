@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -10,8 +11,10 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 
 use crate::agent::{self, Handlers, Spawn};
 use crate::azure::Scope;
@@ -27,7 +30,7 @@ use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
 use crate::setup;
 use crate::stages::{self, Stage, Subject, Work};
-use crate::stream::{Event, Outcome, Status};
+use crate::stream::{CriterionResult, Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, State as LocalState, WorkItem};
@@ -231,6 +234,9 @@ impl Run {
     }
 
     fn skill(&self) -> Option<&str> {
+        if self.stage.is_browser_check() {
+            return self.project.settings.browser_skill.as_deref();
+        }
         let entry = self.entry(self.stage, EntryKind::Skill);
         self.stage.skill().or(entry.map(|e| e.name.as_str()))
     }
@@ -268,6 +274,7 @@ pub struct ListedRun {
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
     reviewers: usize,
+    browser_checks: bool,
     /// What no agent has read yet, the oldest first.
     feedback: Vec<String>,
 }
@@ -598,6 +605,7 @@ impl AppState {
                 let stages = stages.remove(&id).unwrap_or_default();
                 let at_stage = stages.iter().find(|reached| reached.stage == stage);
                 let agents = at_stage.iter().flat_map(|reached| &reached.agents);
+                let settings = RunSettings::stored(r.get(6)?);
                 let last_events = agents
                     .filter_map(|agent| AgentFiles::of(self, id, *agent).last_event_at().ok());
                 let run = ListedRun {
@@ -606,7 +614,8 @@ impl AppState {
                     interrupted: r.get(4)?,
                     last_event_at: last_events.max(),
                     port: port.filter(|_| worktrees.contains(&work_item)),
-                    reviewers: RunSettings::stored(r.get(6)?).reviewer_count(),
+                    reviewers: settings.reviewer_count(),
+                    browser_checks: settings.browser_checks(),
                     stage,
                     stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
@@ -817,6 +826,13 @@ impl AppState {
             judged: findings(outcomes(Stage::Judge)),
             fixes: fixes.flat_map(|outcome| outcome.fixes).collect(),
         }
+    }
+
+    fn criteria_of(&self, run: &Run) -> Option<Vec<CriterionResult>> {
+        let last = self.latest_agents(run.id, Stage::FinalBrowserCheck).pop();
+        let outcome = last.and_then(|agent| self.outcome_of(run.id, agent.id));
+        let on = run.settings.browser_checks();
+        on.then(|| outcome.map(|o| o.criteria).unwrap_or_default())
     }
 
     fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
@@ -1512,6 +1528,7 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
         previous: state.previous_outcome(run).as_ref(),
         review: &state.review_of(run),
         reviewer: place + 1,
+        criteria: state.criteria_of(run),
     }
     .prompt();
     prompt + &instructions
@@ -1649,7 +1666,8 @@ async fn run_stages(
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        let next = run.stage.next(&state.review_of(&run));
+        let review = state.review_of(&run);
+        let next = run.stage.next(&review, run.settings.browser_checks());
         let next = next.filter(|_| outcome.status == Status::Done);
         let Some(next) = next.filter(|_| !halts.iter().any(|h| h.stop)) else {
             break outcome;
@@ -1971,13 +1989,24 @@ fn failed(summary: String) -> Outcome {
 fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, String> {
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
     let outcome = serde_json::from_slice(&written).and_then(|mut written: Value| {
-        // Only the read-only stages have findings. The agent may use the name for something else.
+        // Only the read-only stages have findings, and only a browser check has criteria. The agent
+        // may use the names for something else.
         if let Some(fields) = written.as_object_mut() {
             fields.remove("findings");
+            if !stage.is_browser_check() {
+                fields.remove("criteria");
+            }
         }
         serde_json::from_value::<Outcome>(written)
     });
-    let outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let mut outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let failing = outcome.failing_criteria();
+    if !failing.is_empty() && outcome.status != Status::Interrupted {
+        // Whatever the agent made of it: no later stage may go on from here.
+        outcome.status = Status::Blocked;
+        let summary = &outcome.summary;
+        outcome.summary = format!("These acceptance criteria still fail:\n\n{failing}\n{summary}");
+    }
     let link = outcome.pull_request.as_deref().unwrap_or_default();
     let has_link = link.starts_with("https://") || !tracker_writes;
     match outcome.status {
@@ -1986,8 +2015,30 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
             "the outcome file has no link to the pull request. The agent's summary: {}",
             outcome.summary
         )),
+        Status::Done if stage.is_browser_check() && outcome.criteria.is_empty() => Err(format!(
+            "the outcome file has no result of any acceptance criterion. The agent's summary: {}",
+            outcome.summary
+        )),
         _ => Ok(outcome),
     }
+}
+
+/// The port of a browser check whose app does not answer. An app can be restarting after a change of
+/// the code, so it gets as long as a paused agent.
+async fn silent_port(state: &AppState, run: &Run) -> Option<i64> {
+    let starts_app = run.project.settings.worktree_setup.is_some();
+    let port = run
+        .port
+        .filter(|_| run.stage.is_browser_check() && starts_app)?;
+    let answers = async {
+        while TcpStream::connect(("localhost", port as u16))
+            .await
+            .is_err()
+        {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(state.grace, answers).await.is_err().then_some(port)
 }
 
 async fn run_agent(
@@ -2004,10 +2055,10 @@ async fn run_agent(
     } = run.agents[turn.place];
     let line = AtomicU64::new(0);
     let (began, halted) = (AtomicBool::new(false), AtomicBool::new(false));
-    let halt = async {
+    let mut halt = pin!(async {
         halt.await;
         halted.store(true, Ordering::Relaxed);
-    };
+    });
     let close_questions = |ended: bool| {
         if let Err(e) = state.close_questions(agent, ended) {
             eprintln!("could not close the questions of agent {agent}: {e}");
@@ -2050,6 +2101,16 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
+        let silent = tokio::select! {
+            silent = silent_port(state, run) => silent,
+            () = &mut halt => return Ok(Outcome::interrupted()),
+        };
+        if let Some(port) = silent {
+            let summary = format!(
+                "Nothing answers on port {port}, where the worktree setup starts the app, so the check did not begin. Run setup again in the run's bar, then retry the stage."
+            );
+            return Ok(Outcome::new(Status::Blocked, summary));
+        }
         let writes = tracker_writes::are_on();
         let (queued, feedback) = if run.stage.takes_feedback() {
             state
