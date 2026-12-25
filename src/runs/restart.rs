@@ -213,16 +213,14 @@ fn start_line(state: &Arc<AppState>) {
             EXISTS (SELECT 1 FROM agents a WHERE a.run_id = runs.id) AS started
          FROM runs WHERE state = 'waiting' ORDER BY started DESC, requested_at, id";
     let waiting = state.rows(waiting, [], |r| {
-        let run = r.get(0)?;
         let plant = WaitingPlant {
-            run,
+            run: r.get(0)?,
             of: (r.get(1)?, r.get(2)?),
             tracker_url: r.get(4)?,
             start: Start {
                 stage: stage_in(r, 3)?,
                 settings: RunSettings::stored(r.get(5)?),
                 rework: Rework::stored(r.get(6)?),
-                waited: Some(run),
             },
         };
         Ok((plant, r.get::<_, bool>(7)?))
@@ -247,7 +245,7 @@ fn ask_for_farmhand(
 ) -> oneshot::Receiver<Farmhand> {
     state.ask_for_farmhand(Request {
         of,
-        run: Some(run),
+        run,
         started,
         planted: !started && state.is_from_the_seed_bag(of),
     })
@@ -280,6 +278,7 @@ async fn queue_plants(state: Arc<AppState>, mut plants: Vec<WaitingPlant>) {
             let farmhand = ask_for_farmhand(&state, run, of, false);
             tokio::spawn(start_from_line(
                 state.clone(),
+                run,
                 of,
                 tracker_url,
                 start,

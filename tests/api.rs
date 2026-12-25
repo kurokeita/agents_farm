@@ -36,6 +36,12 @@ impl Host {
         poll_interval_ms: u64,
         max_farmhands: u64,
     ) -> Host {
+        let poll_interval = ("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms);
+        let most = ("AGENTS_FARM_MAX_FARMHANDS", max_farmhands);
+        Host::start_with_env(data_dir, scenario, &[poll_interval, most])
+    }
+
+    fn start_with_env(data_dir: &Path, scenario: Value, overrides: &[(&str, u64)]) -> Host {
         let fakes = tempfile::tempdir().unwrap();
         for fake in ["gh", "az", "claude"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,10 +62,14 @@ impl Host {
             .env("AGENTS_FARM_DATA_DIR", data_dir)
             .env("AGENTS_FARM_PORT", "0")
             .env("AGENTS_FARM_HEARTBEAT_MS", "200")
-            .env("AGENTS_FARM_POLL_INTERVAL_MS", poll_interval_ms.to_string())
+            .env("AGENTS_FARM_POLL_INTERVAL_MS", "100")
             .env("AGENTS_FARM_GRACE_MS", GRACE.as_millis().to_string())
             .env("AGENTS_FARM_ENV_FILE", fakes.path().join(".env"))
-            .env("AGENTS_FARM_MAX_FARMHANDS", max_farmhands.to_string())
+            .envs(
+                overrides
+                    .iter()
+                    .map(|(name, value)| (name, value.to_string())),
+            )
             .env("CLAUDECODE", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1098,6 +1108,42 @@ async fn a_failing_poll_keeps_one_notice_until_the_next_good_poll() {
     snapshot_until(&restarted, |s| s["inbox"] == json!([])).await;
 }
 
+const TRACKER_TIMEOUT: (&str, u64) = ("AGENTS_FARM_TRACKER_TIMEOUT_MS", 3000);
+const TIMED_OUT: &str = "gh gave no answer within 3s, so the factory ended it";
+
+#[tokio::test]
+async fn a_poll_that_never_answers_is_ended_and_the_next_one_works() {
+    let data = tempfile::tempdir().unwrap();
+    let scenario = poll_scenario(&RECORDED_ISSUES, 0);
+    let host = Host::start_with_env(data.path(), scenario, &[TRACKER_TIMEOUT]);
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+    let [gh, working, hanging, hung] =
+        ["gh", "working", "hanging", "hung"].map(|f| host.fakes.path().join(f));
+    // A shell around the program that does the work, as Homebrew's `az` is.
+    let script = "#!/bin/sh\nsleep 60 &\necho $! >> \"${0%/*}/hung\"\nwait\n";
+    std::fs::write(&hanging, script).unwrap();
+    let runnable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hanging, runnable).unwrap();
+    std::fs::rename(&gh, &working).unwrap();
+    std::fs::rename(&hanging, &gh).unwrap();
+
+    let said = |s: &Value| s["inbox"][0]["body"] == TIMED_OUT;
+    let snapshot = snapshot_until(&host, said).await;
+
+    assert_eq!(snapshot["inbox"][0]["reason"], "poll failed");
+    assert_eq!(snapshot["farm"]["polls"]["1"]["status"], "failed");
+    let hung = std::fs::read_to_string(hung).unwrap();
+    let first: Value = hung.lines().next().unwrap().parse().unwrap();
+    assert!(!is_alive(&first), "its child goes with it");
+
+    std::fs::rename(&working, &gh).unwrap();
+    snapshot_until(&host, |s| {
+        s["inbox"] == json!([]) && s["farm"]["polls"]["1"]["status"] == "ok"
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_failed_first_poll_is_failed_not_waiting() {
     let data = tempfile::tempdir().unwrap();
@@ -1773,6 +1819,27 @@ async fn a_result_does_not_end_the_stage_while_a_question_is_open() {
     assert_eq!(farm.answer(&entries[0], &["One"]).await, 200);
 
     farm.until("needs-info", false).await;
+}
+
+#[tokio::test]
+async fn a_result_with_half_an_emoji_ends_the_stage() {
+    let farm = TriageFarm::claimed(json!({})).await;
+    let replay = farm.host.fakes.path().join("replay");
+    let result = r#"{"type":"result","subtype":"success",
+        "structured_output":{"status":"done","summary":"Cut \ud83c"}}"#;
+    std::fs::write(&replay, result.replace('\n', "")).unwrap();
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = triage_scenario(seed, &[], json!({ "replay": replay }));
+    farm.host.script(&scenario);
+
+    farm.plant().await;
+
+    farm.until_run_is("finished").await;
+    let log = std::fs::read_to_string(farm.run_file("agent-1.jsonl")).unwrap();
+    assert!(log.contains(r"Cut \ud83c"), "it is logged as it came");
+    let events = transcript(&farm.host).await.1["events"].clone();
+    let end = &events.as_array().unwrap().last().unwrap()["event"];
+    assert_eq!(end["outcome"]["summary"], "Cut \u{fffd}");
 }
 
 #[tokio::test]
@@ -3057,12 +3124,16 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
 }
 
 #[tokio::test]
-async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
+async fn a_failed_run_start_write_starts_no_run_and_is_undone_since_it_can_have_gone_through() {
+    let (untag, retag) = (
+        "--remove-label ready-for-human",
+        "--add-label ready-for-human",
+    );
     for (writes, attempted) in [
-        (vec![], vec![CLAIM]),
+        (vec![RELEASE], vec![CLAIM, RELEASE]),
         (
-            vec![CLAIM, RELEASE],
-            vec![CLAIM, "--remove-label ready-for-human", RELEASE],
+            vec![CLAIM, RELEASE, retag],
+            vec![CLAIM, untag, RELEASE, retag],
         ),
     ] {
         let seed = facts(&["ready-for-human"], &[]);
@@ -3078,6 +3149,27 @@ async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
         assert_eq!(busy_farmhands(&farm.host).await, json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(farm.host.calls("claude").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_run_start_write_that_lands_and_never_answers_is_taken_back() {
+    for (hanging, attempted) in [
+        ("--add-assignee", vec![CLAIM, RELEASE]),
+        ("--remove-label", vec![CLAIM, UNREADY, RELEASE, RETAG]),
+    ] {
+        let seed = facts(&["ready-for-agent"], &[]);
+        let scenario = triage_scenario(seed, &START_WRITES, json!({}));
+        let mut farm = TriageFarm::start(&scenario).await;
+        farm.kill_the_factory();
+        farm.host = Host::start_with_env(farm.data.path(), scenario, &[TRACKER_TIMEOUT]);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        farm.host.hang_after("gh", hanging);
+
+        let answer = farm.start_run("work", &run_settings()).await;
+
+        assert_eq!(answer, (502, json!({ "error": TIMED_OUT })));
+        assert_eq!(farm.host.tracker_writes(), attempted);
     }
 }
 
@@ -3880,8 +3972,11 @@ async fn a_run_start_refuses_settings_that_cannot_be_and_writes_nothing() {
 #[tokio::test]
 async fn a_failed_write_at_a_working_run_s_start_leaves_nothing_behind() {
     for (writes, attempted) in [
-        (vec![], vec![CLAIM]),
-        (vec![CLAIM, RELEASE], vec![CLAIM, UNREADY, RELEASE]),
+        (vec![RELEASE], vec![CLAIM, RELEASE]),
+        (
+            vec![CLAIM, RELEASE, RETAG],
+            vec![CLAIM, UNREADY, RELEASE, RETAG],
+        ),
     ] {
         let seed = facts(&["ready-for-agent"], &[]);
         let scenario = triage_scenario(seed, &writes, working(json!({})));
@@ -3913,6 +4008,9 @@ async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
 
     assert_eq!(farm.worktrees(), 0);
     assert!(!farm.has_branch(BRANCH));
+    farm.inbox_of(0).await;
+    let poll = poll_until(&farm.host, |_| true).await;
+    assert_eq!(poll["runs"], json!({}), "the dialog has the error");
 
     std::fs::remove_file(&hook).unwrap();
     git(farm.clone.path(), &["branch", BRANCH]);
@@ -5106,6 +5204,37 @@ async fn a_tag_that_cannot_replace_the_old_one_is_taken_off_again() {
     let failed = edit("--remove-label needs-info");
     assert_eq!(farm.gh_writes(), [add, failed, undo]);
     farm.until("needs-info", false).await;
+}
+
+#[tokio::test]
+async fn a_move_that_never_answers_fails_and_the_work_item_can_be_moved_again() {
+    let (label, add) = (
+        label("ready-for-agent"),
+        edit("--add-label ready-for-agent"),
+    );
+    let scenario = move_scenario(facts(&[], &[]), &[&label, &add]);
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with_env(data.path(), scenario.clone(), &[TRACKER_TIMEOUT]);
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+    let mut hanging = scenario.clone();
+    let last = hanging["gh"].as_array_mut().unwrap().last_mut().unwrap();
+    last["until"] = json!(host.fakes.path().join("never"));
+    host.script(&hanging);
+    let path = format!("/api/projects/1/work-items/{TRIAGED}/move");
+    let body = json!({"action": "ready-for-agent"});
+    let move_it = || send(reqwest::Method::POST, &host, &path, &body);
+
+    assert_eq!(move_it().await, (502, json!({ "error": TIMED_OUT })));
+
+    let poll = poll_until(&host, |_| true).await;
+    let shown = item(&poll, TRIAGED).unwrap();
+    assert_eq!(
+        (&shown["state"], &shown["pending"]),
+        (&"new".into(), &false.into())
+    );
+    host.script(&scenario);
+    assert_eq!(move_it().await, (200, json!({})));
 }
 
 const MOVES: [&str; 6] = [
@@ -8973,10 +9102,14 @@ async fn an_unfinished_run_under_an_earlier_tracker_url_blocks_a_removal_too() {
 #[tokio::test]
 async fn a_removal_is_refused_while_a_move_or_a_run_start_is_on_its_way() {
     let farm = TriageFarm::held(json!({})).await;
-    let moving = format!("#{TRIAGED} is being moved");
-    let starting = format!("a run on #{TRIAGED} is starting");
-    let blocks = async |reason: &str| {
-        farm.removal_is_blocked_by(&[reason]).await;
+    let moving = [format!("#{TRIAGED} is being moved")];
+    let starting = [
+        format!("a run on #{TRIAGED} is starting"),
+        format!("#{TRIAGED} has an unfinished run"),
+    ];
+    let blocks = async |reasons: &[String]| {
+        let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
+        farm.removal_is_blocked_by(&reasons).await;
         farm.host.let_gh_go();
     };
 
@@ -9883,6 +10016,43 @@ async fn a_waiting_plant_cut_off_after_its_claim_is_taken_back_and_starts_afresh
 }
 
 #[tokio::test]
+async fn a_plant_with_a_free_farmhand_that_is_cut_off_is_taken_back_and_starts_afresh() {
+    for (command, stage, labels, writes) in [
+        ("triage", "triage", vec![], vec![RELEASE, CLAIM]),
+        (
+            "work",
+            "verify",
+            vec!["ready-for-agent"],
+            vec![RELEASE, RETAG, CLAIM, UNREADY],
+        ),
+    ] {
+        let live = json!({"until": "/never"});
+        let scenario = triage_scenario(facts(&labels, &[]), &START_WRITES, live);
+        let farm = TriageFarm::start(&scenario).await;
+        farm.host.hang_after("gh", "--add-assignee");
+        let settings = run_settings();
+        tokio::select! {
+            answer = farm.start_run(command, &settings) => panic!("{answer:?}"),
+            () = wait_for(|| farm.host.tracker_writes() == [CLAIM]) => {}
+        }
+        let poll = poll_until(&farm.host, |_| true).await;
+        assert_eq!(item(&poll, TRIAGED).unwrap()["pending"], true);
+        assert_eq!(poll["runs"], json!({}), "it waits for no farmhand");
+
+        let farm = farm.restarted(scenario);
+
+        farm.until_run_is_at("running", stage).await;
+        farm.until_agents_started(1).await;
+        farm.inbox_of(0).await;
+        assert_eq!(farm.host.tracker_writes(), writes);
+        assert_eq!(farm.worktrees(), 1);
+        farm.stop_run(1).await;
+        let writes = farm.host.tracker_writes();
+        assert_eq!(writes[writes.len() - 1], RELEASE, "the claim is its own");
+    }
+}
+
+#[tokio::test]
 async fn an_un_plant_takes_back_what_a_cut_off_start_left_on_its_own_tracker_or_says_why_not() {
     let farm = TriageFarm::hangs_after_the_claim("work").await;
     let farm = farm.restarted(in_line("work", &["kurokeita"], &[]));
@@ -10009,18 +10179,17 @@ async fn a_cut_off_start_on_azure_devops_gives_back_the_owner_the_state_and_the_
     let taken = with_rev(azure_seed("New", "ready-for-agent", "octocat"), 6);
     let scenario = |now: &Value, writes: &[Value]| azure_run_scenario(now, writes, &json!({}));
     let mut runs = AzureRuns::start(scenario(&seed, &[])).await;
-    let waits = "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url)
-         VALUES (1, 1, 'verify', 'waiting', 0, ?1)";
-    let db = rusqlite::Connection::open(runs.farm.data.path().join("agents_farm.sqlite"));
-    db.unwrap().execute(waits, [AZURE_URL]).unwrap();
-    runs.restart_without_a_tracker();
     runs.farm.host.hang_after("az", "--resource batch");
     let writes = [
         az_update(&CLAIM_AND_COMMIT, &claimed),
         az_patch(4, &[set_tags("")], 200, &json!({})),
     ];
     runs.farm.host.script(&scenario(&seed, &writes));
-    wait_for(|| runs.writes().len() == 2).await;
+    let settings = run_settings();
+    tokio::select! {
+        answer = runs.command("work", &settings) => panic!("{answer:?}"),
+        () = wait_for(|| runs.writes().len() == 2) => {}
+    }
 
     runs.restart_without_a_tracker();
     runs.put("taken.json", &scenario(&taken, &[]));

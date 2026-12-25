@@ -28,24 +28,19 @@ pub(super) struct Cut {
 }
 
 impl AppState {
-    /// Stored before the start does it, since a write can go through without an answer. A start that
-    /// never waited has no stored run to keep it.
-    pub(super) fn remember_start(
-        &self,
-        waited: Option<i64>,
-        begun: Option<&Begun>,
-    ) -> rusqlite::Result<()> {
+    /// Stored before the start does it, since a write can go through without an answer.
+    pub(super) fn remember_start(&self, run: i64, begun: Option<&Begun>) -> rusqlite::Result<()> {
         let begun = begun.map(|begun| json!(begun).to_string());
         let sql = "UPDATE runs SET begun = ?1 WHERE id = ?2";
         let db = self.db.lock().unwrap();
-        db.execute(sql, params![begun, waited]).map(drop)
+        db.execute(sql, params![begun, run]).map(drop)
     }
 }
 
 /// An error is for the dev: the tracker still has what the start wrote.
 pub(super) async fn take_back(
     state: &AppState,
-    waited: Option<i64>,
+    run: i64,
     tracker: &Tracker,
     number: i64,
     worktree: &Path,
@@ -61,14 +56,14 @@ pub(super) async fn take_back(
         }
         // The next try must not delete a branch that came since.
         state
-            .remember_start(waited, Some(&begun))
+            .remember_start(run, Some(&begun))
             .map_err(not_stored)?;
     }
     let undone = tracker.undo_start(number, &begun.written).await;
     undone.map_err(|e| {
         format!("What the run start wrote to the tracker could not be taken back: {e}")
     })?;
-    state.remember_start(waited, None).map_err(not_stored)
+    state.remember_start(run, None).map_err(not_stored)
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -87,7 +82,7 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     let tracker = Tracker::at(&url, &Scope::default()).ok_or("unreadable tracker URL")?;
     let begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
     let worktree = worktree_of(state, project, &tracker, number, stage);
-    take_back(state, Some(run), &tracker, number, &worktree, begun).await?;
+    take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
     Ok(())
 }

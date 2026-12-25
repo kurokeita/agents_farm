@@ -109,6 +109,8 @@ const OF_ITS_TRACKER: &str = "tracker_url = (SELECT tracker_url FROM projects WH
 /// A run start whose tracker writes are still on their way.
 #[derive(Clone, Copy)]
 pub struct Planting {
+    /// Stored as waiting until the writes are done, so that a restart finds what it began.
+    run: i64,
     farmhand: i64,
     /// Where the work item shows as pending.
     pub state: LocalState,
@@ -117,8 +119,9 @@ pub struct Planting {
 }
 
 impl Planting {
-    fn on(farmhand: &Farmhand, stage: Stage, planted: bool) -> Planting {
+    fn on(run: i64, farmhand: &Farmhand, stage: Stage, planted: bool) -> Planting {
         Planting {
+            run,
             farmhand: farmhand.number,
             state: stage.work_item_state(),
             planted,
@@ -136,8 +139,6 @@ struct Start {
     stage: Stage,
     settings: RunSettings,
     rework: Option<Rework>,
-    /// The stored run, once the start had to wait for a farmhand.
-    waited: Option<i64>,
 }
 
 /// A setup or a teardown beside a run that is paused or over. The stored run keeps its state, so a
@@ -239,7 +240,7 @@ impl Run {
     fn request(&self, started: bool) -> Request {
         Request {
             of: self.of(),
-            run: Some(self.id),
+            run: self.id,
             started,
             planted: false,
         }
@@ -317,7 +318,7 @@ impl AppState {
         !polls.get(&project).is_some_and(|p| p.has_plot(number))
     }
 
-    /// Marks the work item as planting, or stores a waiting run when no farmhand is free.
+    /// Stores a waiting run, and marks the work item as planting when a farmhand is free.
     fn plant(
         self: &Arc<Self>,
         project: &Project,
@@ -339,17 +340,6 @@ impl AppState {
             let message = format!("#{number} is being moved");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let request = |run| Request {
-            of,
-            run,
-            started: false,
-            planted,
-        };
-        if let Ok(farmhand) = self.ask_for_farmhand(request(None)).try_recv() {
-            let taken = Planting::on(&farmhand, start.stage, planted);
-            planting.insert(of, taken);
-            return Ok(Planted::Now(taken, farmhand));
-        }
         let insert = format!(
             "INSERT INTO runs
                 (project_id, work_item, stage, state, claimed, tracker_url, run_settings, rework,
@@ -367,10 +357,18 @@ impl AppState {
         .map_err(not_stored)?;
         let run = db.last_insert_rowid();
         drop(db);
-        Ok(Planted::InLine(
+        let mut asked = self.ask_for_farmhand(Request {
+            of,
             run,
-            self.ask_for_farmhand(request(Some(run))),
-        ))
+            started: false,
+            planted,
+        });
+        let Ok(farmhand) = asked.try_recv() else {
+            return Ok(Planted::InLine(run, asked));
+        };
+        let taken = Planting::on(run, &farmhand, start.stage, planted);
+        planting.insert(of, taken);
+        Ok(Planted::Now(taken, farmhand))
     }
 
     /// Marks the work item of a waiting run as planting. `None` once the dev un-planted it.
@@ -385,7 +383,7 @@ impl AppState {
         let mut planting = self.planting.lock().unwrap();
         let waits = "SELECT 1 FROM runs WHERE id = ?1 AND state = 'waiting'";
         self.rows(waits, [run], |_| Ok(())).pop()?;
-        let taken = Planting::on(farmhand, stage, planted);
+        let taken = Planting::on(run, farmhand, stage, planted);
         planting.insert(of, taken);
         Some(taken)
     }
@@ -450,6 +448,14 @@ impl AppState {
             .and_then(|_| inbox::insert_not_started_notice(&db, project, number, why));
         if let Err(e) = stored {
             eprintln!("could not store the end of run {run}: {e}");
+        }
+    }
+
+    /// For a Plant that never waited: its caller gets the error, so nothing of it stays.
+    fn drop_unstarted(&self, run: i64) {
+        let drop = "DELETE FROM runs WHERE id = ?1";
+        if let Err(e) = self.db.lock().unwrap().execute(drop, [run]) {
+            eprintln!("could not delete run {run}, which did not start: {e}");
         }
     }
 
@@ -570,7 +576,8 @@ impl AppState {
         .collect()
     }
 
-    /// Every run of the project by work item number, the newest first.
+    /// Every run of the project by work item number, the newest first. Without a Plant that is starting:
+    /// it waits for no farmhand any more, and it cannot be un-planted.
     pub fn listed_runs(
         &self,
         project_id: i64,
@@ -593,6 +600,8 @@ impl AppState {
                 }),
             }
         }
+        // Held to the end, so that none begins to start before its row is read.
+        let planting = self.planting.lock().unwrap();
         let chores = self.chores.lock().unwrap().clone();
         let in_line = self.numbers_in_line(project_id);
         let unread = self.rows(
@@ -659,6 +668,10 @@ impl AppState {
         );
         let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
         for (work_item, run) in rows {
+            let starting = planting.get(&(project_id, work_item));
+            if run.state == "waiting" && starting.is_some_and(|p| p.run == run.id) {
+                continue;
+            }
             runs.entry(work_item).or_default().push(run);
         }
         runs
@@ -715,8 +728,8 @@ impl AppState {
     }
 
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
-    /// the process dies at once. `work` is the branch and the port of a working run. A run that waited
-    /// is stored in its own place.
+    /// the process dies at once. `work` is the branch and the port of a working run. It takes the place
+    /// of the waiting run.
     fn add_run(
         &self,
         project: &Project,
@@ -730,11 +743,10 @@ impl AppState {
             stage,
             settings,
             rework,
-            waited,
         } = start;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM runs WHERE id = ?1", [waited])?;
+        tx.execute("DELETE FROM runs WHERE id = ?1", [planting.run])?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
                 branch, settings, planted, clone_path, repo_url, run_settings, port, id,
@@ -753,7 +765,7 @@ impl AppState {
                 project.repo_url,
                 json!(settings).to_string(),
                 work.map(|(_, port)| port),
-                waited,
+                planting.run,
                 !item.has_label(READY_FOR_HUMAN),
                 rework.as_ref().map(|rework| json!(rework).to_string()),
             ],
@@ -1269,21 +1281,20 @@ async fn start_run(
     settings: RunSettings,
     rework: Option<Rework>,
 ) -> Result<Json<Value>, Failure> {
-    let mut start = Start {
+    let start = Start {
         stage,
         settings,
         rework,
-        waited: None,
     };
     let project = project_to_plant(&state, project_id, &start.settings)?;
     let (planting, farmhand) = match state.plant(&project, number, &start)? {
         Planted::Now(planting, farmhand) => (planting, farmhand),
         Planted::InLine(run, farmhand) => {
-            start.waited = Some(run);
             poll::refresh(&state, project_id);
             let of = (project_id, number);
             tokio::spawn(start_from_line(
                 state,
+                run,
                 of,
                 project.tracker_url,
                 start,
@@ -1294,7 +1305,7 @@ async fn start_run(
     };
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
     let starting = tokio::spawn(start_planted(
-        state, project, number, start, planting, farmhand,
+        state, project, number, start, planting, farmhand, false,
     ));
     let run = starting
         .await
@@ -1313,13 +1324,14 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
 /// `tracker_url` is the project's at the time of the Plant.
 async fn start_from_line(
     state: Arc<AppState>,
+    run: i64,
     of: (i64, i64),
     tracker_url: String,
     start: Start,
     farmhand: oneshot::Receiver<Farmhand>,
 ) {
     // Nobody gives one to a run that the dev took out of the line.
-    let (Ok(farmhand), Some(run)) = (farmhand.await, start.waited) else {
+    let Ok(farmhand) = farmhand.await else {
         return;
     };
     let turn = state.turn.lock().await;
@@ -1341,7 +1353,7 @@ async fn start_from_line(
     match project {
         // A failure left its Notice.
         Ok(project) => {
-            let _ = start_planted(state, project, of.1, start, planting, farmhand).await;
+            let _ = start_planted(state, project, of.1, start, planting, farmhand, true).await;
         }
         Err(e) => {
             state.end_unstarted(of, run, &e);
@@ -1352,7 +1364,8 @@ async fn start_from_line(
     }
 }
 
-/// Starts the run of a work item that is in `planting`, and takes it out of there.
+/// Starts the run of a work item that is in `planting`, and takes it out of there. After a wait in the
+/// line nobody hears the error, so a Notice has to tell it.
 async fn start_planted(
     state: Arc<AppState>,
     project: Project,
@@ -1360,19 +1373,21 @@ async fn start_planted(
     start: Start,
     planting: Planting,
     farmhand: Farmhand,
+    waited: bool,
 ) -> Result<i64, Failure> {
     let of = (project.id, number);
-    let waited = start.waited;
     // Before the refresh, which gives any work item a plot.
     let mut kept = poll::kept(&state, project.id);
-    if waited.is_some() && planting.planted && !state.worktrees(project.id).contains(&number) {
+    if planting.planted && !state.worktrees(project.id).contains(&number) {
         // Only its waiting run keeps it there, and that one must not start out of the scope.
         kept.retain(|kept| *kept != number);
     }
     poll::refresh(&state, project.id);
     let result = prepare_run(&state, project, number, &kept, start, planting).await;
-    if let (Some(run), Err(e)) = (waited, &result) {
-        state.end_unstarted(of, run, e);
+    match &result {
+        Err(e) if waited => state.end_unstarted(of, planting.run, e),
+        Err(_) => state.drop_unstarted(planting.run),
+        Ok(_) => {}
     }
     state.planting.lock().unwrap().remove(&of);
     // The stored agent has the number now. Without one, the farmhand is free.
@@ -1476,7 +1491,7 @@ async fn prepare_run(
     let started = async {
         let remember = |begun: &Begun| {
             state
-                .remember_start(start.waited, Some(begun))
+                .remember_start(planting.run, Some(begun))
                 .map_err(not_stored)
         };
         if !kept {
@@ -1538,7 +1553,7 @@ async fn prepare_run(
     match started {
         Ok(run) => Ok(run),
         Err((status, Json(mut e))) => {
-            let undone = take_back(state, start.waited, &tracker, number, &worktree, begun).await;
+            let undone = take_back(state, planting.run, &tracker, number, &worktree, begun).await;
             if let Err(undo) = undone {
                 let why = e["error"].as_str().unwrap_or_default();
                 e = json!({"error": format!("{why}\n\n{undo}")});

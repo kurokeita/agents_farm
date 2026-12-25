@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::pin::pin;
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -12,8 +13,9 @@ use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::time::timeout;
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
@@ -23,11 +25,16 @@ use crate::filters;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
+use crate::processes::{kill_tree, start_time};
 use crate::run_settings;
 use crate::runs::{self, Chore, Halt, Planting};
 use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
+
+static TRACKER_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
+    Duration::from_millis(crate::env_or("AGENTS_FARM_TRACKER_TIMEOUT_MS", 60_000))
+});
 
 // Lock order: saving, turn, polls, planting, asked or listeners, chores, moving, line, then db or
 // halts, then removing. The drop of a `Farmhand` locks line and db.
@@ -78,6 +85,8 @@ impl AppState {
         grace: Duration,
         max_farmhands: i64,
     ) -> Arc<AppState> {
+        // Now, since a value that cannot be read must end the start, not the first poll.
+        LazyLock::force(&TRACKER_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
@@ -603,14 +612,43 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     output_of(program, ran)
 }
 
+/// Runs `gh` or `az`. One that never answers would hold up its project for good, so it is killed.
+pub async fn run_tracker(program: &str, args: &[&str], input: &str) -> Result<String, String> {
+    let spawned = spawn_piped(program, args);
+    let pid = spawned.as_ref().ok().and_then(Child::id);
+    let mut answer = pin!(answer_of(program, spawned, input));
+    if let Ok(answer) = timeout(*TRACKER_TIMEOUT, &mut answer).await {
+        return answer;
+    }
+    // With its children: Homebrew's `az` is a shell around the Python that does the work.
+    if let Some(pid) = pid {
+        kill_tree(pid, &start_time(pid).await).await;
+    }
+    Err(format!(
+        "{program} gave no answer within {:?}, so the factory ended it",
+        *TRACKER_TIMEOUT
+    ))
+}
+
 /// `input` must fit a pipe's buffer, since it is written in one go before any output is read.
 pub async fn run_with_input(program: &str, args: &[&str], input: &str) -> Result<String, String> {
-    let spawned = Command::new(program)
+    answer_of(program, spawn_piped(program, args), input).await
+}
+
+fn spawn_piped(program: &str, args: &[&str]) -> std::io::Result<Child> {
+    Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
+        .spawn()
+}
+
+async fn answer_of(
+    program: &str,
+    spawned: std::io::Result<Child>,
+    input: &str,
+) -> Result<String, String> {
     let ran = async {
         let mut child = spawned?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -634,7 +672,7 @@ fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, Stri
 }
 
 pub async fn gh(args: &[&str]) -> Result<String, String> {
-    run_command("gh", args).await
+    run_tracker("gh", args, "").await
 }
 
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.
