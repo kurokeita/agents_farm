@@ -261,6 +261,7 @@ button.place:enabled {
 	background: var(--paper);
 	border: 3px solid var(--ink);
 	box-shadow: 4px 4px 0 var(--ink);
+	overflow-wrap: anywhere;
 	transform: translate(-50%, -50%);
 }
 
