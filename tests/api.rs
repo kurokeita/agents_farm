@@ -3157,7 +3157,7 @@ async fn reviewers_work_at_once_and_what_they_find_is_fixed_or_parked() {
     std::fs::write(&reviewed, "").unwrap();
 
     farm.until_run_is_at("running", "judge").await;
-    let left = json!([farmhand(0, true)]);
+    let left = TriageFarm::farmhand(false);
     assert_eq!(busy_farmhands(&farm.host).await, left);
     std::fs::write(&judged, "").unwrap();
     farm.until_run_is("finished").await;

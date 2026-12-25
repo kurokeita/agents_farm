@@ -649,8 +649,10 @@ test("a stage with several agents shows the one that is picked, also after a Res
 	await shows(9);
 	expect(picked()[2]).toEqual(["Reviewer 3", "true"]);
 
-	const review = { stage: "review", agents: [7, 10, 11] } as const;
-	const stages = [...working.stages, { ...review, agents: [...review.agents] }];
+	const stages: Run["stages"] = [
+		...working.stages,
+		{ stage: "review", agents: [7, 10, 11] },
+	];
 	pollBrings({ runs: { "7": [{ ...reviewing, stages }] } });
 	await shows(11);
 
