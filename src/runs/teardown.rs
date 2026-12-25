@@ -191,17 +191,32 @@ impl AppState {
     }
 
     /// Gives the run the teardown that the project has now, and waits for a farmhand if that one
-    /// needs any. The dev can change it during the wait.
-    async fn farmhand_for_teardown(self: &Arc<Self>, run: &mut Run) -> Option<Farmhand> {
+    /// needs any. The dev can change it during the wait. The other one is what a click agreed to lose,
+    /// and is there only after a wait.
+    async fn farmhand_for_teardown(
+        self: &Arc<Self>,
+        run: &mut Run,
+        asked: bool,
+    ) -> (Option<Farmhand>, Option<Unsaved>) {
         self.take_latest_teardown(run);
         if !run.needs_farmhand(Stage::Teardown) {
-            return None;
+            return (None, None);
         }
-        let farmhand = self.ask_for_farmhand(run.request(false));
+        let mut farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
+        if let Ok(farmhand) = farmhand.try_recv() {
+            return (Some(farmhand), None);
+        }
+        // When this check fails, so did the one in the confirm, and the dev went on without it.
+        let agreed = if asked {
+            unsaved_now(run).await.ok()
+        } else {
+            None
+        };
         let farmhand = farmhand.await.ok();
         self.take_latest_teardown(run);
-        farmhand.filter(|_| run.needs_farmhand(Stage::Teardown))
+        let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
+        (farmhand, agreed)
     }
 
     fn take_latest_teardown(&self, run: &mut Run) {
@@ -344,7 +359,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
 
 async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {
     // Before the check, since work can come into the worktree while the teardown waits.
-    let farmhand = state.farmhand_for_teardown(&mut run).await;
+    let (farmhand, _) = state.farmhand_for_teardown(&mut run, false).await;
     let unsaved = in_time(unsaved_in(&run, &merged)).await;
     let not_started = match unsaved {
         Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run, farmhand) {
@@ -569,6 +584,23 @@ async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
     .await
 }
 
+async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), String> {
+    let Some(agreed) = agreed else { return Ok(()) };
+    let mut new = unsaved_now(run).await.map_err(|e| {
+        format!("the factory could not check the worktree for unsaved work again: {e}")
+    })?;
+    new.uncommitted.retain(|l| !agreed.uncommitted.contains(l));
+    new.lost.retain(|l| !agreed.lost.contains(l));
+    new.commits.retain(|l| !agreed.commits.contains(l));
+    if new.is_empty() {
+        return Ok(());
+    }
+    let new = new.described();
+    Err(format!(
+        "work came into the worktree while the teardown waited for a farmhand.{new}"
+    ))
+}
+
 /// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
 // shortcut: such a command is left to end by itself; kill it once they pile up.
 async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
@@ -606,8 +638,12 @@ pub async fn start(
     let mut run = run_with_worktree(&state, project_id, number)?;
     state.claim_worktree(&run)?;
     tokio::spawn(async move {
-        let farmhand = state.farmhand_for_teardown(&mut run).await;
-        match state.start_own_teardown(&mut run, farmhand) {
+        let (farmhand, agreed) = state.farmhand_for_teardown(&mut run, true).await;
+        let started = match nothing_new_since(&run, agreed).await {
+            Ok(()) => state.start_own_teardown(&mut run, farmhand),
+            Err(e) => Err(e),
+        };
+        match started {
             Ok(own) => tear_down(&state, run, own, true).await,
             Err(e) => {
                 state.report_teardown(&run, &format!("Nothing was torn down: {e}"));

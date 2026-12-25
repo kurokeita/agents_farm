@@ -1455,7 +1455,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
 - The script runs in the worktree, as a setup script does: with its arguments, with the port in `WORKTREE_PORT` and with no other variable. It may delete the folder it runs in.
 - The skill's agent runs in the worktree too. It may not push. When it removes its own worktree, its next Bash call can fail once. This was checked with Claude CLI 2.1.358 on 2026-12-25.
-- **No free farmhand for a teardown skill:** the teardown waits in the waiting line, unasked or after the dev's click. An unasked one looks for uncommitted and unpushed work after the wait.
+- **No free farmhand for a teardown skill:** the teardown waits in the waiting line, unasked or after the dev's click. An unasked one looks for uncommitted and unpushed work after the wait. One that the dev clicked looks for such work that came during the wait. When there is any, or when the check fails, nothing is deleted and the teardown Notice says why. When the check already failed at the click, the teardown goes on without it.
 - A work item whose teardown waits or runs is no seed, and Plant is refused until the teardown ends. See Farm view for its plot.
 - A teardown is a stage of the work item's latest working run, `teardown`, beside the stages the run already has. The run stays finished or stopped. The stage's chip opens its transcript, and what a script printed stays in the run files. Plain teardown has no agent and no chip.
 - Pause and Stop both end a teardown under way. The Notice then says that the dev stopped it.

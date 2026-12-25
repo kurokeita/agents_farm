@@ -2384,6 +2384,41 @@ async fn a_teardown_that_waited_takes_the_entry_that_the_project_has_by_then() {
 }
 
 #[tokio::test]
+async fn a_clicked_teardown_that_waited_keeps_work_that_came_since_the_click() {
+    let farm = TriageFarm::full_with_a_worktree().await;
+    farm.host.script(&beside(
+        triage_scenario(facts(&[], &[]), &[], working(farm.teardown_held_by("go"))),
+        100..101,
+    ));
+    std::fs::write(farm.fake_file("go"), "").unwrap();
+    std::fs::write(farm.worktree().join("agreed.md"), "").unwrap();
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.until_teardown_is(true).await;
+
+    farm.stop_run(2).await;
+
+    let work_comes_in = async {
+        for n in 0.. {
+            std::fs::write(farm.worktree().join(format!("new-{n}.md")), "mine").unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let notice = tokio::select! {
+        notice = farm.teardown_notice() => notice,
+        () = work_comes_in => unreachable!(),
+    };
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("?? new-"), "{notice}");
+    assert!(!body.contains("agreed.md"), "{notice}");
+    until_at_work(&farm.host, &[]).await;
+    poll_until(&farm.host, |p| p["worktrees"]["41"]["tearingDown"] == false).await;
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+#[tokio::test]
 async fn an_unasked_teardown_skill_waits_and_then_looks_for_unsaved_work_again() {
     for unsaved in [false, true] {
         let farm = TriageFarm::full_with_a_worktree().await;
