@@ -211,9 +211,9 @@ for (const key of endKeys) {
 		const log = pane.getByRole("log");
 		await expect(log).toContainText("growing line 5\n");
 		const height = () => log.evaluate((e) => e.scrollHeight);
-		const scrollUp = () =>
+		const scrollUp = (top = 0) =>
 			expect(async () => {
-				await log.evaluate((e) => e.scrollTo(0, 0));
+				await log.evaluate((e, top) => e.scrollTo(0, top), top);
 				await page.waitForTimeout(100);
 				expect(await fromEnd(log)).toBeGreaterThan(300);
 			}).toPass();
@@ -226,6 +226,8 @@ for (const key of endKeys) {
 		await expect.poll(height).toBeGreaterThan(before + 200);
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
+		// Not from the end, where the key does nothing if it comes before the glide to the top begins.
+		await scrollUp(500);
 		await page.keyboard.press("Home");
 		await page.waitForTimeout(30);
 		await page.keyboard.press(key);
