@@ -825,10 +825,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A `result` ends the stage only when no question is pending, the agent has read every feedback message the host sent, and no task that an interrupt moved to the background still runs. Otherwise the host waits for the next `result`.
 - The echo of a message is the sign that the agent has read it. A count of messages against results does not work: a message read at a tool boundary gets no `result` of its own.
 - When a task that an interrupt moved to the background ends, the agent gets another turn. Stdin is still open then, so the agent can ask a question, read feedback and be paused in that turn.
-- The host does not wait for a task that the agent started in the background itself, such as a dev server, or for a command that its timeout moved there. The stage ends as if the task did not exist.
+- The host does not wait for a task that the agent started in the background itself, such as a dev server, or for a command that its timeout moved there.
 - The host tells the two apart by two `system` events that the CLI sends between a message with priority now and its echo. `background_tasks_changed` lists every task in the background by `task_id`. `task_updated` with `is_backgrounded` set to true in its `patch` names a task that the agent was waiting for until then. A later list without the task means that it has ended.
 - Without these events the stage ends at the `result`, as if no task ran.
-- There is no time limit on the wait. If the task never ends, the stage ends when the agent stops the task, or by the dev's Pause or Stop. An agent that dies meanwhile has failed the stage, also when it gave an outcome before.
+- There is no time limit on the wait. If the task never ends, the stage ends when the agent stops the task, or by the dev's Pause or Stop.
 - At the `result` that ends the stage, the host closes stdin and the process exits.
 - Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits. A command that is still in the background then finishes too, and gets a turn with a `result` of its own.
 - The last `result` with an outcome is the stage's. One without an outcome, such as the empty one of a canceled question, never replaces one that has it. An error counts only when it ends the stage. An outcome from before the agent got to unread feedback counts only once the turn for that feedback ends: a Pause or a crash in that turn drops it. The same holds for an outcome from before an interrupted task ended.
