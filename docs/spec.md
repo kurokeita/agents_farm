@@ -1424,7 +1424,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
 - A submodule's local branches and stashes go with the worktree, so a commit there that none of the submodule's remote branches holds counts as missing too. This also covers a submodule that is no longer checked out, since git keeps its repository with the worktree.
 - The host looks for uncommitted work last, after its calls to the remote, in the worktree and in each submodule. Git settings that hide untracked files or submodule changes do not count.
-- When the host cannot check, for example with no network, the worktree counts as not clean and the Notice says why.
+- When the host cannot check, for example with no network, the worktree counts as not clean and the Notice says why. A check that takes longer than 20 seconds counts as failed, since a remote can take the connection and never answer.
 - **Clean:** teardown runs unasked. A teardown skill's agent may start unasked. The merge is the dev's decision.
 - **Not clean:** the inbox gets a teardown Notice with a Tear down action. Nothing is deleted until the dev clicks.
 - A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice.

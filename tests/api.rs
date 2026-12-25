@@ -6637,6 +6637,21 @@ async fn an_app_that_outlives_the_teardown_is_named_after_a_new_run_too() {
 }
 
 #[tokio::test]
+async fn a_remote_that_never_answers_leaves_the_worktree_to_the_dev() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let silent = "sleep 25; git-upload-pack";
+    let clone = farm.clone.path();
+    git(clone, &["config", "remote.origin.uploadpack", silent]);
+
+    farm.show(merged(&farm.head_commit()));
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("took longer than"), "{body}");
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn a_pull_request_that_was_closed_before_a_run_and_merged_after_it_ends_the_worktree() {
     let farm = TriageFarm::drafted(json!({})).await;
     let mut closed = facts(&[], &["kurokeita"]);

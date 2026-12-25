@@ -38,6 +38,8 @@ pub const TABLE: &str = "
         PRIMARY KEY (project_id, tracker_url, work_item, pull_requests)
     );";
 
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
+
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
@@ -303,7 +305,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
 }
 
 async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {
-    let unsaved = unsaved_in(&run, &merged).await;
+    let unsaved = in_time(unsaved_in(&run, &merged)).await;
     let not_started = match unsaved {
         Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run) {
             Ok(own) => return tear_down(&state, run, own, false).await,
@@ -524,12 +526,23 @@ fn repositories_in(folder: &Path, found: &mut BTreeSet<PathBuf>) -> std::io::Res
 
 /// What the dev would lose with a Tear down right now.
 async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
-    let merges = match run.tracker.read_any(run.number).await? {
-        Some(item) => run.tracker.merges(&item).await?,
-        None => vec![],
-    };
-    let merged: Vec<String> = merges.into_iter().flatten().collect();
-    unsaved_in(run, &merged).await
+    in_time(async {
+        let merges = match run.tracker.read_any(run.number).await? {
+            Some(item) => run.tracker.merges(&item).await?,
+            None => vec![],
+        };
+        let merged: Vec<String> = merges.into_iter().flatten().collect();
+        unsaved_in(run, &merged).await
+    })
+    .await
+}
+
+/// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
+// shortcut: such a command is left to end by itself; kill it once they pile up.
+async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
+    timeout(CHECK_LIMIT, check)
+        .await
+        .unwrap_or_else(|_| Err(format!("it took longer than {CHECK_LIMIT:?}")))
 }
 
 fn run_with_worktree(state: &AppState, project_id: i64, number: i64) -> Result<Run, Failure> {
