@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use serde_json::json;
+use tokio::sync::oneshot;
 
 use super::{
     Run, Start, finish, first_turns, go_on_from_line, reported, stage_in, stage_outcome,
     start_from_line, teardown,
 };
-use crate::farmhands::Request;
+use crate::farmhands::{Farmhand, Request};
 use crate::inbox::INTERRUPTED;
 use crate::poll;
 use crate::processes::kill_tree;
@@ -29,15 +30,31 @@ struct CutOff {
     files: AgentFiles,
 }
 
+/// Where the data folder was at the last start.
+pub const TABLE: &str = "
+    CREATE TABLE IF NOT EXISTS data_folder (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        path TEXT NOT NULL
+    );";
+
 /// Before the first request and the first poll, which would find runs at work that are not.
 pub async fn recover(state: &Arc<AppState>) {
     let cut_off = cut_off_agents(state);
-    for agent in &cut_off {
-        if let Some((pid, started)) = &agent.process {
-            kill_tree(*pid, started).await;
+    let folder = state.data_dir.to_string_lossy();
+    let before: Vec<String> = state.rows("SELECT path FROM data_folder", [], |r| r.get(0));
+    // In a copy, the process ids are those of the original's agents, which may be at work.
+    if before.first().is_some_and(|before| *before == folder) {
+        for agent in &cut_off {
+            if let Some((pid, started)) = &agent.process {
+                kill_tree(*pid, started).await;
+            }
         }
     }
     let ended = settle(state, cut_off);
+    let store = "INSERT OR REPLACE INTO data_folder (id, path) VALUES (1, ?1)";
+    if let Err(e) = state.db.lock().unwrap().execute(store, [folder]) {
+        eprintln!("could not store the path of the data folder: {e}");
+    }
     state.start_polls();
     for (run, outcome) in ended {
         let state = state.clone();
@@ -65,7 +82,11 @@ fn cut_off_agents(state: &AppState) -> Vec<CutOff> {
             files: AgentFiles::of(state, run, id),
         })
     });
-    agents.retain(|a| !a.files.outcome.exists() && (a.process.is_some() || a.files.log.exists()));
+    agents.retain(|a| {
+        // Read, since the factory can have ended in the middle of writing it.
+        let ended = state.outcome_of(a.run, a.id).is_some();
+        !ended && (a.process.is_some() || a.files.log.exists())
+    });
     agents
 }
 
@@ -112,21 +133,22 @@ fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
         pause_before_its_stage(state, &run);
         return None;
     }
-    let outcomes = run.agents.iter().map(|agent| {
-        let outcome = state.outcome_of(run.id, agent.id);
-        outcome.filter(|outcome| outcome.status != Status::Interrupted)
-    });
+    let outcomes = run.agents.iter();
+    let outcomes = outcomes.map(|agent| state.outcome_of(run.id, agent.id));
     let Some(outcomes) = outcomes.collect::<Option<Vec<_>>>() else {
         let stage = run.stage.name();
         let body = format!(
             "The factory restarted while the {stage} stage was under way. Retry stage runs it again."
         );
-        pause(state, &run, INTERRUPTED, &body);
+        pause(state, &run, Some((INTERRUPTED, &body)));
         return None;
     };
     let outcome = stage_outcome(outcomes, false);
     if outcome.status != Status::Done {
-        pause(state, &run, outcome.status.name(), &outcome.summary);
+        // The dev paused it, so there is nothing to tell.
+        let by_dev = outcome.status == Status::Interrupted;
+        let notice = (outcome.status.name(), &*outcome.summary);
+        pause(state, &run, Some(notice).filter(|_| !by_dev));
         return None;
     }
     let checks = run.settings.browser_checks();
@@ -135,7 +157,7 @@ fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
     };
     match state.enter_stage(&run, next) {
         Ok(run) => pause_before_its_stage(state, &run),
-        Err(e) => pause(state, &run, Status::Failed.name(), &e),
+        Err(e) => pause(state, &run, Some((Status::Failed.name(), &e))),
     }
     None
 }
@@ -164,13 +186,21 @@ fn pause_before_its_stage(state: &Arc<AppState>, run: &Run) {
     let body = format!(
         "The factory restarted between two stages. The one before got done, and Continue starts the {stage} stage."
     );
-    pause(state, run, INTERRUPTED, &body);
+    pause(state, run, Some((INTERRUPTED, &body)));
 }
 
-fn pause(state: &Arc<AppState>, run: &Run, reason: &str, body: &str) {
-    if let Err(e) = state.pause_run(run, Some((reason, body))) {
+fn pause(state: &Arc<AppState>, run: &Run, notice: Option<(&str, &str)>) {
+    if let Err(e) = state.pause_run(run, notice) {
         eprintln!("could not pause run {}: {e}", run.id);
     }
+}
+
+struct WaitingPlant {
+    run: i64,
+    of: (i64, i64),
+    tracker_url: String,
+    stage: Stage,
+    settings: RunSettings,
 }
 
 /// Runs that have started go first, then the oldest request. Each waits in a task of its own, so one
@@ -185,21 +215,69 @@ fn start_line(state: &Arc<AppState>) {
         let stage = stage_in(r, 3)?;
         Ok((r.get(0)?, of, stage, r.get(4)?, r.get(5)?, r.get(6)?))
     });
+    let mut plants = vec![];
     for (id, of, stage, tracker_url, settings, started) in waiting {
-        let request = Request {
-            of,
-            run: Some(id),
-            started,
-            planted: !started && state.is_from_the_seed_bag(of),
-        };
-        let farmhand = state.ask_for_farmhand(request);
         if started {
+            let farmhand = ask_for_farmhand(state, id, of, started);
             tokio::spawn(go_on_from_line(state.clone(), id, farmhand));
         } else {
+            let settings = RunSettings::stored(settings);
+            plants.push(WaitingPlant {
+                run: id,
+                of,
+                tracker_url,
+                stage,
+                settings,
+            });
+        }
+    }
+    tokio::spawn(queue_plants(state.clone(), plants));
+}
+
+fn ask_for_farmhand(
+    state: &Arc<AppState>,
+    run: i64,
+    of: (i64, i64),
+    started: bool,
+) -> oneshot::Receiver<Farmhand> {
+    state.ask_for_farmhand(Request {
+        of,
+        run: Some(run),
+        started,
+        planted: !started && state.is_from_the_seed_bag(of),
+    })
+}
+
+/// A Plant gets in line after a good poll of its project: with no network yet, its start would fail
+/// and end it.
+async fn queue_plants(state: Arc<AppState>, mut plants: Vec<WaitingPlant>) {
+    let mut changes = state.changes.subscribe();
+    let status = |plant: &WaitingPlant| poll::status(&state, plant.of.0);
+    // The first polls end in any order, and the oldest Plant goes first across all projects.
+    while plants
+        .iter()
+        .any(|p| status(p) == Some(poll::Status::Waiting))
+    {
+        let _ = changes.recv().await;
+    }
+    while !plants.is_empty() {
+        // A project that is not polled gets a start that says why.
+        let is_ready = |p: &WaitingPlant| matches!(status(p), None | Some(poll::Status::Ok));
+        let (ready, others) = plants.into_iter().partition(is_ready);
+        plants = others;
+        for WaitingPlant {
+            run,
+            of,
+            tracker_url,
+            stage,
+            settings,
+        } in ready
+        {
+            let farmhand = ask_for_farmhand(&state, run, of, false);
             let start = Start {
                 stage,
-                settings: RunSettings::stored(settings),
-                waited: Some(id),
+                settings,
+                waited: Some(run),
             };
             tokio::spawn(start_from_line(
                 state.clone(),
@@ -208,6 +286,9 @@ fn start_line(state: &Arc<AppState>) {
                 start,
                 farmhand,
             ));
+        }
+        if !plants.is_empty() {
+            let _ = changes.recv().await;
         }
     }
 }

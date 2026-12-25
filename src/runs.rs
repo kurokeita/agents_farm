@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -37,6 +37,9 @@ use crate::work_items::{Owner, State as LocalState, WorkItem};
 
 pub mod restart;
 pub mod teardown;
+mod undo;
+
+use undo::{Begun, Cut, take_back, take_back_cut_off};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -59,7 +62,7 @@ pub const TABLES: &str = "
         port INTEGER,
         requested_at INTEGER,
         note TEXT,
-        cut_branch TEXT,
+        begun TEXT,
         teardown_asked INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
@@ -366,20 +369,22 @@ impl AppState {
         Some(taken)
     }
 
-    /// Ends a waiting Plant and returns its project. The tracker never heard of it, so nothing is
-    /// undone. `None` when the run is no such one.
-    fn un_plant(&self, run: i64) -> Result<Option<i64>, Failure> {
-        let planting = self.planting.lock().unwrap();
+    /// Ends a waiting Plant and returns its project. `None` when the run is no such one. An error
+    /// leaves it waiting.
+    async fn un_plant(&self, run: i64) -> Result<Option<i64>, Failure> {
+        let _turn = self.turn.lock().await;
         let waiting = "SELECT project_id, work_item FROM runs WHERE id = ?1 AND state = 'waiting'
                 AND NOT EXISTS (SELECT 1 FROM agents WHERE run_id = ?1)";
         let of = self.rows(waiting, [run], |r| Ok((r.get(0)?, r.get(1)?)));
         let Some(of) = of.first() else {
             return Ok(None);
         };
-        if planting.contains_key(of) {
+        if self.planting.lock().unwrap().contains_key(of) {
             let message = "The run is starting. Stop it once it has started";
             return Err(refuse(StatusCode::CONFLICT, message));
         }
+        let taken_back = take_back_cut_off(self, run).await;
+        taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
         let stop = "UPDATE runs SET state = 'stopped' WHERE id = ?1";
         let stopped = self.db.lock().unwrap().execute(stop, [run]);
         stopped.map_err(not_stored)?;
@@ -682,30 +687,6 @@ impl AppState {
                 return Ok(port.into());
             }
         }
-    }
-
-    /// Stores what a start is about to do on the run that waited for it, before it does so. Without
-    /// that run there is nowhere to store it.
-    fn remember_start(
-        &self,
-        waited: Option<i64>,
-        column: &str,
-        value: impl ToSql,
-    ) -> rusqlite::Result<()> {
-        let sql = format!("UPDATE runs SET {column} = ?1 WHERE id = ?2");
-        self.db
-            .lock()
-            .unwrap()
-            .execute(&sql, params![value, waited])?;
-        Ok(())
-    }
-
-    /// How far a start of the run came that a restart cut off: the branch of the worktree that it cut,
-    /// and whether it claimed the work item.
-    fn cut_off_start(&self, waited: Option<i64>) -> (Option<String>, bool) {
-        let start = "SELECT cut_branch, claimed FROM runs WHERE id = ?1";
-        let start = self.rows(start, [waited], |r| Ok((r.get(0)?, r.get(1)?)));
-        start.into_iter().next().unwrap_or_default()
     }
 
     /// Stores the run with its first agent, before the spawn, so the session id is known even if
@@ -1184,13 +1165,14 @@ async fn is_worktree(folder: &Path) -> bool {
 
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
-/// Returns whether the branch is new in the clone.
+/// `branch_exists` is for the clone. After an error the caller takes back what is there.
 async fn cut_worktree(
     clone_path: &str,
     worktree: &Path,
     branch: Option<&str>,
+    branch_exists: bool,
     earlier: bool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let path = worktree.to_string_lossy();
     if worktree.exists() {
         tokio::fs::remove_dir_all(worktree)
@@ -1199,22 +1181,11 @@ async fn cut_worktree(
     }
     // Git may still have the old worktree on record. `add --force` would pass over that, but over
     // its refusal to check out one branch in two worktrees as well.
-    let _ = git(clone_path, &["worktree", "remove", "--force", &path]).await;
-    let branch_existed = match branch {
-        Some(branch) => {
-            let list = ["-C", clone_path, "branch", "--list", branch];
-            !run_command("git", &list).await?.is_empty()
-        }
-        None => false,
-    };
+    let _ = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await;
     let mut source = "HEAD".to_string();
     if let Some(branch) = branch.filter(|_| earlier) {
-        if branch_existed {
-            let added = git(clone_path, &["worktree", "add", &path, branch]).await;
-            if added.is_err() && worktree.exists() {
-                remove_worktree(clone_path, worktree).await;
-            }
-            return added.map(|()| false);
+        if branch_exists {
+            return git(clone_path, &["worktree", "add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
         let list = ["-C", clone_path, "ls-remote", "origin", &on_remote];
@@ -1235,25 +1206,15 @@ async fn cut_worktree(
     add.extend([&*path, &head]);
     let added = git(clone_path, &add).await;
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
-    // A failed post-checkout hook leaves both behind. A branch from before may hold work.
-    if added.is_err() && !branch_existed {
-        undo_cut(clone_path, worktree, branch).await;
-    }
-    added.map(|()| true)
+    added
 }
 
-async fn undo_cut(clone_path: &str, worktree: &Path, branch: Option<&str>) {
-    remove_worktree(clone_path, worktree).await;
-    if let Some(branch) = branch
-        && let Err(e) = git(clone_path, &["branch", "-D", branch]).await
-    {
-        eprintln!("could not delete the new branch {branch}: {e}");
-    }
-}
+/// Twice, since git locks a worktree until its checkout is done.
+const REMOVE_WORKTREE: &[&str] = &["worktree", "remove", "--force", "--force"];
 
 async fn remove_worktree(clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    if let Err(e) = git(clone_path, &["worktree", "remove", "--force", &path]).await {
+    if let Err(e) = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await {
         eprintln!("could not remove {path}: {e}");
     }
 }
@@ -1333,10 +1294,16 @@ async fn start_from_line(
     let (Ok(farmhand), Some(run)) = (farmhand.await, start.waited) else {
         return;
     };
-    let Some(planting) = state.plant_waiting(of, run, start.stage, &farmhand) else {
+    let turn = state.turn.lock().await;
+    let planting = state.plant_waiting(of, run, start.stage, &farmhand);
+    drop(turn);
+    let Some(planting) = planting else {
         return;
     };
-    let project = project_to_plant(&state, of.0, &start.settings).and_then(|project| {
+    let taken_back = take_back_cut_off(&state, run).await;
+    let taken_back = taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e));
+    let project = taken_back.and_then(|()| {
+        let project = project_to_plant(&state, of.0, &start.settings)?;
         if project.tracker_url == tracker_url {
             return Ok(project);
         }
@@ -1405,14 +1372,10 @@ async fn prepare_run(
     let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let triages = stage == Stage::Triage;
-    let (cut_branch, claimed) = state.cut_off_start(start.waited);
-    let is_ours = |item: &WorkItem| claimed && item.owner == Owner::Mine;
     let read_startable = async || {
         let item = tracker.read_one(number, on_board).await.map_err(failed)?;
         let why = match item {
-            Some(item) if item.can_start(triages) || is_ours(&item) && item.can_start(false) => {
-                return Ok(item);
-            }
+            Some(item) if item.can_start(triages) => return Ok(item),
             Some(item) if item.is_done() => ": it is done",
             Some(item) if item.owner == Owner::Other => ": it is assigned to someone else",
             Some(_) => " in its present state",
@@ -1422,20 +1385,14 @@ async fn prepare_run(
         let message = format!("#{number} cannot be {done}{why}");
         Err(refuse(StatusCode::CONFLICT, message))
     };
-    let mut item = read_startable().await?;
+    let item = read_startable().await?;
     let worktree = worktree_of(state, project.id, &tracker, number, stage);
     let earlier = if triages {
         None
     } else {
         state.last_working_run(project.id, number)
     };
-    if let Some(branch) = &cut_branch
-        && earlier.is_none()
-        && worktree.exists()
-    {
-        undo_cut(&project.clone_path, &worktree, Some(branch)).await;
-    }
-    let kept = !triages && cut_branch.is_none() && worktree.exists();
+    let kept = !triages && worktree.exists();
     if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
         let path = worktree.display();
         let message = format!(
@@ -1473,35 +1430,53 @@ async fn prepare_run(
     if sets_up {
         start.stage = Stage::Setup;
     }
-    let new_branch = if kept {
-        false
-    } else {
-        state
-            .remember_start(start.waited, "cut_branch", branch)
-            .map_err(not_stored)?;
-        cut_worktree(&project.clone_path, &worktree, branch, earlier.is_some())
-            .await
-            .map_err(failed)?
-    };
-    let mut written = StartWrites::default();
+    let mut begun = Begun::default();
     let started = async {
-        // Again, since the fetch before the cut can take long enough for someone to take the item.
-        item = read_startable().await?;
-        if item.owner == Owner::Unassigned {
+        let remember = |begun: &Begun| {
             state
-                .remember_start(start.waited, "claimed", true)
-                .map_err(not_stored)?;
+                .remember_start(start.waited, Some(begun))
+                .map_err(not_stored)
+        };
+        if !kept {
+            let clone_path = &project.clone_path;
+            let branch_exists = match branch {
+                Some(branch) => {
+                    let list = ["-C", clone_path, "branch", "--list", branch];
+                    !run_command("git", &list).await.map_err(failed)?.is_empty()
+                }
+                None => false,
+            };
+            begun.cut = Some(Cut {
+                clone_path: clone_path.clone(),
+                branch: branch.filter(|_| !branch_exists).map(String::from),
+            });
+            remember(&begun)?;
+            cut_worktree(
+                clone_path,
+                &worktree,
+                branch,
+                branch_exists,
+                earlier.is_some(),
+            )
+            .await
+            .map_err(failed)?;
         }
-        let wrote = tracker.start_writes(&item, triages, &mut written).await;
-        written.claimed |= is_ours(&item);
-        wrote.map_err(failed)?;
+        // Again, since the fetch before the cut can take long enough for someone to take the item.
+        let item = read_startable().await?;
+        begun.written = tracker.plan_writes(&item, triages).map_err(failed)?;
+        remember(&begun)?;
+        begun.written = StartWrites::default();
+        tracker
+            .start_writes(&item, triages, &mut begun.written)
+            .await
+            .map_err(failed)?;
         let id = state
             .add_run(
                 &project,
                 number,
                 &start,
                 work.as_ref(),
-                written.claimed,
+                begun.written.claimed,
                 planting,
             )
             .map_err(|e| failed(format!("could not store the run: {e}")))?;
@@ -1515,13 +1490,13 @@ async fn prepare_run(
     .await;
     match started {
         Ok(run) => Ok(run),
-        Err(e) => {
-            tracker.undo_start(&item, &written).await;
-            if !kept {
-                let branch = branch.filter(|_| new_branch);
-                undo_cut(&project.clone_path, &worktree, branch).await;
+        Err((status, Json(mut e))) => {
+            let undone = take_back(state, start.waited, &tracker, number, &worktree, begun).await;
+            if let Err(undo) = undone {
+                let why = e["error"].as_str().unwrap_or_default();
+                e = json!({"error": format!("{why}\n\n{undo}")});
             }
-            Err(e)
+            Err((status, Json(e)))
         }
     }
 }
@@ -1895,7 +1870,15 @@ pub async fn stop(
     if let Some(result) = halt(&state, id, true).await {
         return ended(result);
     }
-    if let Some(project) = state.un_plant(id)? {
+    // A task of its own: a closed browser tab must not cut the undo of its start in half.
+    let un_planting = tokio::spawn({
+        let state = state.clone();
+        async move { state.un_plant(id).await }
+    });
+    let un_planted = un_planting.await;
+    if let Some(project) = un_planted
+        .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?
+    {
         poll::refresh(&state, project);
         return Ok(Json(json!({})));
     }

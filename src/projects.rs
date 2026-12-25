@@ -28,8 +28,8 @@ use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
-// Lock order: polls, planting, asked or listeners, chores, moving, line, then db or halts, then
-// removing. The drop of a `Farmhand` locks line and db.
+// Lock order: turn, polls, planting, asked or listeners, chores, moving, line, then db or halts,
+// then removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -49,6 +49,8 @@ pub struct AppState {
     pub removing: Mutex<BTreeSet<i64>>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
+    /// Held by an un-plant, so that the run's turn does not come in the middle of it.
+    pub turn: tokio::sync::Mutex<()>,
     /// The highest farmhand limit that the dev can set.
     pub max_farmhands: i64,
     /// By agent and request id.
@@ -85,6 +87,8 @@ impl AppState {
             .expect("create farmhand limit table");
         db.execute_batch(filters::TABLES)
             .expect("create filter tables");
+        db.execute_batch(runs::restart::TABLE)
+            .expect("create data folder table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -114,7 +118,7 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN requested_at INTEGER", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN note TEXT", []);
         // And for one from before restart recovery.
-        let _ = db.execute("ALTER TABLE runs ADD COLUMN cut_branch TEXT", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN begun TEXT", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN teardown_asked INTEGER", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
@@ -154,6 +158,7 @@ impl AppState {
             chores: Mutex::default(),
             removing: Mutex::default(),
             line: Mutex::default(),
+            turn: tokio::sync::Mutex::default(),
             max_farmhands,
             asked: Mutex::default(),
             halts: Mutex::default(),

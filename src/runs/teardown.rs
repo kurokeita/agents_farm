@@ -284,7 +284,7 @@ pub(super) fn drop_waiting(state: &AppState) {
     let waited: Vec<i64> = state.rows(waited, [], |r| r.get(0));
     for id in waited {
         if let Some(run) = state.run(id).filter(|run| run.worktree.exists()) {
-            let body = "The factory restarted before the teardown began, and dropped it. Nothing was deleted.";
+            let body = "The factory restarted before the teardown got done, and dropped it. The worktree folder is still there.";
             state.report_teardown(&run, body);
         }
         state.mark_teardown(id, false);

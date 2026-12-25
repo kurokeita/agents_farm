@@ -1,0 +1,93 @@
+//! Takes back what a run start did before it failed or before a factory restart cut it off.
+
+use std::path::Path;
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{git, remove_worktree, stage_in, worktree_of};
+use crate::azure::Scope;
+use crate::poll::{self, StartWrites, Tracker};
+use crate::projects::AppState;
+use crate::stages::Stage;
+
+/// What a run start did so far.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Begun {
+    pub cut: Option<Cut>,
+    pub written: StartWrites,
+}
+
+/// A worktree that the start cut.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Cut {
+    pub clone_path: String,
+    /// Only a branch that the start made. Any other may hold work.
+    pub branch: Option<String>,
+}
+
+impl AppState {
+    /// Stored before the start does it, since a write can go through without an answer. A start that
+    /// never waited has no stored run to keep it.
+    pub(super) fn remember_start(
+        &self,
+        waited: Option<i64>,
+        begun: Option<&Begun>,
+    ) -> rusqlite::Result<()> {
+        let begun = begun.map(|begun| json!(begun).to_string());
+        let sql = "UPDATE runs SET begun = ?1 WHERE id = ?2";
+        let db = self.db.lock().unwrap();
+        db.execute(sql, params![begun, waited]).map(drop)
+    }
+}
+
+/// An error is for the dev: the tracker still has what the start wrote.
+pub(super) async fn take_back(
+    state: &AppState,
+    waited: Option<i64>,
+    tracker: &Tracker,
+    number: i64,
+    worktree: &Path,
+    mut begun: Begun,
+) -> Result<(), String> {
+    let not_stored = |e| format!("not saved: {e}");
+    if let Some(Cut { clone_path, branch }) = begun.cut.take() {
+        remove_worktree(&clone_path, worktree).await;
+        if let Some(branch) = branch
+            && let Err(e) = git(&clone_path, &["branch", "-D", &branch]).await
+        {
+            eprintln!("could not delete the new branch {branch}: {e}");
+        }
+        // The next try must not delete a branch that came since.
+        state
+            .remember_start(waited, Some(&begun))
+            .map_err(not_stored)?;
+    }
+    let undone = tracker.undo_start(number, &begun.written).await;
+    undone.map_err(|e| {
+        format!("What the run start wrote to the tracker could not be taken back: {e}")
+    })?;
+    state.remember_start(waited, None).map_err(not_stored)
+}
+
+/// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
+/// another one by now.
+pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), String> {
+    let begun = "SELECT project_id, work_item, stage, tracker_url, begun FROM runs
+         WHERE id = ?1 AND begun IS NOT NULL";
+    type Row = (i64, i64, Stage, String, String);
+    let begun: Vec<Row> = state.rows(begun, [run], |r| {
+        let stage = stage_in(r, 2)?;
+        Ok((r.get(0)?, r.get(1)?, stage, r.get(3)?, r.get(4)?))
+    });
+    let Some((project, number, stage, url, begun)) = begun.into_iter().next() else {
+        return Ok(());
+    };
+    let tracker = Tracker::at(&url, &Scope::default()).ok_or("unreadable tracker URL")?;
+    let begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
+    let worktree = worktree_of(state, project, &tracker, number, stage);
+    take_back(state, Some(run), &tracker, number, &worktree, begun).await?;
+    poll::reread(state, project, &tracker, number).await;
+    Ok(())
+}

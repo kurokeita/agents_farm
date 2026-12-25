@@ -24,7 +24,8 @@ function buildAndRestart() {
 		backend = spawn(binary, { stdio: "inherit" });
 	};
 	if (backend && backend.exitCode === null && backend.signalCode === null) {
-		backend.once("exit", start);
+		// One that is still ending starts the new build already, and two starts would overlap.
+		if (!backend.killed) backend.once("exit", start);
 		backend.kill();
 	} else {
 		start();

@@ -5,11 +5,11 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::azure::{Board, Scope};
+use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
@@ -231,6 +231,11 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
+/// `None` for a project that is not polled.
+pub fn status(state: &AppState, id: i64) -> Option<Status> {
+    state.polls.lock().unwrap().get(&id).map(|p| p.status)
+}
+
 /// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker
 /// has them. `None` after a failed one.
 pub fn latest(
@@ -328,12 +333,13 @@ pub async fn refresh_one(
 }
 
 /// What a run start wrote, so that one that fails can take it back.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct StartWrites {
     pub claimed: bool,
-    pub untagged: bool,
-    /// To this state. Only on Azure DevOps.
-    pub moved: Option<String>,
+    /// The ready tags that it removed.
+    pub untagged: Vec<String>,
+    /// From one state to another. Only on Azure DevOps.
+    pub moved: Option<(String, String)>,
 }
 
 /// The tracker scope that a project reads.
@@ -372,6 +378,18 @@ impl Tracker {
         }
     }
 
+    /// All that `start_writes` is about to write.
+    pub fn plan_writes(&self, item: &WorkItem, triages: bool) -> Result<StartWrites, String> {
+        Ok(StartWrites {
+            claimed: item.owner == Owner::Unassigned,
+            untagged: item.ready_tags().into_iter().map(String::from).collect(),
+            moved: match self {
+                Tracker::GitHub(_) => None,
+                Tracker::AzureDevOps(_) => start_move(item, triages)?,
+            },
+        })
+    }
+
     pub async fn start_writes(
         &self,
         item: &WorkItem,
@@ -384,14 +402,10 @@ impl Tracker {
         }
     }
 
-    /// `item` is the work item from before the writes.
-    pub async fn undo_start(&self, item: &WorkItem, written: &StartWrites) {
-        let undone = match self {
-            Tracker::GitHub(repo) => repo.undo_start(item, written).await,
-            Tracker::AzureDevOps(board) => board.undo_start(item, written).await,
-        };
-        if let Err(e) = undone {
-            eprintln!("could not undo the run start on #{}: {e}", item.number);
+    pub async fn undo_start(&self, number: i64, written: &StartWrites) -> Result<(), String> {
+        match self {
+            Tracker::GitHub(repo) => repo.undo_start(number, written).await,
+            Tracker::AzureDevOps(board) => board.undo_start(number, written).await,
         }
     }
 
@@ -487,25 +501,27 @@ impl Repo {
             let claim = ["--add-assignee", "@me"];
             written.claimed = self.edit(item.number, &claim).await?;
         }
-        let ready_tags = item.ready_tags().join(",");
+        let ready_tags = item.ready_tags();
         if !ready_tags.is_empty() {
-            let untag = ["--remove-label", &ready_tags];
-            written.untagged = self.edit(item.number, &untag).await?;
+            let untag = ["--remove-label", &ready_tags.join(",")];
+            if self.edit(item.number, &untag).await? {
+                written.untagged = ready_tags.into_iter().map(String::from).collect();
+            }
         }
         Ok(())
     }
 
-    async fn undo_start(&self, item: &WorkItem, written: &StartWrites) -> Result<(), String> {
+    async fn undo_start(&self, number: i64, written: &StartWrites) -> Result<(), String> {
         let released = if written.claimed {
-            self.edit(item.number, RELEASE).await
+            self.edit(number, RELEASE).await
         } else {
             Ok(true)
         };
-        let ready_tags = item.ready_tags().join(",");
-        let retagged = if written.untagged {
-            self.edit(item.number, &["--add-label", &ready_tags]).await
-        } else {
+        let retagged = if written.untagged.is_empty() {
             Ok(true)
+        } else {
+            let retag = ["--add-label", &written.untagged.join(",")];
+            self.edit(number, &retag).await
         };
         released.and(retagged).map(drop)
     }
