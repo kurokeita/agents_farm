@@ -9071,6 +9071,24 @@ const OLD_TABLES: &str = "
     ALTER TABLE projects ADD COLUMN settings TEXT;
     ALTER TABLE projects ADD COLUMN scope TEXT;
     ALTER TABLE runs ADD COLUMN run_settings TEXT;
+    CREATE TABLE inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        project_id INTEGER NOT NULL,
+        work_item INTEGER,
+        run_id INTEGER,
+        stage TEXT,
+        agent_id INTEGER,
+        created_at INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        options TEXT,
+        multi_select INTEGER,
+        request_id TEXT,
+        reason TEXT
+    );
+    INSERT INTO inbox VALUES
+        (6, 'notice', 2, 41, 3, 'triage', NULL, 1, 'Run finished', 'Fine.', NULL, NULL, NULL, 'run finished');
     INSERT INTO projects VALUES
         (2, 'Widgets', 'github', 'https://github.com/acme/widgets', '/w', 'https://github.com/acme/widgets', '{}', '{}'),
         (5, 'Gadgets', 'github', 'https://github.com/acme/gadgets', '/g', 'https://github.com/acme/gadgets', NULL, NULL);
@@ -9099,7 +9117,7 @@ fn rows_of(db: &rusqlite::Connection, table: &str) -> Rows {
 
 #[tokio::test]
 async fn a_file_from_before_ids_were_kept_for_good_keeps_every_row_and_is_changed_once() {
-    const TABLES: [&str; 3] = ["projects", "runs", "agents"];
+    const TABLES: [&str; 4] = ["projects", "runs", "agents", "inbox"];
     let data = tempfile::tempdir().unwrap();
     let open = || rusqlite::Connection::open(data.path().join("agents_farm.sqlite")).unwrap();
     open().execute_batch(OLD_TABLES).unwrap();
@@ -10002,7 +10020,7 @@ fn review_thread(id: &str, is_resolved: bool) -> Value {
     let link = format!("{PULL_REQUEST}#discussion_{id}");
     json!({
         "id": id, "isResolved": is_resolved, "path": "src/poll.rs", "line": 12,
-        "comments": {"nodes": [
+        "comments": {"totalCount": 2, "nodes": [
             {"url": link, "body": format!("{id} is wrong."), "author": {"login": "someone"}},
             {"url": format!("{link}-reply"), "body": "Still.", "author": null},
         ]},
@@ -10990,6 +11008,440 @@ async fn a_rework_run_on_azure_devops_claims_and_pushes_and_moves_no_state() {
     }
 }
 
+/// The open Proposed replies, once there are `count`.
+async fn proposed(host: &Host, count: usize) -> Vec<Value> {
+    let replies = |snapshot: &Value| -> Vec<Value> {
+        let entries = snapshot["inbox"].as_array().unwrap().iter();
+        entries.filter(|e| e["kind"] == "reply").cloned().collect()
+    };
+    replies(&snapshot_until(host, |s| replies(s).len() == count).await)
+}
+
+/// `action` is post or skip.
+async fn act_on(host: &Host, entry: &Value, action: &str, text: &str) -> (u16, Value) {
+    let path = format!("/api/inbox/{}/{action}", entry["id"]);
+    send(reqwest::Method::POST, host, &path, &json!({"reply": text})).await
+}
+
+/// The `gh` call that posts in the review thread `id`.
+fn gh_reply(id: &str) -> Value {
+    let query = include_str!("../src/github_reply.graphql");
+    let (query, thread) = (format!("query={query}"), format!("thread={id}"));
+    json!({"args": ["api", "graphql", "-f", query, "-f", thread, "-F", "body=@-"]})
+}
+
+fn fixed_with(reply: &str) -> Value {
+    json!({"row": 1, "result": "fixed", "reply": reply})
+}
+
+const THREAD_A: &str = r#"[{"thread": {"id": "a"}}]"#;
+
+/// What a shell or `gh` could take for its own.
+const EDITED: &str = "@/etc/hosts \"$(id)\" `id`\n\n- 'done' \u{e6}\n";
+
+impl TriageFarm {
+    /// A run fixed the thread a, and its commit is on the remote branch.
+    async fn with_a_reply() -> (TriageFarm, Value) {
+        let results = json!([fixed_with("Closed it.")]);
+        let farm = TriageFarm::to_fix(json!({
+            "rework": {"run": COMMIT, "outcome": reworked(&results)},
+            "push": {"run": push()},
+        }))
+        .await;
+        farm.fixes_a().await;
+        farm.until_run_is("finished").await;
+        let reply = proposed(&farm.host, 1).await.remove(0);
+        (farm, reply)
+    }
+
+    async fn fixes_a(&self) -> u64 {
+        let rows = serde_json::from_str(THREAD_A).unwrap();
+        self.fixes(&run_settings(), rows, "").await
+    }
+
+    /// `gh` answers a post in the thread a with `answer`.
+    fn script_reply(&self, answer: Value) {
+        self.host.script(&TriageFarm::replying(answer));
+    }
+
+    fn replying(answer: Value) -> Value {
+        let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], json!({}));
+        let mut call = gh_reply("a");
+        let answer = answer.as_object().unwrap().clone();
+        call.as_object_mut().unwrap().extend(answer);
+        scenario["gh"].as_array_mut().unwrap().push(call);
+        scenario
+    }
+
+    async fn posts(&self, count: usize) -> Vec<Value> {
+        wait_for(|| self.host.calls("gh").len() >= count).await;
+        let calls = self.host.calls("gh");
+        assert_eq!(calls.len(), count, "{calls:?}");
+        calls.iter().map(|call| call["input"].clone()).collect()
+    }
+}
+
+#[tokio::test]
+async fn each_thread_that_a_pushed_rework_run_fixed_gets_one_reply_that_the_dev_edits_and_posts() {
+    let farm = with_a_parked_finding(json!({})).await;
+    let go = farm.fake_file("go");
+    let results = json!([
+        {"row": 1, "result": "fixed", "reply": "Of a finding."},
+        {"row": 2, "result": "fixed", "reply": "Closed it."},
+        {"row": 3, "result": "failed", "reply": "Of a failed row."},
+    ]);
+    farm.script_rework(json!({
+        "rework": {"run": COMMIT, "outcome": reworked(&results)},
+        "push": {"until": go, "run": push()},
+    }));
+    let mut rows: Value = serde_json::from_str(FINDING_AND_THREAD).unwrap();
+    let b = json!({"thread": {"id": "b"}});
+    rows.as_array_mut().unwrap().push(b);
+
+    let run = farm.fixes(&run_settings(), rows, "").await;
+
+    farm.until_run_is_at("running", "push").await;
+    proposed(&farm.host, 0).await;
+    std::fs::write(&go, "").unwrap();
+    farm.until_run_is("finished").await;
+    let mut reply = proposed(&farm.host, 1).await.remove(0);
+    let entry = reply.as_object_mut().unwrap();
+    assert!(entry.remove("createdAt").unwrap().is_i64());
+    let expected = json!({
+        "id": reply["id"], "kind": "reply", "project": 1, "workItem": TRIAGED, "run": run,
+        "stage": "rework", "agent": null, "title": "Proposed reply on src/poll.rs:12",
+        "body": "a is wrong.", "url": format!("{PULL_REQUEST}#discussion_a"),
+        "reply": "Closed it.", "mayBePosted": false,
+    });
+    assert_eq!(reply, expected);
+
+    farm.script_reply(json!({}));
+    let (status, body) = act_on(&farm.host, &reply, "post", EDITED).await;
+
+    assert_eq!(status, 200, "{body}");
+    proposed(&farm.host, 0).await;
+    assert_eq!(farm.posts(1).await, [EDITED]);
+    let again = act_on(&farm.host, &reply, "post", EDITED).await;
+    assert_eq!(again.0, 409, "{again:?}");
+    assert_eq!(farm.posts(1).await, [EDITED]);
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_posted_stays_and_says_why_until_the_dev_skips_it() {
+    let (farm, reply) = TriageFarm::with_a_reply().await;
+    farm.script_reply(json!({"exit": 1, "stderr": "gh: Could not resolve to a node"}));
+
+    let refused = act_on(&farm.host, &reply, "post", "Mine.").await;
+
+    let why = json!({"error": "gh: Could not resolve to a node"});
+    assert_eq!(refused, (502, why));
+    // An error says nothing about whether the tracker took the reply before it.
+    let mut doubtful = reply.clone();
+    doubtful["mayBePosted"] = true.into();
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
+    let blank = act_on(&farm.host, &reply, "post", " \n").await;
+    assert_eq!(blank.0, 400, "{blank:?}");
+
+    std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+    let off = act_on(&farm.host, &reply, "post", "Mine.").await;
+    assert_eq!(off, (409, json!({"error": "Tracker writes are off"})));
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
+
+    // Neither Dismiss nor a skip of a Notice takes the place of the other.
+    assert_eq!(act_on(&farm.host, &reply, "dismiss", "").await.0, 409);
+    let snapshot = snapshot_until(&farm.host, |_| true).await;
+    let mut entries = snapshot["inbox"].as_array().unwrap().iter();
+    let notice = entries.find(|e| e["kind"] == "notice").unwrap();
+    assert_eq!(act_on(&farm.host, notice, "skip", "").await.0, 409);
+    assert_eq!(act_on(&farm.host, &reply, "skip", "").await.0, 200);
+    proposed(&farm.host, 0).await;
+    assert_eq!(farm.posts(1).await, ["Mine."]);
+}
+
+#[tokio::test]
+async fn a_reply_that_is_on_its_way_takes_no_second_post_and_no_skip() {
+    let (farm, reply) = TriageFarm::with_a_reply().await;
+    let go = farm.fake_file("go");
+    farm.script_reply(json!({"until": go}));
+    let first = act_on(&farm.host, &reply, "post", "First.");
+    let others = async {
+        farm.posts(1).await;
+        for (action, text) in [("post", "First."), ("post", "Second."), ("skip", "")] {
+            let refused = act_on(&farm.host, &reply, action, text).await;
+            assert_eq!(refused.0, 409, "{refused:?}");
+        }
+        std::fs::write(&go, "").unwrap();
+    };
+
+    let ((status, body), ()) = tokio::join!(first, others);
+
+    assert_eq!(status, 200, "{body}");
+    proposed(&farm.host, 0).await;
+    assert_eq!(farm.posts(1).await, ["First."]);
+}
+
+#[tokio::test]
+async fn a_closed_browser_tab_does_not_cut_off_the_post_of_a_reply() {
+    let (farm, reply) = TriageFarm::with_a_reply().await;
+    let go = farm.fake_file("go");
+    farm.script_reply(json!({"until": go}));
+    {
+        let mut post = std::pin::pin!(act_on(&farm.host, &reply, "post", "Mine."));
+        tokio::select! {
+            answer = &mut post => panic!("{answer:?}"),
+            _ = farm.posts(1) => {}
+        }
+    }
+
+    std::fs::write(&go, "").unwrap();
+
+    proposed(&farm.host, 0).await;
+}
+
+#[tokio::test]
+async fn a_reply_whose_post_a_restart_cut_off_says_so_and_is_not_posted_unasked() {
+    let (farm, reply) = TriageFarm::with_a_reply().await;
+    farm.script_reply(json!({"until": farm.fake_file("go")}));
+    tokio::select! {
+        answer = act_on(&farm.host, &reply, "post", "Mine.") => panic!("{answer:?}"),
+        _ = farm.posts(1) => {}
+    }
+
+    let fails = json!({"exit": 1, "stderr": "gh: HTTP 502"});
+    let farm = farm.restarted(TriageFarm::replying(fails));
+
+    let mut doubtful = reply.clone();
+    doubtful["mayBePosted"] = true.into();
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
+    farm.until("drafted", false).await;
+    assert!(farm.host.calls("gh").is_empty());
+
+    // The one before can still have got through.
+    assert_eq!(act_on(&farm.host, &reply, "post", "Mine.").await.0, 502);
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
+    farm.script_reply(json!({}));
+    assert_eq!(act_on(&farm.host, &reply, "post", "Mine.").await.0, 200);
+    proposed(&farm.host, 0).await;
+}
+
+#[tokio::test]
+async fn a_new_reply_takes_the_place_of_the_unsent_one_in_the_same_thread() {
+    let (farm, old) = TriageFarm::with_a_reply().await;
+    let results = json!([fixed_with("Closed it for good.")]);
+    let stages = json!({
+        "rework": {"run": COMMIT, "outcome": reworked(&results)},
+        "push": {"run": push()},
+    });
+    let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
+    // Its first comment is deleted, and the thread takes its link from the next one.
+    let mut thread = review_thread("a", false);
+    let comments = thread["comments"]["nodes"].as_array_mut().unwrap();
+    comments.remove(0);
+    let threads = review_threads(PULL_REQUEST, &[&[thread]]);
+    scenario["gh"].as_array_mut().unwrap().insert(0, threads);
+    farm.host.script(&scenario);
+    farm.until_unresolved(1.into()).await;
+
+    farm.fixes_a().await;
+
+    farm.until_run_is("finished").await;
+    let new = proposed(&farm.host, 1).await.remove(0);
+    assert_eq!(new["reply"], "Closed it for good.");
+    assert_ne!(new["id"], old["id"]);
+    assert_ne!(new["url"], old["url"]);
+    assert_eq!(act_on(&farm.host, &old, "post", "Old.").await.0, 409);
+
+    // A later push proposes nothing again.
+    assert_eq!(act_on(&farm.host, &new, "skip", "").await.0, 200);
+    farm.script_rework(json!({"rework": {"run": COMMIT}, "push": {"run": push()}}));
+    farm.fixes(&run_settings(), json!([]), "Once more.").await;
+    farm.until_run_is("finished").await;
+    proposed(&farm.host, 0).await;
+}
+
+#[tokio::test]
+async fn the_replies_of_a_run_without_a_push_come_with_the_push_that_takes_its_commits_along() {
+    let results = json!([fixed_with("Closed it.")]);
+    let farm = TriageFarm::to_fix(json!({
+        "rework": {"run": COMMIT, "outcome": reworked(&results)},
+        "push": {"outcome": {"status": "done", "summary": "Pushed."}},
+    }))
+    .await;
+    let run = farm.fixes_a().await;
+    farm.until_run_is_at("paused", "push").await;
+    proposed(&farm.host, 0).await;
+    farm.stop_run(run).await;
+    farm.script_rework(json!({"push": {"run": push()}}));
+
+    farm.fixes(&run_settings(), json!([]), "Look.").await;
+
+    farm.until_run_is("finished").await;
+    let reply = proposed(&farm.host, 1).await.remove(0);
+    assert_eq!(
+        (&reply["run"], &reply["reply"]),
+        (&json!(run), &json!("Closed it."))
+    );
+}
+
+#[tokio::test]
+async fn a_thread_that_is_reported_as_fixed_without_a_commit_gets_no_reply() {
+    let results = json!([fixed_with("Closed it.")]);
+    let farm = TriageFarm::to_fix(json!({"rework": {"run": COMMIT}, "push": {"until": "/never"}}));
+    let farm = farm.await;
+    let run = farm.fixes(&run_settings(), json!([]), "Fix it.").await;
+    farm.until_run_is_at("running", "push").await;
+    farm.stop_run(run).await;
+    farm.script_rework(json!({
+        "rework": {"outcome": reworked(&results)}, "push": {"run": push()},
+    }));
+
+    farm.fixes_a().await;
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.reached().await, ["rework", "push", "summary"]);
+    proposed(&farm.host, 0).await;
+}
+
+#[tokio::test]
+async fn a_push_that_got_done_while_the_factory_was_down_brings_its_replies_once() {
+    let results = json!([fixed_with("Closed it.")]);
+    let farm = TriageFarm::to_fix(json!({
+        "rework": {"run": COMMIT, "outcome": reworked(&results)},
+        "push": {"stuck": true},
+    }))
+    .await;
+    let run = farm.fixes_a().await;
+    farm.until_run_is_at("running", "push").await;
+    wait_for(|| farm.prompts_of("push").len() == 1).await;
+    git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+    let agent = farm.latest_run().await["stages"][1]["agents"][0].clone();
+    let report = json!({"status": "done", "summary": "Pushed it."}).to_string();
+    let file = format!("runs/{run}/agent-{agent}.report.json");
+    std::fs::write(farm.data.path().join(file), report).unwrap();
+
+    let farm = farm.restarted(TriageFarm::replying(json!({})));
+
+    farm.until_run_is_at("paused", "summary").await;
+    let reply = proposed(&farm.host, 1).await.remove(0);
+    assert_eq!(act_on(&farm.host, &reply, "skip", "").await.0, 200);
+    let farm = farm.restarted(TriageFarm::replying(json!({})));
+    assert_eq!(farm.command_of(run, "continue", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    proposed(&farm.host, 0).await;
+}
+
+#[tokio::test]
+async fn an_unsent_reply_outlives_a_restart_and_its_transcripts_but_not_its_project() {
+    let (farm, reply) = TriageFarm::with_a_reply().await;
+    assert_eq!(farm.delete_transcripts().await.0, 200);
+
+    let farm = farm.restarted(TriageFarm::replying(json!({"exit": 1, "stderr": "no"})));
+
+    assert_eq!(proposed(&farm.host, 1).await[0], reply);
+    let posted = act_on(&farm.host, &reply, "post", "Mine.").await;
+    assert_eq!(
+        posted,
+        (502, json!({"error": "no"})),
+        "it still knows where to post"
+    );
+
+    let clone = farm.clone.path();
+    let worktree = farm.worktree();
+    git(
+        clone,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    );
+    poll_until(&farm.host, |poll| poll["removalBlockers"] == json!([])).await;
+    let (status, body) = remove(&farm.host, 1).await;
+    assert_eq!(status, 200, "{body}");
+    proposed(&farm.host, 0).await;
+    assert_eq!(farm.posts(1).await, ["Mine."]);
+}
+
+/// The `az` call that posts `text` in thread 1 of pull request 1.
+fn azure_reply(text: &str) -> Value {
+    let args = ["devops", "invoke", "--area", "git"];
+    let comments = [
+        "--resource",
+        "pullRequestThreadComments",
+        "--api-version",
+        "7.1",
+    ];
+    let route = ["--route-parameters", "project=agents-farm"];
+    let of_thread = ["repositoryId=agents-farm", "pullRequestId=1", "threadId=1"];
+    let args = [&args[..], &comments, &route, &of_thread].concat();
+    let comment = json!({"parentCommentId": 1, "content": text, "commentType": "text"});
+    az_call(&args, comment, &json!({"id": 2}))
+}
+
+#[tokio::test]
+async fn a_reply_goes_into_its_azure_devops_thread_and_changes_nothing_else_there() {
+    let seed = with_pull_request(azure_seed("Committed", "", "me"), 1);
+    let link = format!("{AZURE_URL}/_git/agents-farm/pullrequest/1");
+    let opened = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+    let push = format!("git push -q origin {SEED_BRANCH}");
+    let results = json!([fixed_with("Closed it.")]);
+    let claude = working(json!({
+        "draft-pr": {"outcome": opened, "run": push},
+        "rework": {"run": COMMIT, "outcome": reworked(&results)}, "push": {"run": push},
+    }));
+    let start = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
+    let runs = AzureRuns::start(start).await;
+    assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+    runs.until_run_is("finished").await;
+    let comment = json!({"id": 1, "author": {"displayName": "Dev Two"}, "content": "Too slow.",
+        "commentType": "text"});
+    let threads = json!([{"id": 1, "status": "active", "isDeleted": false,
+        "threadContext": null, "comments": [comment]}]);
+    let host = &runs.farm.host;
+    let script = |answer: Option<Value>| {
+        let mut scenario = azure_run_scenario(&seed, &[], &claude);
+        let calls = scenario["az"].as_array_mut().unwrap();
+        calls.insert(0, azure_threads(&threads));
+        calls.extend(answer);
+        host.script(&scenario);
+    };
+    script(None);
+    poll_until(host, |p| item(p, 1).unwrap()["unresolvedThreads"] == 1).await;
+    let rows = json!([{"thread": {"id": "1"}}]);
+    let body = json!({"settings": run_settings(), "rows": rows, "instructions": ""});
+    assert_eq!(runs.command("rework", &body).await.0, 200);
+    runs.until_run_is("finished").await;
+    let reply = proposed(host, 1).await.remove(0);
+    assert_eq!(reply["title"], "Proposed reply on the pull request");
+    assert_eq!(reply["body"], "Too slow.");
+    assert_eq!(reply["url"], format!("{link}?discussionId=1"));
+
+    let env = runs.fake_file(".env");
+    std::fs::write(&env, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+    let off = act_on(host, &reply, "post", EDITED).await;
+    assert_eq!(off, (409, json!({"error": "Tracker writes are off"})));
+    std::fs::remove_file(env).unwrap();
+    assert_eq!(proposed(host, 1).await[0], reply);
+    assert!(host.calls("az").is_empty());
+
+    let mut refused = azure_reply(EDITED);
+    refused["exit"] = 1.into();
+    refused["stderr"] = "TF401027: You need the Git permission.".into();
+    script(Some(refused));
+    let (status, body) = act_on(host, &reply, "post", EDITED).await;
+    assert_eq!(status, 502, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("TF401027"), "{error}");
+    assert_eq!(proposed(host, 1).await[0]["mayBePosted"], true);
+
+    script(Some(azure_reply(EDITED)));
+    let (status, body) = act_on(host, &reply, "post", EDITED).await;
+    assert_eq!(status, 200, "{body}");
+    proposed(host, 0).await;
+    let calls = host.calls("az");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for call in calls {
+        assert_eq!(call["az"], azure_reply(EDITED)["args"]);
+        assert_eq!(call["input"], azure_reply(EDITED)["stdin"]);
+    }
+}
+
 #[tokio::test]
 async fn unresolved_azure_devops_comment_threads_outlive_a_failed_read() {
     let seed = azure_seed("Committed", "", "me");
@@ -11054,6 +11506,197 @@ async fn unresolved_azure_devops_comment_threads_outlive_a_failed_read() {
     let poll = poll_until(&runs.farm.host, |p| p["status"] == "failed").await;
     assert_eq!(unresolved(&poll), 3);
     assert_eq!(rows().await, listed);
+}
+
+async fn threads_tab(host: &Host, number: u64) -> (u16, Value) {
+    let path = format!("/api/projects/1/work-items/{number}/threads");
+    send(reqwest::Method::GET, host, &path, &json!({})).await
+}
+
+#[tokio::test]
+async fn the_threads_tab_gets_all_comments_and_threads_from_github() {
+    let link = format!("https://github.com/kurokeita/agents_farm/issues/{TRIAGED}#issuecomment");
+    let comment = |id: i64, author: Value| json!({"url": format!("{link}-{id}"), "body": format!("Comment {id}"), "author": author});
+    let someone = json!({"login": "someone"});
+    let pages = [
+        [comment(1, someone.clone()), comment(2, Value::Null)],
+        [comment(3, someone.clone()), comment(4, someone)],
+    ]
+    .map(|nodes| {
+        let comments = json!({"pageInfo": {}, "nodes": nodes});
+        json!({"data": {"viewer": {"login": "kurokeita"},
+            "repository": {"issue": {"comments": comments}}}})
+    });
+    let comments = json!({
+        "args": ["api", "graphql", "--paginate", "--slurp", "-F", format!("number={TRIAGED}"),
+                 "-f", "owner=kurokeita", "-f", "name=agents_farm",
+                 "-f", "operationName=IssueComments", "-f", format!("query={ISSUES_QUERY}")],
+        "stdout": json!(pages).to_string(),
+    });
+    let mut long = review_thread("b", false);
+    long["comments"]["totalCount"] = 102.into();
+    let first_page = [review_thread("a", true), long];
+    let open = review_threads(PULL_REQUEST, &[&first_page, &[review_thread("c", false)]]);
+    let merged_link = "https://github.com/acme/widgets/pull/5";
+    let mut merged = review_threads(merged_link, &[]);
+    merged["args"][5] = "number=5".into();
+    merged["args"][7] = "owner=acme".into();
+    merged["args"][9] = "name=widgets".into();
+    merged["stderr"] = "gh: Could not resolve to a Repository".into();
+    merged["exit"] = 1.into();
+    let mut facts = drafted(&["kurokeita"]);
+    let linked = &mut facts["closedByPullRequestsReferences"]["nodes"];
+    linked.as_array_mut().unwrap().push(
+        json!({"isDraft": false, "state": "MERGED", "url": merged_link, "headRefOid": "abc"}),
+    );
+    let mut scenario = triage_scenario(facts, &[], json!({}));
+    let show = |scenario: &mut Value, answer: &Value| {
+        scenario["gh"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, answer.clone());
+    };
+    for answer in [&comments, &open, &merged] {
+        show(&mut scenario, answer);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start_with(data.path(), scenario.clone());
+    let _clone = add_this_repo(&host).await;
+    poll_until(&host, |p| p["status"] == "ok").await;
+
+    let (status, read) = threads_tab(&host, TRIAGED).await;
+
+    assert_eq!(status, 200, "{read}");
+    let listed = |id: i64, author: &str| {
+        json!({"url": format!("{link}-{id}"), "author": author,
+        "body": format!("Comment {id}"), "format": "markdown"})
+    };
+    let all = [
+        listed(1, "someone"),
+        listed(2, "ghost"),
+        listed(3, "someone"),
+        listed(4, "someone"),
+    ];
+    assert_eq!(read["comments"], json!({"read": all}));
+    let thread = |id: &str, resolved: bool, unread: i64| {
+        let mut thread = listed_thread(id, false);
+        thread.as_object_mut().unwrap().remove("addressed");
+        thread["resolved"] = resolved.into();
+        thread["unread"] = unread.into();
+        thread
+    };
+    let threads = [
+        thread("a", true, 0),
+        thread("b", false, 100),
+        thread("c", false, 0),
+    ];
+    let [open_one, merged_one] = &read["pullRequests"].as_array().unwrap()[..] else {
+        panic!("{read}");
+    };
+    assert_eq!(open_one, &json!({"url": PULL_REQUEST, "read": threads}));
+    assert_eq!(merged_one["url"], merged_link);
+    let error = merged_one["error"].as_str().unwrap();
+    assert!(error.contains("Could not resolve"), "{error}");
+
+    let mut refused = comments;
+    refused["stderr"] = "gh: HTTP 502".into();
+    refused["exit"] = 1.into();
+    show(&mut scenario, &refused);
+    host.script(&scenario);
+    let (_, read) = threads_tab(&host, TRIAGED).await;
+    let error = read["comments"]["error"].as_str().unwrap();
+    assert!(error.contains("HTTP 502"), "{error}");
+    assert_eq!(read["pullRequests"][0]["read"], json!(threads));
+
+    assert_eq!(threads_tab(&host, 9999).await.0, 404);
+}
+
+#[tokio::test]
+async fn the_threads_tab_gets_all_comments_and_threads_from_azure_devops() {
+    let author = json!({"displayName": "Dev Two"});
+    let comment = |id: i64, format: &str, text: &str| {
+        json!({"id": id, "text": text, "format": format,
+        "createdBy": author, "isDeleted": false})
+    };
+    let page = |token: &[&str], answer: Value| {
+        let options = [&["workItemId=1", "--query-parameters", "order=asc"], token].concat();
+        let mut call = az_invoke("comments", &options, Value::Null, &answer);
+        call["args"][7] = "7.1-preview".into();
+        call
+    };
+    let mut gone = comment(2, "html", "Gone");
+    gone["isDeleted"] = true.into();
+    let first = json!({"comments": [comment(1, "html", "<p>Old</p>"), gone],
+        "continuationToken": "a=b"});
+    let last = json!({"comments": [comment(3, "Markdown", "Say `&quot;`")],
+        "continuationToken": ""});
+    let said =
+        |kind: &str| json!([{"id": 1, "author": author, "content": "Why?", "commentType": kind}]);
+    let thread = |id: i64, status: Value, kind: &str| {
+        json!({"id": id, "status": status, "isDeleted": false, "threadContext": null,
+            "comments": said(kind)})
+    };
+    let mut deleted = thread(1, "active".into(), "text");
+    deleted["isDeleted"] = true.into();
+    let mut threads = vec![deleted, thread(2, Value::Null, "system")];
+    let statuses = [
+        "active", "pending", "fixed", "wontFix", "closed", "byDesign",
+    ];
+    threads.extend(
+        (3..)
+            .zip(statuses)
+            .map(|(id, s)| thread(id, s.into(), "text")),
+    );
+
+    // Active in the first round, and completed in the second: a poll no longer lists it.
+    for is_open in [true, false] {
+        let mut recorded = with_pull_request(azure_seed("Committed", "", "me"), 1);
+        let active = json!([{"pullRequestId": 1, "isDraft": true}]);
+        recorded["prs"] = if is_open { active } else { json!([]) };
+        let mut scenario = azure_run_scenario(&recorded, &[], &json!({}));
+        let pages = [
+            page(&[], first.clone()),
+            page(&["continuationToken=a=b"], last.clone()),
+        ];
+        let show = |scenario: &mut Value, answers: &[Value]| {
+            let az = scenario["az"].as_array_mut().unwrap();
+            az.splice(0..0, answers.iter().cloned());
+        };
+        show(&mut scenario, &pages);
+        show(&mut scenario, &[azure_threads(&json!(threads))]);
+        let farm = AzureFarm::start(scenario.clone(), 100).await;
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+        let (status, read) = threads_tab(&farm.host, 1).await;
+
+        assert_eq!(status, 200, "{read}");
+        let url = format!("{AZURE_URL}/_workitems/edit/1");
+        let listed = |format: &str, body: &str| {
+            json!({"url": url, "author": "Dev Two",
+            "body": body, "format": format})
+        };
+        let comments = [listed("html", "<p>Old</p>"), listed("markdown", "Say `\"`")];
+        assert_eq!(read["comments"], json!({"read": comments}));
+        let link = "https://dev.azure.com/acme/00000000-0000-0000-0000-000000000001/_git/\
+                    00000000-0000-0000-0000-000000000002/pullrequest/1";
+        let shown = |id: i64, resolved: bool| {
+            json!({"id": id.to_string(),
+            "url": format!("{link}?discussionId={id}"), "file": null, "line": null,
+            "comments": [{"author": "Dev Two", "body": "Why?"}], "resolved": resolved, "unread": 0})
+        };
+        let shown: Vec<Value> = (3..9).map(|id| shown(id, id > 4)).collect();
+        let pull_request = json!({"url": link, "read": shown});
+        assert_eq!(read["pullRequests"], json!([pull_request]));
+
+        // The first page alone would hide that there are more.
+        let mut refused = pages[1].clone();
+        refused["exit"] = 1.into();
+        show(&mut scenario, &[refused]);
+        farm.host.script(&scenario);
+        let (_, read) = threads_tab(&farm.host, 1).await;
+        assert!(read["comments"]["error"].is_string(), "{read}");
+        assert_eq!(read["pullRequests"], json!([pull_request]));
+    }
 }
 
 fn closed(reason: &str) -> Value {

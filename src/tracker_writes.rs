@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 const NAME: &str = "AGENTS_FARM_TRACKER_WRITES";
+pub const ARE_OFF: &str = "Tracker writes are off";
 
 /// Read again on every call, so a change needs no restart.
 pub fn are_on() -> bool {

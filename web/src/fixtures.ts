@@ -4,6 +4,7 @@ import {
 	type NoticeEntry,
 	type Poll,
 	type Project,
+	type ReplyEntry,
 	type Run,
 	type RunDefaults,
 	type RunSettings,
@@ -69,6 +70,22 @@ export const pausedNotice: NoticeEntry = {
 	body: "No access to the **logs**.",
 	reason: "failed",
 	actions: ["retry", "stop"],
+};
+
+export const proposedReply: ReplyEntry = {
+	id: 8,
+	kind: "reply",
+	project: 1,
+	workItem: 7,
+	run: 3,
+	stage: "rework",
+	agent: null,
+	createdAt: 3,
+	title: "Proposed reply on src/farewell.ts:9",
+	body: "Say it **twice**.",
+	url: "https://github.com/acme/widgets/pull/9#discussion_a",
+	reply: "It says it twice now.",
+	mayBePosted: false,
 };
 
 export const pollBrings = (changes: Partial<Poll>) =>

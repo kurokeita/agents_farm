@@ -12,14 +12,14 @@ use tokio::sync::Notify;
 
 use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
+use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse, run_with_input};
 use crate::runs::ListedRun;
 use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Facts, Owner, Thread, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
-    review_threads,
+    Discussion, Facts, ItemComment, Owner, Thread, WorkItem, derive, derive_shown, from_issue,
+    from_pages, issue_comments, plot_holders, review_threads,
 };
 
 #[cfg(test)]
@@ -511,6 +511,14 @@ impl Tracker {
         }
     }
 
+    /// Every comment of a work item.
+    pub async fn comments(&self, number: i64) -> Result<Vec<ItemComment>, String> {
+        match self {
+            Tracker::GitHub(repo) => repo.comments(number).await,
+            Tracker::AzureDevOps(board) => board.comments(number).await,
+        }
+    }
+
     /// The last commit of each closed pull request. `None` is one that was closed without a merge.
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
@@ -582,13 +590,24 @@ impl Repo {
         let Ok((repo, number)) = clip::on_github(self, link).await? else {
             return Ok(None);
         };
+        let (url, threads) = repo.review_threads(&number.to_string()).await?;
+        let unresolved = threads.into_iter().filter(|t| !t.resolved);
+        let is_open = item.open_pull_request(|open| open == url).is_some();
+        Ok(is_open.then(|| unresolved.map(|t| t.thread).collect()))
+    }
+
+    pub async fn review_threads(&self, number: &str) -> Result<(String, Vec<Discussion>), String> {
         let number = format!("number={number}");
         let options = ["--paginate", "--slurp", "-F", &number];
-        let out = repo.query("ReviewThreads", &options).await?;
-        let read = review_threads(&out);
-        let (url, threads) = read.map_err(|e| format!("unexpected review threads output: {e}"))?;
-        let is_open = item.open_pull_request(|open| open == url).is_some();
-        Ok(is_open.then_some(threads))
+        let out = self.query("ReviewThreads", &options).await?;
+        review_threads(&out).map_err(|e| format!("unexpected review threads output: {e}"))
+    }
+
+    async fn comments(&self, number: i64) -> Result<Vec<ItemComment>, String> {
+        let number = format!("number={number}");
+        let options = ["--paginate", "--slurp", "-F", &number];
+        let out = self.query("IssueComments", &options).await?;
+        issue_comments(&out).map_err(|e| format!("unexpected comments output: {e}"))
     }
 
     async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {
@@ -649,6 +668,19 @@ impl Repo {
         args.extend(["--body", text, "--attach", &clip]);
         write(&args).await.map(drop)
     }
+}
+
+/// Leaves the thread as open as it was. `false` when tracker writes are off.
+pub async fn reply(thread: &str, text: &str) -> Result<bool, String> {
+    if !tracker_writes::allow(&format!("a reply in the thread {thread}")) {
+        return Ok(false);
+    }
+    let query = format!("query={}", include_str!("github_reply.graphql"));
+    let thread = format!("thread={thread}");
+    let args = [
+        "api", "graphql", "-f", &query, "-f", &thread, "-F", "body=@-",
+    ];
+    run_with_input("gh", &args, text).await.map(|_| true)
 }
 
 /// `false` when tracker writes are off, so nothing was written.

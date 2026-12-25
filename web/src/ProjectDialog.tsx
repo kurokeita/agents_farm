@@ -213,6 +213,15 @@ function RemoveProject({
 }) {
 	const blockers =
 		useFarm((s) => s.farm.polls[project.id]?.removalBlockers) ?? [];
+	const unsent = useFarm(
+		(s) =>
+			s.inbox.filter((e) => e.kind === "reply" && e.project === project.id)
+				.length,
+	);
+	const replies =
+		unsent === 1
+			? " 1 unsent Proposed reply goes too."
+			: ` ${unsent} unsent Proposed replies go too.`;
 	const blocked = blockers.length > 0;
 	const reason = useId();
 	const trigger = useRef<HTMLButtonElement>(null);
@@ -237,7 +246,7 @@ function RemoveProject({
 			{asking && (
 				<TranscriptsConfirm
 					title={`Remove ${project.name}?`}
-					description="The factory forgets the project, with its settings, plots, inbox entries, runs and transcripts. The clone, its branches and the tracker stay as they are."
+					description={`The factory forgets the project, with its settings, plots, inbox entries, runs and transcripts. The clone, its branches and the tracker stay as they are.${unsent ? replies : ""}`}
 					action="Remove"
 					url={`/api/projects/${project.id}/transcripts`}
 					trigger={trigger}

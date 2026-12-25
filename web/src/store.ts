@@ -186,7 +186,16 @@ export type NoticeEntry = EntryBase & {
 	actions: (RunCommand | "dismiss" | "teardown")[];
 };
 
-export type InboxEntry = QuestionEntry | NoticeEntry;
+export type ReplyEntry = EntryBase & {
+	kind: "reply";
+	/** Of the review thread, whose first comment is the `body`. */
+	url: string;
+	reply: string;
+	/** A post failed or the factory ended during it, so the thread can have it already. */
+	mayBePosted: boolean;
+};
+
+export type InboxEntry = QuestionEntry | NoticeEntry | ReplyEntry;
 
 export type Snapshot = {
 	farm: {
@@ -216,7 +225,7 @@ export type Filter = {
 
 export type Draft = { chosen: string[]; text: string };
 
-export type PaneTab = "overview" | "transcript" | "inbox";
+export type PaneTab = "overview" | "transcript" | "inbox" | "threads";
 
 type FarmState = Snapshot & {
 	live: boolean;
@@ -334,16 +343,34 @@ export type LeftToFix = {
 		/** Why the run did not fix it. */
 		reason: string;
 	}[];
-	threads: {
-		id: string;
+	/** An addressed one has a pushed fix of a rework run, but nobody has resolved it. */
+	threads: (ReviewThread & { addressed: boolean })[];
+};
+
+export type ReviewThread = {
+	id: string;
+	url: string;
+	/** Null for one on the whole pull request. */
+	file: string | null;
+	line: number | null;
+	comments: { author: string; body: string }[];
+};
+
+/** Either what was read or why it could not be. */
+export type Part<T> = { read?: T[]; error?: string };
+
+/** The texts in it are other people's, so never safe to show unsanitized. */
+export type ThreadsOfItem = {
+	comments: Part<{
+		author: string;
+		body: string;
+		format: WorkItem["bodyFormat"];
 		url: string;
-		/** Null for one on the whole pull request. */
-		file: string | null;
-		line: number | null;
-		comments: { author: string; body: string }[];
-		/** A rework run has pushed a fix, but nobody has resolved it. */
-		addressed: boolean;
-	}[];
+	}>;
+	/** `unread` is how many more comments the tracker has. */
+	pullRequests: ({ url: string } & Part<
+		ReviewThread & { resolved: boolean; unread: number }
+	>)[];
 };
 
 export type ReworkRow =
@@ -393,3 +420,9 @@ export const answerQuestion = async (entry: number, answers: string[]) =>
 
 export const dismissNotice = async (entry: number) =>
 	(await request(`/api/inbox/${entry}/dismiss`, "POST", {})).error;
+
+export const postReply = async (entry: number, reply: string) =>
+	(await request(`/api/inbox/${entry}/post`, "POST", { reply })).error;
+
+export const skipReply = async (entry: number) =>
+	(await request(`/api/inbox/${entry}/skip`, "POST", {})).error;

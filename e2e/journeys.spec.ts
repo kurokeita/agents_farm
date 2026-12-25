@@ -204,7 +204,7 @@ test("the dev starts work on a ready work item and finds its draft pull request"
 	);
 });
 
-test("the dev fixes a parked finding and a review thread on the open pull request, by keyboard", async ({
+test("the dev fixes a parked finding and a review thread on the open pull request and posts an edited reply, by keyboard", async ({
 	page,
 }) => {
 	test.slow();
@@ -226,6 +226,7 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 		path: "src/farewell.ts",
 		line: 9,
 		comments: {
+			totalCount: 1,
 			nodes: [
 				{
 					url: `${pullRequest}#discussion_a`,
@@ -256,13 +257,18 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 				...done,
 				rows: [
 					{ ...row, row: 1 },
-					{ ...row, row: 2 },
+					{ ...row, row: 2, reply: "It says it twice." },
 				],
 			},
 		};
 		const push = { run: "git push -q origin HEAD" };
+		const reply = readFileSync("src/github_reply.graphql", "utf8");
+		const fields = ["-f", `query=${reply}`, "-f", "thread=a", "-F", "body=@-"];
 		const after = {
-			gh: ghCalls([drafted], [thread]),
+			gh: [
+				...ghCalls([drafted], [thread]),
+				{ args: ["api", "graphql", ...fields] },
+			],
 			claude: {
 				...claude,
 				stages: { rework, review: found([]), judge: found([]), push },
@@ -332,8 +338,8 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 		).toBeVisible();
 	const pushed = ["-C", farm.at("remote"), "log", "--all", "--format=%s"];
 	expect(execFileSync("git", pushed).toString()).toContain("greeted");
-	const calls = readFileSync(farm.at("calls.jsonl"), "utf8");
-	expect(calls).toContain("Greet it too.");
+	const calls = () => readFileSync(farm.at("calls.jsonl"), "utf8");
+	expect(calls()).toContain("Greet it too.");
 
 	await fix.press("Enter");
 	await expect(onLine).toContainText("addressed");
@@ -341,4 +347,18 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 	await press("Escape");
 	await expect(dialog).toBeHidden();
 	await expect(fix).toBeFocused();
+
+	await pane.getByRole("tab", { name: /^Inbox/ }).press("Enter");
+	const reply = pane.getByRole("textbox", { name: "Reply" });
+	await expect(reply).toHaveValue("It says it twice.");
+	await reply.press("ControlOrMeta+a");
+	await page.keyboard.type("Twice now.");
+	await press("Enter");
+	await page.keyboard.type("Thanks!");
+	await press("Tab");
+	await expect(pane.getByRole("button", { name: "Post" })).toBeFocused();
+	await press("Enter");
+	await expect(reply).toBeHidden();
+	const { input } = JSON.parse(calls().trim().split("\n").at(-1) ?? "");
+	expect(input).toBe("Twice now.\nThanks!");
 });

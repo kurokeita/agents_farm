@@ -13,6 +13,7 @@ export type OpenEntry = (
 const KIND: Record<InboxEntry["kind"], string> = {
 	question: "Question",
 	notice: "Notice",
+	reply: "Proposed reply",
 };
 
 export function useNotifications(onOpen: OpenEntry) {

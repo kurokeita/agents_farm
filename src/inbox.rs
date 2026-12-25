@@ -29,7 +29,11 @@ pub const TABLE: &str = "
         options TEXT,
         multi_select INTEGER,
         request_id TEXT,
-        reason TEXT
+        reason TEXT,
+        thread TEXT,
+        url TEXT,
+        reply TEXT,
+        posting TEXT
     );";
 
 pub const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
@@ -84,6 +88,13 @@ enum KindFields {
     Notice {
         reason: String,
         actions: &'static [&'static str],
+    },
+    Reply {
+        /// Of the review thread, whose first comment is the `body`.
+        url: String,
+        reply: String,
+        /// A post failed or the factory ended during it, so the thread can have it already.
+        may_be_posted: bool,
     },
 }
 
@@ -245,23 +256,33 @@ impl AppState {
             "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
                     title, body, options, multi_select, reason,
                     EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id
-                        AND a.unread_prompt IS NOT NULL AND a.interrupted IS NULL)
+                        AND a.unread_prompt IS NOT NULL AND a.interrupted IS NULL),
+                    url, reply, posting IS 'cut off'
              FROM inbox ORDER BY id",
             [],
             |r| {
-                let kind_fields = match r.get::<_, Option<String>>(12)? {
-                    Some(reason) => KindFields::Notice {
-                        actions: actions(&reason, r.get(13)?),
-                        reason,
+                let kind: String = r.get(1)?;
+                let kind_fields = match &*kind {
+                    "reply" => KindFields::Reply {
+                        url: r.get(14)?,
+                        reply: r.get(15)?,
+                        may_be_posted: r.get(16)?,
                     },
-                    None => KindFields::Question {
+                    "notice" => {
+                        let reason: String = r.get(12)?;
+                        KindFields::Notice {
+                            actions: actions(&reason, r.get(13)?),
+                            reason,
+                        }
+                    }
+                    _ => KindFields::Question {
                         options: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
                         multi_select: r.get(11)?,
                     },
                 };
                 Ok(Entry {
                     id: r.get(0)?,
-                    kind: r.get(1)?,
+                    kind,
                     project: r.get(2)?,
                     work_item: r.get(3)?,
                     run: r.get(4)?,

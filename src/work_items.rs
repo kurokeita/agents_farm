@@ -81,39 +81,79 @@ struct ReviewThread {
     path: String,
     /// `None` once a later commit changed the line.
     line: Option<u64>,
-    comments: Nodes<ReviewComment>,
+    comments: FirstComments,
 }
 
 #[derive(Deserialize)]
-struct ReviewComment {
+#[serde(rename_all = "camelCase")]
+struct FirstComments {
+    total_count: usize,
+    nodes: Vec<GitHubComment>,
+}
+
+#[derive(Deserialize)]
+struct GitHubComment {
     url: String,
     body: String,
     /// `None` for an account that is gone.
     author: Option<Account>,
 }
 
-/// The link of a pull request and its unresolved review threads, from the pages of their query.
-pub fn review_threads(json: &str) -> Result<(String, Vec<Thread>), serde_json::Error> {
+impl GitHubComment {
+    fn into_comment(self) -> Comment {
+        Comment {
+            author: self.author.map_or("ghost".into(), |a| a.login),
+            body: self.body,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Commented {
+    issue: CommentedIssue,
+}
+
+#[derive(Deserialize)]
+struct CommentedIssue {
+    comments: Nodes<GitHubComment>,
+}
+
+/// From the pages of their query.
+pub fn issue_comments(json: &str) -> Result<Vec<ItemComment>, serde_json::Error> {
+    let pages: Vec<Page<Commented>> = serde_json::from_str(json)?;
+    let comments = pages
+        .into_iter()
+        .flat_map(|page| page.data.repository.issue.comments.nodes);
+    Ok(comments
+        .map(|comment| ItemComment {
+            url: comment.url.clone(),
+            format: Format::Markdown,
+            comment: comment.into_comment(),
+        })
+        .collect())
+}
+
+/// The link of a pull request and its review threads, from the pages of their query.
+pub fn review_threads(json: &str) -> Result<(String, Vec<Discussion>), serde_json::Error> {
     let pages: Vec<Page<Reviewed>> = serde_json::from_str(json)?;
     let (mut link, mut threads) = (String::new(), vec![]);
     for page in pages {
         let pull_request = page.data.repository.pull_request;
         link = pull_request.url;
         let read = pull_request.review_threads.nodes.into_iter();
-        threads.extend(read.filter(|t| !t.is_resolved).map(|thread| {
-            let comments = thread.comments.nodes;
-            Thread {
-                id: thread.id,
-                url: comments.first().map_or(&link, |first| &first.url).clone(),
-                file: Some(thread.path),
-                line: thread.line,
-                comments: comments
-                    .into_iter()
-                    .map(|comment| Comment {
-                        author: comment.author.map_or("ghost".into(), |a| a.login),
-                        body: comment.body,
-                    })
-                    .collect(),
+        threads.extend(read.map(|thread| {
+            let FirstComments { total_count, nodes } = thread.comments;
+            let first = nodes.first();
+            Discussion {
+                resolved: thread.is_resolved,
+                unread: total_count.saturating_sub(nodes.len()),
+                thread: Thread {
+                    id: thread.id,
+                    url: first.map_or(&link, |first| &first.url).clone(),
+                    file: Some(thread.path),
+                    line: thread.line,
+                    comments: nodes.into_iter().map(GitHubComment::into_comment).collect(),
+                },
             }
         }));
     }
@@ -212,6 +252,9 @@ pub struct WorkItem {
     open_pull_requests: Vec<OpenPullRequest>,
     #[serde(skip)]
     closed_pull_requests: Vec<ClosedPullRequest>,
+    /// The link of every one, open or closed.
+    #[serde(skip)]
+    pub pull_requests: Vec<String>,
     /// The unresolved ones of the open pull request that a run of the factory opened. `None` without
     /// such a pull request.
     #[serde(rename = "unresolvedThreads", serialize_with = "count")]
@@ -250,6 +293,25 @@ pub struct Thread {
 pub struct Comment {
     pub author: String,
     pub body: String,
+}
+
+/// A thread of a pull request, for the Threads tab.
+#[derive(Serialize)]
+pub struct Discussion {
+    #[serde(flatten)]
+    pub thread: Thread,
+    pub resolved: bool,
+    /// How many more comments the tracker has.
+    pub unread: usize,
+}
+
+/// A comment on a work item. Both trackers list them flat.
+#[derive(Serialize)]
+pub struct ItemComment {
+    #[serde(flatten)]
+    pub comment: Comment,
+    pub url: String,
+    pub format: Format,
 }
 
 /// Merged, or closed without a merge.
@@ -504,6 +566,7 @@ pub struct Facts {
     pub category: Category,
     pub open_pull_requests: Vec<OpenPullRequest>,
     pub closed_pull_requests: Vec<ClosedPullRequest>,
+    pub pull_requests: Vec<String>,
     pub place: Option<Place>,
 }
 
@@ -527,8 +590,10 @@ impl Issue {
         } else {
             Owner::Other
         };
-        let pull_requests = self.closed_by_pull_requests_references.nodes.into_iter();
-        let (open, closed): (Vec<_>, Vec<_>) = pull_requests.partition(|pr| pr.state == "OPEN");
+        let linked = self.closed_by_pull_requests_references.nodes;
+        let pull_requests = linked.iter().map(|pr| pr.url.clone()).collect();
+        let (open, closed): (Vec<_>, Vec<_>) =
+            linked.into_iter().partition(|pr| pr.state == "OPEN");
         Facts {
             number: self.number,
             title: self.title,
@@ -555,6 +620,7 @@ impl Issue {
                     handle: pr.url,
                 })
                 .collect(),
+            pull_requests,
             place: None,
         }
     }
@@ -604,6 +670,7 @@ pub fn derive_shown(facts: Facts) -> WorkItem {
         owner: facts.owner,
         open_pull_requests: facts.open_pull_requests,
         closed_pull_requests: facts.closed_pull_requests,
+        pull_requests: facts.pull_requests,
         threads: None,
         place: facts.place,
     }

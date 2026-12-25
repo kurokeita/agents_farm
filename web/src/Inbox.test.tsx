@@ -15,6 +15,7 @@ import {
 	jsonPost,
 	pausedNotice as paused,
 	pollBrings,
+	proposedReply,
 	running,
 	widgets,
 } from "./fixtures";
@@ -108,10 +109,12 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 
 const focused = () => document.activeElement as HTMLElement;
 
-const answered = () =>
+const sentToInbox = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url.startsWith("/api/inbox/"))
-		.map(([url, init]) => [url, JSON.parse(String(init?.body)).answers]);
+		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+const answered = () =>
+	sentToInbox().map(([url, { answers }]) => [url, answers]);
 
 function openInbox(count: number) {
 	const button = screen.getByRole("button", { name: `Inbox (${count})` });
@@ -594,6 +597,75 @@ test("a project-level Notice marks its project's tab and has no button and no Op
 	expect(entry).toHaveTextContent("Gadgets");
 	expect(entry).toHaveTextContent("Log in again.");
 	expect(within(entry).queryByRole("button")).toBeNull();
+});
+
+test("an edited reply outlives a snapshot and its panel, and a double click posts it once", async () => {
+	show([proposedReply]);
+	let panel = within(openInbox(1));
+	expect(panel.getByText(proposedReply.title)).toBeVisible();
+	expect(panel.getByText("twice", { selector: "strong" })).toBeVisible();
+	expect(
+		panel.getByRole("link", { name: "Open it in the tracker" }),
+	).toHaveAttribute("href", proposedReply.url);
+	const reply = panel.getByRole("textbox", { name: "Reply" });
+	expect(reply).toHaveValue(proposedReply.reply);
+	expect(panel.queryByText(/may be in the thread/)).toBeNull();
+
+	fireEvent.change(reply, { target: { value: "Twice.\n\nThanks!" } });
+	act(() => useFarm.setState({ inbox: [{ ...proposedReply }] }));
+	expect(reply).toHaveValue("Twice.\n\nThanks!");
+	fireEvent.click(panel.getByRole("button", { name: "Close the inbox" }));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	panel = within(openInbox(1));
+	expect(panel.getByRole("textbox")).toHaveValue("Twice.\n\nThanks!");
+
+	const post = panel.getByRole("button", { name: "Post" });
+	fireEvent.click(post);
+	fireEvent.click(post);
+	await act(async () => {});
+	expect(sentToInbox()).toEqual([
+		["/api/inbox/8/post", { reply: "Twice.\n\nThanks!" }],
+	]);
+});
+
+test("a failed post shows why and keeps the edited text, and Skip sends no text", async () => {
+	fetchMock.mockResolvedValueOnce(
+		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
+	);
+	show([proposedReply]);
+	const panel = within(openInbox(1));
+	const reply = panel.getByRole("textbox", { name: "Reply" });
+	fireEvent.change(reply, { target: { value: "" } });
+	expect(reply).toHaveValue("");
+	fireEvent.change(reply, { target: { value: "Mine." } });
+	fireEvent.click(panel.getByRole("button", { name: "Post" }));
+	expect(await panel.findByRole("alert")).toHaveTextContent("gh: HTTP 502");
+	expect(reply).toHaveValue("Mine.");
+
+	fireEvent.click(panel.getByRole("button", { name: "Skip" }));
+	await act(async () => {});
+	expect(sentToInbox()).toEqual([
+		["/api/inbox/8/post", { reply: "Mine." }],
+		["/api/inbox/8/skip", {}],
+	]);
+});
+
+test("a reply whose post was cut off says that the thread may have it", () => {
+	show([{ ...proposedReply, mayBePosted: true }]);
+	const entry = within(openInbox(1)).getByRole("listitem");
+	expect(entry).toHaveTextContent("may be in the thread already");
+});
+
+test("a reply waits on the dev in the tab title, on the plot and in the notifications", async () => {
+	await showSwitchedOn();
+	arrive(proposedReply);
+	expect(document.title).toBe("(1) Agents Farm ● Widgets");
+	expect(document.querySelector(".plot-sign.warn")).toHaveTextContent(
+		"waiting on you",
+	);
+	expect(shown()).toEqual([
+		["Proposed reply · Widgets", { body: "#7 Add a farewell", tag: "8" }],
+	]);
 });
 
 class FakeNotification {

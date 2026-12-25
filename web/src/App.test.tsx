@@ -12,7 +12,9 @@ import {
 	choose,
 	gadgets,
 	item,
+	pausedNotice,
 	pollBrings,
+	proposedReply,
 	runDefaults,
 	running,
 	runSettings,
@@ -20,6 +22,7 @@ import {
 } from "./fixtures";
 import {
 	type Farmhands,
+	type InboxEntry,
 	type NoticeEntry,
 	type Poll,
 	type Project,
@@ -670,6 +673,30 @@ test("the confirm names the project, its runs and their size, and Cancel or Esca
 	const urls = fetchMock.mock.calls.map(([url]) => url);
 	expect(new Set(urls)).toEqual(new Set(["/api/projects/1/transcripts"]));
 });
+
+test.each([
+	[[], null],
+	[[proposedReply], "1 unsent Proposed reply goes too."],
+	[
+		[proposedReply, { ...proposedReply, id: 9 }],
+		"2 unsent Proposed replies go too.",
+	],
+])(
+	"the confirm says how many unsent replies of the project go: %#",
+	async (replies, says) => {
+		stubFetch(200, { runs: 1, bytes: 0 });
+		const others: InboxEntry[] = [
+			pausedNotice,
+			{ ...proposedReply, id: 10, project: 2 },
+		];
+		editWidgets(gadgets);
+		act(() => useFarm.setState({ inbox: [...others, ...replies] }));
+		fireEvent.click(removeProject() as HTMLElement);
+		const confirm = await confirmRemoval();
+		if (says) expect(confirm).toHaveAccessibleDescription(RegExp(says));
+		else expect(confirm).not.toHaveTextContent("unsent");
+	},
+);
 
 async function confirmsRemoval() {
 	fireEvent.click(removeProject() as HTMLElement);
