@@ -2,7 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { type RefObject, useState } from "react";
-import { CommandButton } from "./CommandButton";
+import { CommandButton, SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
@@ -66,7 +66,7 @@ function Question({ entry }: { entry: QuestionEntry }) {
 				}}
 			>
 				{entry.options.map(({ label, description }) => (
-					<Button
+					<SendButton
 						key={label}
 						className="pixel-button option"
 						// With one choice, a click would answer at once and drop the typed text.
@@ -79,7 +79,7 @@ function Question({ entry }: { entry: QuestionEntry }) {
 					>
 						{label}
 						{description && <small>{description}</small>}
-					</Button>
+					</SendButton>
 				))}
 				<div className="path-row">
 					<Input
@@ -91,14 +91,14 @@ function Question({ entry }: { entry: QuestionEntry }) {
 						value={text}
 						onValueChange={(text) => saveDraft(entry.id, { chosen, text })}
 					/>
-					<Button
+					<SendButton
 						type="submit"
 						className="pixel-button go"
 						disabled={busy || answers.length === 0}
 						focusableWhenDisabled
 					>
 						Answer
-					</Button>
+					</SendButton>
 				</div>
 			</form>
 			<FormError error={error} />

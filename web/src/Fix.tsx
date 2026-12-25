@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
@@ -242,7 +243,7 @@ function FixDialog({
 							>
 								Cancel
 							</Button>
-							<Button
+							<SendButton
 								className="pixel-button go"
 								disabled={
 									starting || (rows.length === 0 && !instructions.trim())
@@ -251,7 +252,7 @@ function FixDialog({
 								onClick={start}
 							>
 								Fix
-							</Button>
+							</SendButton>
 						</div>
 					</div>
 				</Dialog.Popup>

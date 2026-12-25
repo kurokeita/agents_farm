@@ -166,7 +166,9 @@ impl EventStream {
                 let block = String::from_utf8(block).unwrap();
                 let (name, data) = block.split_once('\n').unwrap();
                 let name = name.strip_prefix("event: ").unwrap();
-                let data = data.strip_prefix("data: ").unwrap_or_default();
+                let data = data
+                    .strip_prefix("data: ")
+                    .unwrap_or_else(|| panic!("a browser drops {name:?}, which has no data line"));
                 return (name.into(), data.trim_end().into());
             }
             let chunk = self.res.chunk().await.unwrap().expect("stream ended");
@@ -3260,6 +3262,29 @@ async fn agent_events_reach_the_event_stream() {
             "tool-result"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_reader_too_slow_for_the_stream_hears_that_it_missed_events() {
+    let folder = tempfile::tempdir().unwrap();
+    let replay = folder.path().join("replay");
+    // More than the sockets and the host's own queue hold for a reader that waits.
+    let text = "x".repeat(10_000);
+    let line =
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+    let end = json!({"type": "result", "subtype": "success"});
+    std::fs::write(
+        &replay,
+        format!("{line}\n").repeat(2_500) + &end.to_string(),
+    )
+    .unwrap();
+    let farm = TriageFarm::claimed(json!({"replay": replay, "result": done()})).await;
+    let mut slow = EventStream::open(&farm.host).await;
+
+    farm.plant().await;
+    wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
+
+    slow.find(|name, _| (name == "missed").then_some(())).await;
 }
 
 #[tokio::test]

@@ -1758,6 +1758,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Every connect starts with a full snapshot of the farm and the inbox, then live events.
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
+- Every event carries data, `{}` when it has nothing to say, because a browser drops an event without data.
+- Limit: each open tab holds one stream, and a browser allows about six connections to one host over HTTP/1.1. With a sixth tab of the factory in Chromium, or a seventh in Firefox, commands wait until a tab is closed.
 - A transcript opened late loads from its stream log first, then follows the stream.
 - The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked at the same place of the same stage of the run before this one, the oldest first. Only a parallel stage has more than one place, so a reviewer never gets the events of another. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading. An agent that never started has no log of its own, so its load answers 410 when the logs of all the agents before it are gone.
@@ -1972,6 +1974,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 
 - Client state lives in a Zustand store that the event stream feeds.
 - Every command is a plain `fetch` POST call. See Backend.
+- The second click of a double click never sends a command. The first one can move another button under the pointer: the next inbox entry moves up, and Pause takes the place of Resume. A key press always counts.
 
 ### Transcript rendering
 
@@ -1986,6 +1989,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The backend passes tracker content through untouched and says which of the two it is. The one exception is `&quot;` in Azure DevOps Markdown, which it turns back into a quote.
 - There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
 - Comment bodies in threads go through the same path as the description.
+- Content that cannot be parsed, such as thousands of nested quotes, shows "The factory could not read this description." in its place. The rest of the page stays.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
 
 ### Tracker images

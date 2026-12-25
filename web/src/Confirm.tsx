@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { request, type TranscriptSize } from "./store";
 
@@ -40,7 +41,7 @@ export function Confirm({
 						<Button type="button" className="pixel-button" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button
+						<SendButton
 							type="button"
 							className="pixel-button bad"
 							disabled={!checked}
@@ -48,7 +49,7 @@ export function Confirm({
 							onClick={onConfirm}
 						>
 							{action}
-						</Button>
+						</SendButton>
 					</div>
 				</Dialog.Popup>
 			</Dialog.Portal>

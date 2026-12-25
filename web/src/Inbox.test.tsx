@@ -194,6 +194,36 @@ test("one click on an option answers a question with one choice", async () => {
 	expect(answered()).toEqual([["/api/inbox/1/answer", ["Goodbye"]]]);
 });
 
+test.each<[string, InboxEntry, string]>([
+	["an option", farewell, "ByeShort."],
+	["Answer", farewell, "Answer"],
+	["Dismiss", { ...paused, actions: ["dismiss"] }, "Dismiss"],
+	["Retry stage", paused, "Retry stage"],
+])(
+	"a double click on %s leaves the entry that moves up alone",
+	async (_, entry, name) => {
+		const next = { ...entry, id: 20, run: 20 };
+		const sent = () => [...sentToInbox(), ...posted()].length;
+		show([entry, next]);
+		if (name === "Answer") {
+			const draft = { chosen: [], text: "Hey" };
+			useFarm.setState({ drafts: { [entry.id]: draft, 20: draft } });
+		}
+		const panel = within(openInbox(2));
+		fireEvent.click(panel.getAllByRole("button", { name })[0], { detail: 1 });
+		await act(async () => useFarm.setState({ inbox: [next] }));
+		const moved = panel.getByRole("button", { name });
+		fireEvent.click(moved, { detail: 2 });
+		await act(async () => {});
+		expect(sent()).toBe(1);
+
+		// What a browser sends for Enter.
+		fireEvent.click(moved, { detail: 0 });
+		await act(async () => {});
+		expect(sent()).toBe(2);
+	},
+);
+
 test("a multi-select question sends every chosen option and the free text", async () => {
 	show([greeting]);
 	const panel = within(openInbox(1));
