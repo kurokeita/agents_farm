@@ -94,11 +94,10 @@ impl AppState {
         let open = "SELECT project_id, run_id, thread, posting FROM inbox
             WHERE id = ?1 AND kind = 'reply' AND posting IS NOT 'under way'";
         let open = db.query_row(open, [entry], |r| {
-            let (run, thread, before) = (r.get(1)?, r.get(2)?, r.get(3)?);
             let posting = Posting {
-                run,
-                thread,
-                before,
+                run: r.get(1)?,
+                thread: r.get(2)?,
+                before: r.get(3)?,
             };
             Ok((r.get(0)?, posting))
         });

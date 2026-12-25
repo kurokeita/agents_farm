@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -190,6 +190,12 @@ fn is_fixed(results: &[RowResult], place: usize) -> bool {
     result.is_some_and(|result| result.result == RowEnd::Fixed)
 }
 
+fn store_in_rework(db: &Connection, run: i64, field: &str, value: &Value) -> rusqlite::Result<()> {
+    let store = "UPDATE runs SET rework = json_set(rework, ?1, json(?2)) WHERE id = ?3";
+    db.execute(store, params![field, value.to_string(), run])
+        .map(drop)
+}
+
 /// Whether the first Fix of `run` made a commit, which git says and not the agent. An error is for a
 /// Fix that left its work uncommitted.
 pub(super) async fn check_fix(
@@ -199,7 +205,8 @@ pub(super) async fn check_fix(
 ) -> Result<bool, String> {
     let last = last_commit(&run.worktree).await?;
     if last != rework.base {
-        state.store_in_rework(run.id, "$.head", &json!(last))?;
+        let stored = store_in_rework(&state.db.lock().unwrap(), run.id, "$.head", &json!(last));
+        stored.map_err(|e| format!("could not store what git shows of run {}: {e}", run.id))?;
         return Ok(true);
     }
     let results = state.row_results(run.id);
@@ -272,14 +279,6 @@ impl AppState {
         outcomes.flat_map(|outcome| outcome.rows).collect()
     }
 
-    fn store_in_rework(&self, run: i64, field: &str, value: &Value) -> Result<(), String> {
-        let store = "UPDATE runs SET rework = json_set(rework, ?1, json(?2)) WHERE id = ?3";
-        let db = self.db.lock().unwrap();
-        let stored = db.execute(store, params![field, value.to_string(), run]);
-        stored.map_err(|e| format!("could not store what git shows of run {run}: {e}"))?;
-        Ok(())
-    }
-
     /// The remote branch has all commits of `run`, so those of earlier rework runs on it too.
     async fn store_pushed(&self, run: &Run, worktree: &str) -> Result<(), String> {
         // By the run's own Tracker URL, since the project can have another one by now. In order, so the
@@ -309,9 +308,7 @@ impl AppState {
         let results = self.row_results(run);
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
-        let pushed =
-            "UPDATE runs SET rework = json_set(rework, '$.pushed', json('true')) WHERE id = ?1";
-        tx.execute(pushed, [run])?;
+        store_in_rework(&tx, run, "$.pushed", &json!(true))?;
         for (place, picked) in (1..).zip(&rework.rows) {
             if let Row::Thread { .. } = picked.row
                 && !rework.head.is_empty()

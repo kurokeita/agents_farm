@@ -11543,11 +11543,9 @@ async fn the_threads_tab_gets_all_comments_and_threads_from_github() {
         listed(1, "someone"),
         listed(2, "ghost"),
         listed(3, "someone"),
+        listed(4, "someone"),
     ];
-    assert_eq!(
-        read["comments"],
-        json!({"read": [all[0], all[1], all[2], listed(4, "someone")]})
-    );
+    assert_eq!(read["comments"], json!({"read": all}));
     let thread = |id: &str, resolved: bool, unread: i64| {
         let mut thread = listed_thread(id, false);
         thread.as_object_mut().unwrap().remove("addressed");
@@ -11589,19 +11587,10 @@ async fn the_threads_tab_gets_all_comments_and_threads_from_azure_devops() {
         "createdBy": author, "isDeleted": false})
     };
     let page = |token: &[&str], answer: Value| {
-        let mut args = vec![
-            "devops",
-            "invoke",
-            "--area",
-            "wit",
-            "--resource",
-            "comments",
-        ];
-        args.extend(["--api-version", "7.1-preview", "--route-parameters"]);
-        args.extend(["project=agents-farm", "workItemId=1"]);
-        args.extend(["--query-parameters", "order=asc"]);
-        args.extend(token);
-        az_call(&args, Value::Null, &answer)
+        let options = [&["workItemId=1", "--query-parameters", "order=asc"], token].concat();
+        let mut call = az_invoke("comments", &options, Value::Null, &answer);
+        call["args"][7] = "7.1-preview".into();
+        call
     };
     let mut gone = comment(2, "html", "Gone");
     gone["isDeleted"] = true.into();
