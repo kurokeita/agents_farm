@@ -113,6 +113,19 @@ test.each([
 	expect(trigger()).toBeNull();
 });
 
+test("a double click opens the menu and leaves it open, and a later click closes it", async () => {
+	showInPane({ state: "drafted" });
+	const button = trigger() as HTMLElement;
+	fireEvent.mouseDown(button, { detail: 1 });
+	const menu = await screen.findByRole("menu");
+	fireEvent.mouseDown(button, { detail: 2 });
+	// A press takes effect in the next frame.
+	await act(() => new Promise(requestAnimationFrame));
+	expect(button).toHaveAttribute("aria-expanded", "true");
+	fireEvent.mouseDown(button, { detail: 1 });
+	await waitFor(() => expect(menu).not.toBeInTheDocument());
+});
+
 test("a seed gets its tag by keyboard with no confirm, and the bag keeps the focus", async () => {
 	const bag = showInBag({ state: "needs-info" });
 	const menu = await openMenu();

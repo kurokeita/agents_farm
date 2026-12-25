@@ -1974,7 +1974,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 
 - Client state lives in a Zustand store that the event stream feeds.
 - Every command is a plain `fetch` POST call. See Backend.
-- The second click of a double click never sends a command. The first one can move another button under the pointer: the next inbox entry moves up, and Pause takes the place of Resume. A key press always counts.
+- The second click of a double click never sends a command. The first one can move another button under the pointer: the next inbox entry moves up, and Pause takes the place of Resume. Nor does it close the dialog, panel or menu that the first one opened. A key press always counts.
 
 ### Transcript rendering
 

@@ -20,6 +20,16 @@ import {
 
 type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
 
+// A double click on an opener ends on the new backdrop. The window hears it before Base UI does.
+window.addEventListener(
+	"click",
+	(event) => {
+		const backdrop = (event.target as Element).role === "presentation";
+		if (event.detail > 1 && backdrop) event.stopPropagation();
+	},
+	true,
+);
+
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
 	const projects = useFarm((s) => s.farm.projects);
