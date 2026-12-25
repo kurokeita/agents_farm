@@ -3960,10 +3960,8 @@ async fn one_failed_reviewer_holds_nothing_up_and_with_nothing_to_fix_there_is_n
         review.contains("Ran biome check `--fix` twice."),
         "{review}"
     );
-    let run = farm.latest_run().await;
-    let stages = run["stages"].as_array().unwrap().iter();
-    let stages: Vec<_> = stages.map(|s| s["stage"].as_str().unwrap()).collect();
-    assert_eq!(stages[3..], ["review", "judge", "draft-pr", "summary"]);
+    let reached = farm.reached().await;
+    assert_eq!(reached[3..], ["review", "judge", "draft-pr", "summary"]);
     let judge = &farm.prompts_of("judge")[0];
     let told = "1 of the 3 reviewers did not get done";
     assert!(judge.contains(told), "{judge}");
@@ -6884,7 +6882,8 @@ async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
 const BROWSER_SKILL: &str = SETUP_SKILL;
 
 impl TriageFarm {
-    async fn work_with_browser_checks(&self, reviewers: u64) {
+    async fn work_with_browser_checks(&self, project: Value, reviewers: u64) {
+        assert_eq!(self.save_settings(project).await.0, 200);
         let mut settings = run_settings();
         settings["reviewerCount"] = reviewers.into();
         settings["browserChecks"] = true.into();
@@ -6913,10 +6912,9 @@ async fn browser_checks_come_after_implement_and_on_the_final_code() {
         let begin = farm.fake_file("begin");
         let stages = json!({"verify": {"until": begin}, "judge": judge});
         farm.host.script(&TriageFarm::held_scenario(stages));
-        let skill = json!({"browserSkill": BROWSER_SKILL});
-        assert_eq!(farm.save_settings(skill).await.0, 200);
 
-        farm.work_with_browser_checks(reviewers).await;
+        let skill = json!({"browserSkill": BROWSER_SKILL});
+        farm.work_with_browser_checks(skill, reviewers).await;
         assert_eq!(farm.save_settings(json!({})).await.0, 200);
         std::fs::write(&begin, "").unwrap();
 
@@ -6999,8 +6997,7 @@ async fn a_browser_check_goes_on_only_when_every_criterion_holds() {
         let outcome = browser_outcome(status, criteria);
         let farm = TriageFarm::held(json!({stage: outcome})).await;
         let skill = json!({"browserSkill": BROWSER_SKILL});
-        assert_eq!(farm.save_settings(skill).await.0, 200);
-        farm.work_with_browser_checks(0).await;
+        farm.work_with_browser_checks(skill, 0).await;
 
         let notice = farm.inbox_of(1).await.remove(0);
         assert_eq!(
@@ -7024,8 +7021,7 @@ async fn a_browser_check_goes_on_only_when_every_criterion_holds() {
 async fn a_browser_check_waits_for_the_app_of_the_setup_and_spends_nothing_without_it() {
     let farm = TriageFarm::held(json!({})).await;
     let settings = json!({"browserSkill": BROWSER_SKILL, "worktreeSetup": script_running(SETUP)});
-    assert_eq!(farm.save_settings(settings).await.0, 200);
-    farm.work_with_browser_checks(0).await;
+    farm.work_with_browser_checks(settings, 0).await;
 
     let notice = farm.inbox_of(1).await.remove(0);
     assert_eq!(
@@ -7057,14 +7053,13 @@ async fn a_browser_check_waits_for_the_app_of_the_setup_and_spends_nothing_witho
 async fn a_browser_skill_that_is_not_loaded_pauses_each_check_by_name() {
     for stage in ["browser-check", "final-browser-check"] {
         let farm = TriageFarm::held(json!({})).await;
-        let skill = json!({"browserSkill": "sign-in"});
-        assert_eq!(farm.save_settings(skill).await.0, 200);
         let loaded = json!({"replay": farm.recording_with_skills(&["sign-in"])});
         let mut stages = json!({"browser-check": loaded, "final-browser-check": loaded});
         let healthy = TriageFarm::held_scenario(stages.clone());
         stages[stage] = json!({});
         farm.host.script(&TriageFarm::held_scenario(stages));
-        farm.work_with_browser_checks(0).await;
+        let skill = json!({"browserSkill": "sign-in"});
+        farm.work_with_browser_checks(skill, 0).await;
 
         let notice = farm.inbox_of(1).await.remove(0);
         assert_eq!(
@@ -7084,10 +7079,7 @@ async fn a_browser_skill_that_is_not_loaded_pauses_each_check_by_name() {
 async fn a_waiting_run_with_browser_checks_does_not_start_once_the_browser_skill_is_gone() {
     let farm = TriageFarm::full().await;
     let skill = json!({"browserSkill": BROWSER_SKILL});
-    assert_eq!(farm.save_settings(skill).await.0, 200);
-    let mut settings = run_settings();
-    settings["browserChecks"] = true.into();
-    assert_eq!(farm.start_run("work", &settings).await.0, 200);
+    farm.work_with_browser_checks(skill, 0).await;
     assert_eq!(farm.save_settings(json!({})).await.0, 200);
 
     farm.stop_run(1).await;

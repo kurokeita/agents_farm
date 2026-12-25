@@ -282,6 +282,10 @@ impl Work<'_> {
             ),
             None => String::new(),
         };
+        let (check, final_check) = match self.criteria {
+            Some(_) => ("browser-check, ", "final-browser-check, "),
+            None => ("", ""),
+        };
         format!(
             "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, in stages, each with a fresh agent: verify, implement, {check}simplify, {review}{final_check}draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
 
@@ -298,11 +302,6 @@ Your stage:
             } else {
                 ""
             },
-            check = self.criteria.as_ref().map_or("", |_| "browser-check, "),
-            final_check = self
-                .criteria
-                .as_ref()
-                .map_or("", |_| "final-browser-check, "),
             origin = if self.continues {
                 format!("where an earlier run of the {} ended. That run's commits, uncommitted changes and pull request may be in place, so judge them and build on what is right", subject.noun())
             } else {

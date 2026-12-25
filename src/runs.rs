@@ -829,10 +829,11 @@ impl AppState {
     }
 
     fn criteria_of(&self, run: &Run) -> Option<Vec<CriterionResult>> {
-        let last = self.latest_agents(run.id, Stage::FinalBrowserCheck).pop();
-        let outcome = last.and_then(|agent| self.outcome_of(run.id, agent.id));
-        let on = run.settings.browser_checks();
-        on.then(|| outcome.map(|o| o.criteria).unwrap_or_default())
+        run.settings.browser_checks().then(|| {
+            let last = self.latest_agents(run.id, Stage::FinalBrowserCheck).pop();
+            let outcome = last.and_then(|agent| self.outcome_of(run.id, agent.id));
+            outcome.map(|o| o.criteria).unwrap_or_default()
+        })
     }
 
     fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
@@ -2023,22 +2024,25 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
     }
 }
 
-/// The port of a browser check whose app does not answer. An app can be restarting after a change of
-/// the code, so it gets as long as a paused agent.
+/// The port of a browser check whose app does not answer.
 async fn silent_port(state: &AppState, run: &Run) -> Option<i64> {
     let starts_app = run.project.settings.worktree_setup.is_some();
     let port = run
         .port
         .filter(|_| run.stage.is_browser_check() && starts_app)?;
-    let answers = async {
-        while TcpStream::connect(("localhost", port as u16))
-            .await
-            .is_err()
-        {
+    (!port_gets(state, port, true).await).then_some(port)
+}
+
+/// Whether the port comes to answer, or to be silent. An app may take a moment to start or to end,
+/// so it gets as long as a paused agent.
+async fn port_gets(state: &AppState, port: i64, answering: bool) -> bool {
+    let there = async {
+        let answers = async || TcpStream::connect(("localhost", port as u16)).await.is_ok();
+        while answers().await != answering {
             sleep(Duration::from_millis(200)).await;
         }
     };
-    timeout(state.grace, answers).await.is_err().then_some(port)
+    timeout(state.grace, there).await.is_ok()
 }
 
 async fn run_agent(

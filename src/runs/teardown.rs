@@ -12,11 +12,11 @@ use axum::http::StatusCode;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use super::{
-    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, run_chore, worktree_of,
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, port_gets, run_chore,
+    worktree_of,
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
@@ -412,16 +412,10 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
     }
 }
 
-/// An app may take a moment to end, so it gets as long as a paused agent.
 async fn check_port(state: &AppState, run: &Run) {
     let Some(port) = run.port else { return };
-    let ends = async {
-        while TcpStream::connect(("localhost", port as u16)).await.is_ok() {
-            sleep(Duration::from_millis(200)).await;
-        }
-    };
     // A later run may have cut the worktree again by now, but with a port of its own.
-    if timeout(state.grace, ends).await.is_ok() {
+    if port_gets(state, port, false).await {
         return;
     }
     let body = format!(
