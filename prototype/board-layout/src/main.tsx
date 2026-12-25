@@ -60,7 +60,7 @@ function Switcher({ index }: { index: number }) {
 function App() {
   const { params } = useFarm();
   const found = VARIANTS.findIndex((v) => v.key === params.variant);
-  const index = found < 0 ? VARIANTS.length - 1 : found;
+  const index = found < 0 ? VARIANTS.findIndex((v) => v.key === 'N') : found;
   const { Component, theme } = VARIANTS[index];
   return (
     <>
