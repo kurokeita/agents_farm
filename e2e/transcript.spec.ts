@@ -93,6 +93,31 @@ test("the Move to menu and its confirm open above the detail pane", async ({
 	await expect(trigger).toBeFocused();
 });
 
+test("a variable row fits the project dialog at every width, its controls equally high", async ({
+	page,
+}) => {
+	await page.goto(host.base);
+	await page.getByRole("button", { name: "Edit project" }).click();
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	await dialog.getByRole("button", { name: "Add variable" }).click();
+	const row = dialog
+		.getByRole("textbox", { name: "Variable 1 name" })
+		.locator("..");
+	for (const [width, height] of [
+		[360, 640],
+		[1920, 1080],
+		[2560, 1440],
+	]) {
+		await page.setViewportSize({ width, height });
+		const heights = await row
+			.locator("> *")
+			.evaluateAll((all) => all.map((e) => e.getBoundingClientRect().height));
+		expect(heights).toEqual(Array(3).fill(heights[0]));
+		const hidden = await dialog.evaluate((e) => e.scrollWidth - e.clientWidth);
+		expect(hidden, `hidden at ${width} px`).toBe(0);
+	}
+});
+
 test("the live transcript stays pinned to its end while the last message grows", async ({
 	page,
 }) => {
