@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::PathBuf;
@@ -84,12 +85,16 @@ impl AgentFiles {
 /// `files` is `None` for an agent that has not started yet.
 fn read_all(earlier: &[AgentFiles], files: Option<AgentFiles>) -> std::io::Result<Value> {
     let mut before = vec![];
+    let mut deleted = false;
     for files in earlier {
         match files.read() {
             Ok((events, _)) => before.extend(events),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => deleted |= files.outcome.exists(),
             Err(e) => eprintln!("left {} out of a transcript: {e}", files.log.display()),
         }
+    }
+    if deleted && files.is_none() && before.is_empty() {
+        return Err(ErrorKind::NotFound.into());
     }
     let (events, last_event_at) = files.map(|f| f.read()).transpose()?.unzip();
     Ok(
@@ -119,4 +124,58 @@ pub async fn load(
         ErrorKind::NotFound => refuse(StatusCode::GONE, "transcript deleted"),
         _ => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     })
+}
+
+/// A work item counts only the runs that still have a stream log, which Delete transcripts would
+/// delete. A project counts every run, since a removal takes those without one too.
+fn size(state: &AppState, project_id: i64, number: Option<i64>) -> Json<Value> {
+    let (mut runs, mut bytes) = (BTreeSet::new(), 0);
+    for (run, agent) in state.agents_of(project_id, number) {
+        let log = std::fs::metadata(AgentFiles::of(state, run, agent).log);
+        if number.is_none() || log.is_ok() {
+            runs.insert(run);
+        }
+        bytes += log.map_or(0, |log| log.len());
+    }
+    Json(json!({"runs": runs.len(), "bytes": bytes}))
+}
+
+pub async fn size_of_project(
+    State(state): State<Arc<AppState>>,
+    UrlPath(project_id): UrlPath<i64>,
+) -> Json<Value> {
+    size(&state, project_id, None)
+}
+
+pub async fn size_of_work_item(
+    State(state): State<Arc<AppState>>,
+    UrlPath((project_id, number)): UrlPath<(i64, i64)>,
+) -> Json<Value> {
+    size(&state, project_id, Some(number))
+}
+
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    UrlPath((project_id, number)): UrlPath<(i64, i64)>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    if state.project(project_id).is_none() {
+        return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
+    }
+    // Read before the check, so an agent that starts right after it keeps its log.
+    let agents = state.agents_of(project_id, Some(number));
+    state.check_idle(project_id, number)?;
+    let deleted = agents.into_iter().try_for_each(|(run, agent)| {
+        let log = AgentFiles::of(&state, run, agent).log;
+        match std::fs::remove_file(&log) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                let message = format!("Could not delete {}: {e}", log.display());
+                Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, message))
+            }
+            _ => Ok(()),
+        }
+    });
+    let _ = state.changes.send(());
+    deleted.map(|()| Json(json!({})))
 }

@@ -174,9 +174,11 @@ fn insert_without_run(
     body: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
+    // The end of a teardown can come after the project was removed.
     let insert = format!(
         "INSERT INTO inbox (kind, project_id, work_item, created_at, title, body, reason)
-         VALUES ('notice', ?1, ?2, {NOW}, ?3, ?4, ?5)"
+         SELECT 'notice', ?1, ?2, {NOW}, ?3, ?4, ?5
+         WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1)"
     );
     db.execute(&insert, params![project, work_item, title, body, reason])?;
     Ok(())

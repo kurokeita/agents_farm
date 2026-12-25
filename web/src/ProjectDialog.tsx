@@ -2,7 +2,16 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useEffectEvent,
+	useId,
+	useRef,
+	useState,
+} from "react";
+import { TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -12,6 +21,7 @@ import {
 	type Project,
 	request,
 	upsertProject,
+	useFarm,
 	type WorktreeEntry,
 } from "./store";
 import { TextField } from "./TextField";
@@ -42,6 +52,7 @@ type Props = {
 export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 	// A save on its way keeps the dialog open, whatever closes it: the answer may bring a warning.
 	const [saving, setSaving] = useState(false);
+	const [removals, setRemovals] = useState(0);
 	return (
 		<Dialog.Root
 			open={open || saving}
@@ -51,11 +62,17 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 				<Dialog.Backdrop className="dialog-backdrop" />
 				<Dialog.Popup className="dialog panel">
 					<ProjectForm
+						key={removals}
 						project={project}
 						saving={saving}
 						onSaving={setSaving}
 						onClose={onClose}
 						onWarned={onWarned}
+						onRemoved={() => {
+							// With no project left the dialog stays open, so the form has to start again.
+							setRemovals((n) => n + 1);
+							onClose();
+						}}
 					/>
 				</Dialog.Popup>
 			</Dialog.Portal>
@@ -183,17 +200,77 @@ function Rows<T>(props: {
 	);
 }
 
+function RemoveProject({
+	project,
+	disabled,
+	onConfirm,
+}: {
+	project: Project;
+	disabled: boolean;
+	onConfirm: () => void;
+}) {
+	const blockers =
+		useFarm((s) => s.farm.polls[project.id]?.removalBlockers) ?? [];
+	const blocked = blockers.length > 0;
+	const reason = useId();
+	const trigger = useRef<HTMLButtonElement>(null);
+	const [asking, setAsking] = useState(false);
+	if (asking && blocked) setAsking(false);
+	return (
+		<div className="remove-project">
+			<Button
+				ref={trigger}
+				type="button"
+				className="pixel-button bad"
+				disabled={disabled || blocked}
+				focusableWhenDisabled
+				aria-describedby={blocked ? reason : undefined}
+				onClick={() => setAsking(true)}
+			>
+				Remove project
+			</Button>
+			{blocked && (
+				<small id={reason}>Not possible yet: {blockers.join("; ")}.</small>
+			)}
+			{asking && (
+				<TranscriptsConfirm
+					title={`Remove ${project.name}?`}
+					description="The factory forgets the project, with its settings, plots, inbox entries, runs and transcripts. The clone, its branches and the tracker stay as they are."
+					action="Remove"
+					url={`/api/projects/${project.id}/transcripts`}
+					trigger={trigger}
+					onClose={() => setAsking(false)}
+					onConfirm={() => {
+						setAsking(false);
+						onConfirm();
+					}}
+				/>
+			)}
+		</div>
+	);
+}
+
 function ProjectForm({
 	project,
 	saving,
 	onSaving,
 	onClose,
 	onWarned,
+	onRemoved,
 }: Pick<Props, "project" | "onClose" | "onWarned"> & {
 	saving: boolean;
 	onSaving: (saving: boolean) => void;
+	onRemoved: () => void;
 }) {
 	const [savedId, setSavedId] = useState(project?.id);
+	const removed = useFarm(
+		(s) =>
+			savedId !== undefined && !s.farm.projects.some((p) => p.id === savedId),
+	);
+	const afterRemoval = useEffectEvent(onRemoved);
+	useEffect(() => {
+		if (removed) afterRemoval();
+	}, [removed]);
 	const [name, setName] = useState(project?.name ?? "");
 	const [tracker, setTracker] = useState(project?.tracker ?? "github");
 	const [trackerUrl, setTrackerUrl] = useState(project?.trackerUrl ?? "");
@@ -272,6 +349,16 @@ function ProjectForm({
 		} else {
 			onClose();
 		}
+	}
+
+	async function remove() {
+		onSaving(true);
+		setError(undefined);
+		const url = `/api/projects/${project?.id}/remove`;
+		const { error } = await request(url, "POST", {});
+		onSaving(false);
+		setError(error);
+		if (!error) onClose();
 	}
 
 	return (
@@ -401,6 +488,13 @@ function ProjectForm({
 				</p>
 			)}
 			<div className="form-actions">
+				{project && (
+					<RemoveProject
+						project={project}
+						disabled={saving}
+						onConfirm={remove}
+					/>
+				)}
 				<Button
 					type="button"
 					className="pixel-button"

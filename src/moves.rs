@@ -50,6 +50,7 @@ impl AppState {
     fn reserve_move(&self, project_id: i64, number: i64) -> Result<(), Failure> {
         let planting = self.planting.lock().unwrap();
         let mut moving = self.moving.lock().unwrap();
+        self.check_not_removing(project_id)?;
         let key = (project_id, number);
         if planting.contains_key(&key) || self.unfinished_runs(project_id).contains_key(&number) {
             let message = format!("#{number} has an unfinished run");

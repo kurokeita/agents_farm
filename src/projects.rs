@@ -28,7 +28,8 @@ use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts.
+// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts,
+// then removing.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -44,6 +45,8 @@ pub struct AppState {
     pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
     /// Each worktree setup that the dev runs again and each teardown, by project and work item.
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
+    /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
+    pub removing: Mutex<BTreeSet<i64>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -60,7 +63,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
-        db: Connection,
+        mut db: Connection,
         data_dir: PathBuf,
         poll_interval: Duration,
         grace: Duration,
@@ -102,7 +105,7 @@ impl AppState {
         let _ = db.execute(place, []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 tracker TEXT NOT NULL,
                 tracker_url TEXT NOT NULL,
@@ -119,6 +122,9 @@ impl AppState {
             )",
         )
         .expect("create tables");
+        never_reuse_ids(&mut db).expect("rebuild the tables whose ids SQLite could reuse");
+        db.execute_batch(runs::AGENTS_BY_RUN)
+            .expect("index the agents");
         db.execute_batch(runs::RUNS_BY_TRACKER)
             .expect("tie runs to their tracker");
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
@@ -133,6 +139,7 @@ impl AppState {
             planting: Mutex::default(),
             moving: Mutex::default(),
             chores: Mutex::default(),
+            removing: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
@@ -235,7 +242,12 @@ impl AppState {
     }
 
     /// With no id, SQLite gives the project a new one.
-    fn save(&self, id: Option<i64>, input: ProjectInput, repo_url: String) -> Project {
+    fn save(
+        &self,
+        id: Option<i64>,
+        input: ProjectInput,
+        repo_url: String,
+    ) -> Result<Project, Failure> {
         let ProjectInput {
             name,
             tracker,
@@ -245,6 +257,8 @@ impl AppState {
             scope,
         } = input;
         let db = self.db.lock().unwrap();
+        // With the lock held, since this would bring back a project that is gone.
+        id.map_or(Ok(()), |id| self.check_not_removing(id))?;
         db.execute(
             "INSERT OR REPLACE INTO projects
                 (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope)
@@ -261,7 +275,7 @@ impl AppState {
             ],
         )
         .unwrap();
-        Project {
+        Ok(Project {
             id: db.last_insert_rowid(),
             name,
             tracker,
@@ -270,8 +284,31 @@ impl AppState {
             repo_url,
             settings,
             scope,
-        }
+        })
     }
+}
+
+/// For a file from before a project could be removed. Without AUTOINCREMENT a new project or run could
+/// get the id of a removed one, and with it a poll or a run folder that is left over. The rebuild
+/// drops the indexes of a table, so they are created after this.
+fn never_reuse_ids(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    for table in ["projects", "runs", "agents"] {
+        let schema = "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1";
+        let schema: String = tx.query_row(schema, [table], |r| r.get(0))?;
+        if schema.contains("AUTOINCREMENT") {
+            continue;
+        }
+        // The file's own schema, so every column is there and in the same order.
+        let schema = schema.replacen("PRIMARY KEY", "PRIMARY KEY AUTOINCREMENT", 1);
+        tx.execute_batch(&format!(
+            "ALTER TABLE {table} RENAME TO old_{table};
+            {schema};
+            INSERT INTO {table} SELECT * FROM old_{table};
+            DROP TABLE old_{table};"
+        ))?;
+    }
+    tx.commit()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -628,7 +665,7 @@ async fn save(
             (repo.url(), azure::auth_check(board, &repo).await)
         }
     };
-    let project = state.save(id, input, repo_url);
+    let project = state.save(id, input, repo_url)?;
     match old {
         None => poll::start(state, project.id, tracker),
         Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {
