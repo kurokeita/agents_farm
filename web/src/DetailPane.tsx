@@ -316,6 +316,12 @@ function TranscriptList({ stage }: { stage: string }) {
 		observeElementRect: observeRect,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
+	// End glides to where the end was at the key press, and growing text outruns it. The list takes
+	// over once the glide is done, since a glide still under way would undo its scroll.
+	const toEnd = useRef(false);
+	const stay = () => {
+		toEnd.current = false;
+	};
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
 	function toggle(index: number, row: HTMLElement) {
 		const before = row.getBoundingClientRect().top;
@@ -337,6 +343,17 @@ function TranscriptList({ stage }: { stage: string }) {
 			aria-label="Transcript"
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls it
 			tabIndex={0}
+			onKeyDown={(e) => {
+				toEnd.current =
+					!e.shiftKey &&
+					(e.key === "End" || (e.metaKey && e.key === "ArrowDown"));
+			}}
+			onWheel={stay}
+			onPointerDown={stay}
+			onScrollEnd={() => {
+				if (toEnd.current) list.scrollToEnd();
+				stay();
+			}}
 		>
 			<div className="transcript-rows" style={{ height: list.getTotalSize() }}>
 				{list.getVirtualItems().map(({ index, key, start }) => (
