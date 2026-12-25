@@ -519,6 +519,13 @@ impl Repo {
         write(&args).await
     }
 
+    /// Where GitHub has it now, since a renamed or transferred repository still answers to its old name.
+    pub async fn present(&self) -> Result<Repo, String> {
+        let path = self.path();
+        let url = gh(&["repo", "view", &path, "--json", "url", "--jq", ".url"]).await?;
+        Repo::of(url.trim()).ok_or_else(|| format!("unexpected gh output: {url}"))
+    }
+
     // No alt text: `gh` refuses one on a video.
     pub async fn post_clip(
         &self,

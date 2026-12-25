@@ -202,11 +202,44 @@ impl Repo {
             .map(drop)
     }
 
-    /// The address of the attachment. `az` can only send text, so `curl` sends the file with the
-    /// login of `az`. It reads the token from stdin, since every process can read its arguments.
+    /// The address of the attachment. The organization can be in any tenant of the login, and the
+    /// azure-devops extension tries them all too.
     async fn attach(&self, pull_request: u64, clip: &Path, name: &str) -> Result<String, String> {
+        let refused = match self.attach_as(None, pull_request, clip, name).await {
+            Ok(ended) => return ended,
+            Err(refused) => refused,
+        };
+        let default = ["account", "show", "--query", "tenantId", "-o", "tsv"];
+        let default = run_with_input("az", &default, "").await.unwrap_or_default();
+        let all = ["account", "list", "--query", "[].tenantId", "-o", "tsv"];
+        let all = run_with_input("az", &all, "").await.unwrap_or_default();
+        let mut tried = BTreeSet::from([default.trim()]);
+        for tenant in all.lines() {
+            if tried.insert(tenant)
+                && let Ok(ended) = self.attach_as(Some(tenant), pull_request, clip, name).await
+            {
+                return ended;
+            }
+        }
+        Err(refused)
+    }
+
+    /// An outer error is a refused login, so nothing was uploaded and another tenant may do.
+    ///
+    /// `az` can only send text, so `curl` sends the file with the login of `az`. It reads the token
+    /// from stdin, since every process can read its arguments.
+    async fn attach_as(
+        &self,
+        tenant: Option<&str>,
+        pull_request: u64,
+        clip: &Path,
+        name: &str,
+    ) -> Result<Result<String, String>, String> {
         let mut args = vec!["account", "get-access-token", "--resource", AZURE_DEVOPS];
         args.extend(["--query", "accessToken", "-o", "tsv"]);
+        if let Some(tenant) = tenant {
+            args.extend(["--tenant", tenant]);
+        }
         let token = run_with_input("az", &args, "").await?;
         let login = format!("header = \"Authorization: Bearer {}\"\n", token.trim());
         let url = format!(
@@ -217,22 +250,31 @@ impl Repo {
             encoded(name),
         );
         let clip = clip.display().to_string();
-        let mut args = vec!["--config", "-", "--silent", "--show-error", "--globoff"];
-        args.extend(["--request", "POST"]);
+        // Only as the first argument does `--disable` skip `~/.curlrc`, which could print the token.
+        let mut args = vec!["--disable", "--config", "-", "--silent", "--show-error"];
+        args.extend(["--globoff", "--request", "POST"]);
         args.extend(["--header", "Content-Type: application/octet-stream"]);
         args.extend(["--upload-file", &clip]);
         args.extend(["--write-out", "\n%{http_code}", &url]);
-        let out = run_with_input("curl", &args, &login).await?;
+        let out = match run_with_input("curl", &args, &login).await {
+            Ok(out) => out,
+            Err(e) => return Ok(Err(e)),
+        };
         let (body, code) = out.rsplit_once('\n').unwrap_or_default();
-        let attached: Value = serde_json::from_str(body).unwrap_or_default();
+        let attached: Option<Value> = serde_json::from_str(body).ok();
         let answer = Answer {
             code: code.parse().unwrap_or_default(),
             body: body.into(),
         };
-        // A login that it does not take gets a whole sign-in page.
-        let refused = || answer.error().chars().take(500).collect();
-        let url = attached["url"].as_str().map(String::from);
-        url.ok_or_else(refused)
+        let error = answer.error().chars().take(500).collect();
+        // A login that it does not take can get a sign-in page. A page with an error code can come
+        // from a proxy after the upload got through.
+        let is_sign_in = attached.is_none() && answer.code < 400;
+        if matches!(answer.code, 401 | 403) || is_sign_in {
+            return Err(error);
+        }
+        let url = attached.and_then(|attached| attached["url"].as_str().map(String::from));
+        Ok(url.ok_or(error))
     }
 }
 

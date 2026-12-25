@@ -7302,6 +7302,7 @@ async fn a_final_check_without_a_usable_clip_is_done_and_says_why_in_a_notice() 
         assert_eq!(notices[0]["actions"], json!(["dismiss"]));
         let body = notices[0]["body"].as_str().unwrap();
         assert!(body.contains(why), "{body}");
+        assert!(body.contains("What the check found."), "{body}");
         let path = format!("/api/inbox/{}/dismiss", notices[0]["id"]);
         let dismissed = send(reqwest::Method::POST, &farm.host, &path, &json!({})).await;
         assert_eq!(dismissed.0, 200);
@@ -7323,10 +7324,19 @@ impl TriageFarm {
     }
 
     async fn posting(stages: Value, answer: &Value) -> TriageFarm {
+        TriageFarm::posting_to("kurokeita/agents_farm", stages, answer).await
+    }
+
+    /// `now` is the present name of the origin's repository on GitHub.
+    async fn posting_to(now: &str, stages: Value, answer: &Value) -> TriageFarm {
         let farm = TriageFarm::with_a_clip(json!({})).await;
         let mut scenario = clip_scenario(stages);
         let gh = scenario["gh"].as_array_mut().unwrap();
-        gh.push(farm.clip_comment(answer));
+        let mut comment = farm.clip_comment(answer);
+        comment["args"][4] = now.into();
+        gh.push(comment);
+        gh.push(json!({"stdout": format!("https://github.com/{now}\n"),
+            "args": ["repo", "view", "kurokeita/agents_farm", "--json", "url", "--jq", ".url"]}));
         farm.host.script(&scenario);
         farm.check_in_the_browser().await;
         farm
@@ -7387,6 +7397,20 @@ async fn the_clip_goes_on_no_pull_request_of_another_repository() {
 }
 
 #[tokio::test]
+async fn the_clip_follows_a_repository_that_was_renamed_on_github() {
+    let link = "https://github.com/acme/renamed/pull/7";
+    let done = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+    let stages = json!({"draft-pr": {"outcome": done}});
+
+    let farm = TriageFarm::posting_to("acme/renamed", stages, &json!({})).await;
+
+    farm.until_run_is("finished").await;
+    wait_for(|| farm.host.calls("gh").len() == 1).await;
+    assert_eq!(farm.host.calls("gh")[0]["gh"][4], "acme/renamed");
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+}
+
+#[tokio::test]
 async fn with_tracker_writes_off_the_skipped_clip_is_logged() {
     let farm = TriageFarm::with_a_clip(json!({})).await;
     std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
@@ -7444,8 +7468,9 @@ async fn the_clips_of_a_work_item_go_with_its_transcripts() {
 }
 
 impl AzureRuns {
-    /// A run with a clip that ends finished. `uploaded` is what `curl` prints: the answer and its code.
-    async fn finished_with_a_clip(uploaded: &str, tracker_writes: &str) -> AzureRuns {
+    /// A run with a clip that ends finished. `uploaded` is what `curl` prints with the login of each
+    /// tenant, the default one first: the answer and its code.
+    async fn finished_with_a_clip(uploaded: &[&str], tracker_writes: &str) -> AzureRuns {
         let seed = azure_seed("New", "ready-for-agent", "");
         let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
         let url = runs.remote.path().to_str().unwrap();
@@ -7469,21 +7494,40 @@ impl AzureRuns {
             "draft-pr": {"outcome": opened},
         }));
         let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
-        let writes = [
+        let mut writes = vec![
             az_update(&CLAIM_AND_COMMIT, &claimed),
             az_patch(4, &[set_tags("")], 200, &json!({})),
-            json!({"stdout": "s3cret-token\n", "args": ["account", "get-access-token",
-                "--resource", "499b84ac-1321-427f-aa17-267ca6975798",
-                "--query", "accessToken", "-o", "tsv"]}),
             runs.clip_thread(),
         ];
-        let mut scenario = azure_run_scenario(&seed, &writes, &claude);
         let attachments = "https://dev.azure.com/acme/agents-farm/_apis/git/repositories/agents-farm/pullRequests/1/attachments";
-        scenario["curl"] = json!([{"stdout": uploaded, "args": [
-            "--config", "-", "--silent", "--show-error", "--globoff", "--request", "POST",
-            "--header", "Content-Type: application/octet-stream", "--upload-file", clip,
-            "--write-out", "\n%{http_code}", format!("{attachments}/run-1.webm?api-version=7.1"),
-        ]}]);
+        let mut uploads = vec![];
+        // `expired` has no login any more, and each tenant has two subscriptions.
+        let mut tenants = String::from("expired\n");
+        for (at, answer) in uploaded.iter().enumerate() {
+            let mut token = vec!["account", "get-access-token", "--resource"];
+            token.push("499b84ac-1321-427f-aa17-267ca6975798");
+            token.extend(["--query", "accessToken", "-o", "tsv"]);
+            let tenant = format!("tenant-{at}");
+            if at > 0 {
+                token.extend(["--tenant", &tenant]);
+            }
+            writes.push(json!({"args": token, "stdout": format!("s3cret-{at}\n")}));
+            uploads.push(
+                json!({"stdout": answer, "input": AzureRuns::login(at), "args": [
+                    "--disable", "--config", "-", "--silent", "--show-error", "--globoff",
+                    "--request", "POST", "--header", "Content-Type: application/octet-stream",
+                    "--upload-file", clip, "--write-out", "\n%{http_code}",
+                    format!("{attachments}/run-1.webm?api-version=7.1"),
+                ]}),
+            );
+            tenants += &format!("{tenant}\n{tenant}\n");
+        }
+        let default = ["account", "show", "--query", "tenantId", "-o", "tsv"];
+        writes.push(json!({"args": default, "stdout": "tenant-0\n"}));
+        let all = ["account", "list", "--query", "[].tenantId", "-o", "tsv"];
+        writes.push(json!({"args": all, "stdout": tenants}));
+        let mut scenario = azure_run_scenario(&seed, &writes, &claude);
+        scenario["curl"] = uploads.into();
         runs.farm.host.script(&scenario);
         // Only here, since the fake agents of other tests call the host with the real one.
         let fake_curl = Path::new(env!("CARGO_MANIFEST_DIR")).join("fakes/curl");
@@ -7515,40 +7559,74 @@ impl AzureRuns {
         calls.retain(|call| call["az"].to_string().contains("pullRequestThreads"));
         calls
     }
+
+    /// What `curl` reads from stdin with the login of a tenant.
+    fn login(tenant: usize) -> String {
+        format!("header = \"Authorization: Bearer s3cret-{tenant}\"\n")
+    }
+
+    fn logins(&self) -> Vec<Value> {
+        let uploads = self.farm.host.calls("curl");
+        uploads.iter().map(|call| call["input"].clone()).collect()
+    }
 }
+
+const ATTACHED: &str = "{\"url\": \"https://dev.azure.com/acme/clip/1\"}\n201";
 
 #[tokio::test]
 async fn an_azure_devops_clip_is_attached_and_linked_from_one_closed_thread() {
-    let uploaded = "{\"url\": \"https://dev.azure.com/acme/clip/1\"}\n201";
-
-    let runs = AzureRuns::finished_with_a_clip(uploaded, "on").await;
+    let runs = AzureRuns::finished_with_a_clip(&[ATTACHED], "on").await;
 
     wait_for(|| !runs.threads().is_empty()).await;
     let thread = runs.clip_thread();
     let expected = json!({"az": thread["args"], "input": thread["stdin"]});
     assert_eq!(runs.threads(), [expected]);
-    let uploads = runs.farm.host.calls("curl");
-    assert_eq!(uploads.len(), 1);
-    let header = "header = \"Authorization: Bearer s3cret-token\"\n";
-    assert_eq!(uploads[0]["input"], header, "the token is no argument");
+    let login = [AzureRuns::login(0)];
+    assert_eq!(runs.logins(), login, "the token is no argument");
     let snapshot = snapshot_until(&runs.farm.host, |_| true).await;
     assert_eq!(snapshot["inbox"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_clip_goes_to_an_organization_in_another_tenant_of_the_login() {
+    let sign_in = "<html>Sign in</html>\n203";
+    let refused = "{\"message\": \"Not in this tenant.\"}\n401";
+    let answers = [sign_in, refused, ATTACHED];
+
+    let runs = AzureRuns::finished_with_a_clip(&answers, "on").await;
+
+    wait_for(|| !runs.threads().is_empty()).await;
+    assert_eq!(runs.logins(), [0, 1, 2].map(AzureRuns::login));
+}
+
+#[tokio::test]
+async fn a_clip_that_no_tenant_may_attach_shows_the_first_error() {
+    let [first, second] =
+        ["first", "second"].map(|n| format!("{{\"message\": \"The {n}.\"}}\n403"));
+
+    let runs = AzureRuns::finished_with_a_clip(&[&first, &second], "on").await;
+
+    let body = clip_notice(&runs.farm.host).await;
+    assert!(body.contains("The first."), "{body}");
+    assert_eq!(runs.logins(), [0, 1].map(AzureRuns::login));
+    assert_eq!(runs.threads(), [Value::Null; 0]);
 }
 
 #[tokio::test]
 async fn a_clip_that_azure_devops_refuses_raises_a_notice_and_opens_no_thread() {
     let refused = "{\"message\": \"The attachment is too large.\"}\n413";
 
-    let runs = AzureRuns::finished_with_a_clip(refused, "on").await;
+    let runs = AzureRuns::finished_with_a_clip(&[refused, ATTACHED], "on").await;
 
     let body = clip_notice(&runs.farm.host).await;
     assert!(body.contains("The attachment is too large."), "{body}");
+    assert_eq!(runs.logins().len(), 1);
     assert_eq!(runs.threads(), [Value::Null; 0]);
 }
 
 #[tokio::test]
 async fn with_tracker_writes_off_no_clip_goes_to_azure_devops() {
-    let runs = AzureRuns::finished_with_a_clip("", "off").await;
+    let runs = AzureRuns::finished_with_a_clip(&[ATTACHED], "off").await;
 
     assert_eq!(runs.farm.host.calls("curl"), [Value::Null; 0]);
     assert_eq!(runs.threads(), [Value::Null; 0]);

@@ -74,6 +74,9 @@ fn usable(folder: &Path, named: &Path) -> Result<PathBuf, String> {
         let (named, types) = (named.display(), TYPES.join(", "));
         return Err(format!("`{named}` is not a file of these types: {types}"));
     }
+    if file.metadata().is_ok_and(|file| file.len() == 0) {
+        return Err(format!("`{}` is empty", named.display()));
+    }
     Ok(inside.into())
 }
 
@@ -99,9 +102,14 @@ pub(super) fn leave(state: &Arc<AppState>, run: &Run) {
         let link = outcome().and_then(|outcome| outcome.pull_request);
         post(state, run, link.unwrap_or_default());
     } else if run.stage == Stage::FinalBrowserCheck
-        && let Some(why) = outcome().and_then(|outcome| outcome.clip_failed)
+        && let Some(outcome) = outcome()
+        && let Some(why) = outcome.clip_failed
     {
-        let body = format!("The final browser check passed, but the run has no clip: {why}.");
+        // An agent that could not record the clip says why in its summary.
+        let body = format!(
+            "The final browser check passed, but the run has no clip: {why}.\n\n{}",
+            outcome.summary
+        );
         let db = state.db.lock().unwrap();
         if let Err(e) = insert_clip_notice(&db, run.project.id, run.number, &body) {
             eprintln!("could not store why run {} has no clip: {e}", run.id);
@@ -155,12 +163,15 @@ fn post(state: &Arc<AppState>, run: &Run, link: String) {
 
 /// `link` comes from an agent, so only a pull request of the run's own repository counts.
 fn pull_request(link: &str, of_the_repo: &str) -> Result<u64, String> {
+    let error = || format!("`{link}` is not a pull request of {of_the_repo}");
     let split = link.split_at_checked(of_the_repo.len());
-    let (start, number) = split.unwrap_or_default();
-    let number = number.trim_end_matches('/').parse().ok();
-    number
-        .filter(|_| start.eq_ignore_ascii_case(of_the_repo))
-        .ok_or_else(|| format!("`{link}` is not a pull request of {of_the_repo}"))
+    match split {
+        Some((start, number)) if start.eq_ignore_ascii_case(of_the_repo) => {
+            let number = number.trim_end_matches('/').parse();
+            number.map_err(|_| error())
+        }
+        _ => Err(error()),
+    }
 }
 
 async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(), String> {
@@ -172,9 +183,13 @@ async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(),
         return repo.post_clip(number, TEXT, clip, &name).await;
     }
     let repo = Repo::of(repo_url).ok_or("the clone's origin is on no known tracker")?;
-    let pages = format!("https://github.com/{}/pull/", repo.path());
-    repo.post_clip(pull_request(link, &pages)?, TEXT, clip)
-        .await
+    let number_in =
+        |repo: &Repo| pull_request(link, &format!("https://github.com/{}/pull/", repo.path()));
+    if let Ok(number) = number_in(&repo) {
+        return repo.post_clip(number, TEXT, clip).await;
+    }
+    let repo = repo.present().await?;
+    repo.post_clip(number_in(&repo)?, TEXT, clip).await
 }
 
 /// Answers a request for a part of the file too, which a player needs to jump.
@@ -212,6 +227,7 @@ mod tests {
         link("10/c.mp4", "out.mp4");
         link("1/agent-1.jsonl", "log.mp4");
         link("1/a.webm", "in.webm");
+        std::fs::write(folder.join("empty.webm"), "").unwrap();
 
         let whole = folder.join("a.webm").display().to_string();
         for named in ["a.webm", &whole, "raw/b.MOV", "raw/../a.webm", "in.webm"] {
@@ -220,7 +236,11 @@ mod tests {
         let elsewhere = runs.path().join("10/c.mp4").display().to_string();
         let others = ["../10/c.mp4", &elsewhere, "out.mp4", "/etc/hosts"];
         let no_clips = ["", ".", "agent-1.jsonl", "log.mp4", "raw/folder.webm"];
-        for named in others.iter().chain(&no_clips).chain(&["gone.webm"]) {
+        for named in others
+            .iter()
+            .chain(&no_clips)
+            .chain(&["gone.webm", "empty.webm"])
+        {
             assert!(usable(&folder, Path::new(named)).is_err(), "{named}");
         }
     }

@@ -363,8 +363,10 @@ Review threads and the clip:
 - Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke`. The factory reads it to tell resolved from unresolved review threads. See Rework.
 - The clip is uploaded through the pull request attachment endpoint and linked from the comment of a new thread with the status `closed`. See Pipeline.
 - `az` cannot send a file that is not text: `az devops invoke` reads its `--in-file` as JSON, and `az rest` as text. So `curl` uploads the clip, with a token from `az account get-access-token` that it reads from stdin. A login through `az devops login` alone has no such token.
+- That token is for the tenant of the default subscription. When Azure DevOps refuses the login (401, 403 or a sign-in page), or `az` has no token for that tenant, the host tries each other tenant of `az account list` once, as the azure-devops extension does. Any other refusal ends the upload. When every tenant fails, the Notice shows the first error.
+- `curl` does not read `~/.curlrc`. Its proxy settings come from the environment.
 
-**Unverified:** the upload of an attachment and the thread that links it, with the repository named by its name and not by its id; both are from the documentation and were not run live.
+**Unverified:** the upload of an attachment and the thread that links it, with the repository named by its name and not by its id, and how a refused login is answered; all are from the documentation and were not run live.
 
 **Unverified:** the thread `status` field; it is from the documentation and was not tested live.
 
@@ -1178,11 +1180,11 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 ### The clip
 
 - Final browser check records the clip. Its prompt asks for one short walk that shows every criterion, and names the place for it: `agent-<agent id>.report.webm` in the run's folder, outside the worktree.
-- The outcome file holds the clip's path. An agent chose that path, so the host takes only a regular file that is inside the run's folder after every link and `..` is resolved, with the ending `.mp4`, `.webm` or `.mov`.
-- A check that passed without a usable clip is still done, and the run goes on. A Notice says why there is no clip.
+- The outcome file holds the clip's path. An agent chose that path, so the host takes only a regular file that is inside the run's folder after every link and `..` is resolved, with the ending `.mp4`, `.webm` or `.mov`. An empty file is no clip.
+- A check that passed without a usable clip is still done, and the run goes on. A Notice says why there is no clip, with the summary of the check.
 - The clip is kept as a run file until the dev deletes the work item's transcripts. It plays in the detail pane. See Backend.
 - The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
-- The host posts the clip. No agent uploads it. The host takes the pull request from the outcome of Draft PR, and only when it is in the run's own repository.
+- The host posts the clip. No agent uploads it. The host takes the pull request from the outcome of Draft PR, and only when it is in the run's own repository. When a link to GitHub does not match the clone's origin, the host asks `gh repo view` for the present address of the origin and compares with that, since the repository can have been renamed or transferred.
 - In a first run the host posts the clip when Draft PR ends done, because Final browser check runs before the pull request exists. The run goes on to Summary and does not wait for the upload.
 - In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks. This is not built yet.
 - The host tries to post the clip of a run once, whatever happens to the run after that: Pause, Resume, Retry stage or a restart of the factory. It stores that it begins before it uploads. A factory that ends during the upload cannot know how far it came, so the next start raises a Notice and posts nothing: a missing clip is better than the same one twice.
