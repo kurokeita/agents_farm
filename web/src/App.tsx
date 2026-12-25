@@ -253,7 +253,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				</footer>
 			</main>
 			<SeedBag
-				key={active?.id}
+				key={`seed-bag-${active?.id}`}
 				project={active}
 				error={commandError}
 				onError={setCommandError}

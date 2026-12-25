@@ -1273,6 +1273,15 @@ test("a filter that is not saved stays on and says why", async () => {
 	expect(rowsOf(warehouse)).toEqual(["Item 12"]);
 });
 
+test("Edit project does not take the place of the seed bag", () => {
+	const complaint = vi.spyOn(console, "error").mockReturnValue();
+	polled([workItem(1, "new")]);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(screen.getByRole("dialog", { name: /Edit/ })).toBeVisible();
+	expect(complaint).not.toHaveBeenCalled();
+	complaint.mockRestore();
+});
+
 test("clicking the barn opens the warehouse", () => {
 	polled([workItem(3, "done")]);
 	const farm = within(screen.getByRole("main"));
