@@ -138,7 +138,10 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
             let replaced = replaced(&state, id);
             let begun = state.begun_runs(id);
             let result = match tracker.read_all(&kept(&state, id)).await {
-                Ok(items) => with_threads(&state, id, &tracker, items).await,
+                Ok(mut items) => {
+                    let read = read_threads(&state, id, &tracker, &mut items).await;
+                    read.map(|()| items)
+                }
                 failed => failed,
             };
             if let Err(e) = &result {
@@ -250,9 +253,7 @@ pub fn status(state: &AppState, id: i64) -> Option<Status> {
 }
 
 pub fn taken_by(state: &AppState, id: i64, number: i64) -> Option<String> {
-    let polls = state.polls.lock().unwrap();
-    let mut items = polls.get(&id)?.work_items.iter().flatten();
-    items.find(|w| w.number == number)?.taken_by()
+    last_read(state, id, number)?.taken_by()
 }
 
 /// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker
@@ -314,18 +315,18 @@ pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: 
 
 // shortcut: one call after the other, about half a second each; run them side by side once a project
 // has dozens of open pull requests.
-async fn with_threads(
+async fn read_threads(
     state: &AppState,
     id: i64,
     tracker: &Tracker,
-    mut items: Vec<WorkItem>,
-) -> Result<Vec<WorkItem>, String> {
+    items: &mut [WorkItem],
+) -> Result<(), String> {
     for item in items.iter_mut().filter(|item| item.is_out_for_review()) {
         if let Some((link, repo_url)) = state.opened_pull_request(id, item.number) {
             item.threads = tracker.threads(item, &link, &repo_url).await?;
         }
     }
-    Ok(items)
+    Ok(())
 }
 
 /// One work item as a poll has it, for `replace`.
@@ -336,9 +337,9 @@ pub async fn read_one(
     number: i64,
     kept: &[i64],
 ) -> Result<Option<WorkItem>, String> {
-    let item = tracker.read_one(number, kept).await?;
-    let read = with_threads(state, id, tracker, item.into_iter().collect()).await;
-    read.map(|mut items| items.pop())
+    let mut item = tracker.read_one(number, kept).await?;
+    read_threads(state, id, tracker, item.as_mut_slice()).await?;
+    Ok(item)
 }
 
 /// As the last good poll had it, also after a failed one.

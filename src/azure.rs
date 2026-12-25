@@ -193,13 +193,9 @@ impl Repo {
         let content = format!("{text}\n\n[{name}]({url})");
         let comment = json!({"parentCommentId": 0, "content": content, "commentType": "text"});
         let thread = json!({"comments": [comment], "status": "closed"});
-        let project = format!("project={}", self.project);
-        let repository = format!("repositoryId={}", self.name);
-        let pull_request = format!("pullRequestId={pull_request}");
-        let mut args = vec!["devops", "invoke", "--area", "git"];
-        args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
-        args.extend(["--route-parameters", &project, &repository, &pull_request]);
-        az::<Value>(&self.organization, &args, Some(thread))
+        let repository = (&*self.project, &*self.name);
+        let body = Some(thread);
+        pull_request_threads::<Value>(&self.organization, repository, pull_request, body)
             .await
             .map(drop)
     }
@@ -296,6 +292,23 @@ async fn az<T: DeserializeOwned>(
     let input = body.map(|body| body.to_string()).unwrap_or_default();
     let out = run_with_input("az", &args, &input).await?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
+}
+
+/// Reads the threads of a pull request, or adds `new` to them. The project and the repository go by
+/// name or by id.
+async fn pull_request_threads<T: DeserializeOwned>(
+    organization: &str,
+    (project, repository): (&str, &str),
+    pull_request: u64,
+    new: Option<Value>,
+) -> Result<T, String> {
+    let project = format!("project={project}");
+    let repository = format!("repositoryId={repository}");
+    let pull_request = format!("pullRequestId={pull_request}");
+    let mut args = vec!["devops", "invoke", "--area", "git"];
+    args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
+    args.extend(["--route-parameters", &project, &repository, &pull_request]);
+    az(organization, &args, new).await
 }
 
 #[derive(Clone, PartialEq)]
@@ -433,18 +446,12 @@ impl Board {
         let Ok(number) = clip::pull_request(link, &pull_requests) else {
             return Ok(None);
         };
-        let number = number.to_string();
-        let open = item.open_pull_request(|id| id == number);
+        let open = item.open_pull_request(|id| id == number.to_string());
         let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
             return Ok(None);
         };
-        let project = format!("project={project}");
-        let repository = format!("repositoryId={repository}");
-        let pull_request = format!("pullRequestId={number}");
-        let mut args = vec!["devops", "invoke", "--area", "git"];
-        args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
-        args.extend(["--route-parameters", &project, &repository, &pull_request]);
-        let threads: List<CommentThread> = az(&self.organization, &args, None).await?;
+        let threads: List<CommentThread> =
+            pull_request_threads(&self.organization, (project, repository), number, None).await?;
         let unresolved = threads
             .value
             .into_iter()

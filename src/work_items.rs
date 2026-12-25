@@ -432,10 +432,7 @@ impl WorkItem {
     pub fn with_run(mut self, pending: Option<State>, active: Option<Option<State>>) -> WorkItem {
         self.pending = pending.is_some();
         self.agent_active = active.is_some();
-        let outranked = matches!(
-            self.state,
-            State::Done | State::ReadyForMerge | State::Drafted
-        );
+        let outranked = self.is_done() || self.is_out_for_review();
         if let Some(state) = active.flatten().or(pending)
             && !outranked
         {
