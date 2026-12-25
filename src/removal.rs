@@ -13,13 +13,14 @@ use crate::runs::not_stored;
 use crate::transcript::AgentFiles;
 
 /// The rows that name a run go before the runs.
-const DELETE: [&str; 7] = [
+const DELETE: [&str; 8] = [
     "DELETE FROM agents WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?1)",
     "DELETE FROM feedback WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?1)",
     "DELETE FROM runs WHERE project_id = ?1",
     "DELETE FROM inbox WHERE project_id = ?1",
     "DELETE FROM merges WHERE project_id = ?1",
     "DELETE FROM plots WHERE project_id = ?1",
+    "DELETE FROM filters WHERE project_id = ?1",
     "DELETE FROM projects WHERE id = ?1",
 ];
 

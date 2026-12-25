@@ -187,6 +187,8 @@ async fn stream_starts_with_snapshot_then_heartbeats() {
             "trackerWrites": true,
             "runDefaults": starting_defaults(),
             "tabTitlePrefix": "Agents Farm",
+            "hideOthers": false,
+            "filters": {},
         })
     );
     assert_eq!(events[1].0, "heartbeat");
@@ -273,6 +275,78 @@ async fn the_tab_title_prefix_reaches_open_streams_and_survives_a_restart_until_
         host = Host::start(dir.path());
         assert!(is_shown(&snapshot_until(&host, |_| true).await));
     }
+}
+
+#[tokio::test]
+async fn hide_others_reaches_open_streams_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(dir.path());
+    for hide in [true, false] {
+        let mut stream = EventStream::open(&host).await;
+        let body = json!({"hideOthers": hide});
+        let answer = send(reqwest::Method::PUT, &host, "/api/hide-others", &body).await;
+        assert_eq!(answer, (200, json!({})));
+        stream
+            .find(|name, data| {
+                let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
+                (snapshot.unwrap()["hideOthers"] == hide).then_some(())
+            })
+            .await;
+        drop(host);
+        host = Host::start(dir.path());
+        assert_eq!(
+            snapshot_until(&host, |_| true).await["hideOthers"],
+            json!(hide)
+        );
+    }
+}
+
+async fn save_filter(host: &Host, project: i64, panel: &str, filter: &Value) -> u16 {
+    let sent = reqwest::Client::new()
+        .put(format!(
+            "{}/api/projects/{project}/filters/{panel}",
+            host.base
+        ))
+        .json(filter);
+    sent.send().await.unwrap().status().as_u16()
+}
+
+#[tokio::test]
+async fn the_filters_of_both_panels_are_saved_apart_and_survive_a_restart() {
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some("https://github.com/acme/widgets")),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let url = "https://github.com/acme/widgets";
+    assert_eq!(add_project(&host, clone.path(), url).await.0, 200);
+    let of_seeds = json!({"tags": ["ui", "bug"], "match": "and", "id": "4"});
+    let of_done = json!({"tags": [], "match": "or", "id": "12"});
+
+    let mut stream = EventStream::open(&host).await;
+    assert_eq!(save_filter(&host, 1, "seed-bag", &of_done).await, 200);
+    assert_eq!(save_filter(&host, 1, "seed-bag", &of_seeds).await, 200);
+    assert_eq!(save_filter(&host, 1, "warehouse", &of_done).await, 200);
+
+    let saved = json!({"1": {"seed-bag": of_seeds, "warehouse": of_done}});
+    stream
+        .find(|name, data| {
+            let snapshot = (name == "snapshot").then(|| serde_json::from_str::<Value>(data))?;
+            (snapshot.unwrap()["filters"] == saved).then_some(())
+        })
+        .await;
+    let neither = json!({"tags": [], "match": "xor", "id": ""});
+    for (project, panel, filter, status) in [
+        (1, "plots", &of_done, 400),
+        (1, "warehouse", &neither, 422),
+        (2, "warehouse", &of_done, 404),
+    ] {
+        assert_eq!(save_filter(&host, project, panel, filter).await, status);
+    }
+    drop(host);
+
+    let restarted = Host::start(data.path());
+    assert_eq!(snapshot_until(&restarted, |_| true).await["filters"], saved);
 }
 
 #[tokio::test]
@@ -7035,7 +7109,8 @@ impl TriageFarm {
 
     /// For a project whose only run has the same id.
     fn row_counts(&self, id: i64) -> Vec<i64> {
-        let of_project = ["runs", "inbox", "plots", "merges"].map(|table| (table, "project_id"));
+        let of_project =
+            ["runs", "inbox", "plots", "merges", "filters"].map(|table| (table, "project_id"));
         let of_run = ["agents", "feedback"].map(|table| (table, "run_id"));
         let count = |(table, column): &(&str, &str)| {
             let sql = format!("SELECT count(*) FROM {table} WHERE {column} = {id}");
@@ -7196,6 +7271,11 @@ async fn a_removed_project_leaves_another_alone_and_comes_back_as_a_new_one() {
             INSERT INTO feedback (run_id, text) VALUES (1, 'a'), (2, 'b');",
         )
         .unwrap();
+    let filter = json!({"tags": ["bug"], "match": "or", "id": ""});
+    for project in [1, 2] {
+        let saved = save_filter(&farm.host, project, "seed-bag", &filter).await;
+        assert_eq!(saved, 200);
+    }
     let prefix = json!({"tabTitlePrefix": "Mine"});
     let saved = send(
         reqwest::Method::PUT,
@@ -7217,13 +7297,14 @@ async fn a_removed_project_leaves_another_alone_and_comes_back_as_a_new_one() {
     let (status, body) = remove(&farm.host, 1).await;
 
     assert_eq!(status, 200, "{body}");
-    assert_eq!(farm.row_counts(1), [0; 6]);
+    assert_eq!(farm.row_counts(1), [0; 7]);
     assert_eq!(farm.row_counts(2), theirs_before);
     assert!(!farm.data.path().join("runs/1").exists());
     assert!(farm.data.path().join("runs/2/agent-2.jsonl").exists());
     let left = snapshot_until(&farm.host, |_| true).await;
     let polls = left["farm"]["polls"].as_object().unwrap();
     assert_eq!(polls.keys().collect::<Vec<_>>(), ["2"]);
+    assert_eq!(left["filters"], json!({"2": {"seed-bag": filter}}));
     assert_eq!(farm.inbox_of(1).await[0]["project"], 2);
     assert_eq!(of_the_clone(), clone_before);
 

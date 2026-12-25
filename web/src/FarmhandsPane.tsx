@@ -2,7 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
 import { FormError } from "./FormError";
-import { RunSettingsFields } from "./RunSettingsFields";
+import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { request, useFarm } from "./store";
 import { TextField } from "./TextField";
 
@@ -13,22 +13,24 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 	const [tabTitlePrefix, setTabTitlePrefix] = useState(
 		useFarm.getState().tabTitlePrefix,
 	);
+	const [hideOthers, setHideOthers] = useState(useFarm.getState().hideOthers);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	async function save() {
 		setSaving(true);
 		setError(undefined);
-		const [defaults, title] = await Promise.all([
+		const [defaults, title, hiding] = await Promise.all([
 			request("/api/run-defaults", "PUT", runDefaults),
 			request<{ tabTitlePrefix: string }>("/api/tab-title-prefix", "PUT", {
 				tabTitlePrefix,
 			}),
+			request("/api/hide-others", "PUT", { hideOthers }),
 		]);
-		const error = defaults.error ?? title.error;
+		const error = defaults.error ?? title.error ?? hiding.error;
 		setSaving(false);
 		setError(error);
 		if (error) return;
-		useFarm.setState({ runDefaults, ...title.body });
+		useFarm.setState({ runDefaults, hideOthers, ...title.body });
 		onClose();
 	}
 	return (
@@ -46,6 +48,11 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 						onChange={(changes) =>
 							setRunDefaults({ ...runDefaults, ...changes })
 						}
+					/>
+					<Tick
+						label="Hide others' items"
+						checked={hideOthers}
+						onChange={setHideOthers}
 					/>
 					<TextField
 						label="Tab title prefix"

@@ -410,6 +410,34 @@ textarea.pixel-input {
 	overflow-y: auto;
 }
 
+.filters,
+.filtered {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+.filters .field {
+	flex: 1;
+	min-width: 140px;
+}
+
+.filtered {
+	align-items: center;
+}
+
+.filtered .pixel-button {
+	margin: 0;
+}
+
+.tag-options {
+	max-width: 90vw;
+	max-height: var(--available-height);
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
 .unsaved {
 	max-height: 40vh;
 	overflow-y: auto;

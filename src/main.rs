@@ -19,6 +19,7 @@ mod agent;
 mod azure;
 mod branch;
 mod feedback;
+mod filters;
 mod folders;
 mod inbox;
 #[cfg(test)]
@@ -165,8 +166,10 @@ async fn main() {
             "/api/projects/{id}/transcripts",
             get(transcript::size_of_project),
         )
+        .route("/api/projects/{id}/filters/{panel}", put(filters::save))
         .route("/api/run-defaults", put(run_settings::save_defaults))
         .route("/api/tab-title-prefix", put(tab_title::save_prefix))
+        .route("/api/hide-others", put(filters::save_hide_others))
         .route(
             "/api/projects/{id}/work-items/{number}/triage",
             post(runs::triage),

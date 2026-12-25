@@ -1627,6 +1627,7 @@ The SQLite file holds:
 - Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
+- Hide others' items, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry.
@@ -1676,7 +1677,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
 - The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
-- Save in the Farmhands pane sends two requests. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. When either request fails, the pane stays open with the error, and the other one may be stored already.
+- Save in the Farmhands pane sends three requests, one per setting. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. `PUT /api/hide-others` has `hideOthers`, true or false, and the snapshot carries it under the same name. When one of them fails, the pane stays open with the error, and what the others saved stays saved.
+- A filter is saved with `PUT /api/projects/{id}/filters/{panel}`, where the panel is `seed-bag` or `warehouse`. The body is the whole filter: `tags`, `match` (`or` or `and`) and `id`. It answers 404 for an unknown project and 409 for one that is being removed. The snapshot carries the saved ones as `filters`, by project id and then by panel.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
@@ -2071,9 +2073,17 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The seed bag and the warehouse each have two filters: by tag and by work item id.
 - The tag filter is multi-select, with a switch between "or" and "and" matching. The default is "or".
-- The id filter matches any part of the work item id.
+- The tag filter offers the tags that a work item in that panel carries, without the triage tags.
+- A chosen tag that no work item carries any more stays chosen and shown until the dev clears it, so an empty list explains itself.
+- The id filter matches any part of the work item id. It takes digits only.
+- Both filters apply together: a row shows only when it passes each of them.
+- A panel with a filter set says how many of its work items show, and has a button that clears both filters.
+- The page filters by itself, since the snapshot has every work item with its tags.
 - Filters are saved per project and per panel, in the factory's SQLite file. They do not reset when the panel closes, and they survive a reload and a restart.
-- Work items owned by others show read-only, in the seed bag and the warehouse only. The Hide others' items setting in the Farmhands pane hides them. Plots never hold them, with the one exception in Plots and crops.
+- Each change is saved with one request, and typing in the id filter saves after a short pause. A filter that could not be saved stays on in the page, with the error in the panel.
+- Work items owned by others show in the seed bag and the warehouse only. Their row takes no command, says that it is read-only and names whom it is assigned to. Plots never hold them, with the one exception in Plots and crops.
+- The Hide others' items setting in the Farmhands pane takes them out of both panels, in every project.
+- The counts on the toolbar, the shed, the barn and the title of a panel leave out what Hide others' items hides. They ignore the filters, so a filter never makes work look gone. The counts of the seed bag's four groups follow the filters.
 
 ### Run settings dialog
 

@@ -181,6 +181,18 @@ export type Snapshot = {
 	trackerWrites: boolean;
 	runDefaults: RunDefaults;
 	tabTitlePrefix: string;
+	hideOthers: boolean;
+	/** The saved ones, by project. */
+	filters: Record<string, Partial<Record<FilteredPanel, Filter>>>;
+};
+
+export type FilteredPanel = "seed-bag" | "warehouse";
+
+export type Filter = {
+	tags: string[];
+	match: "or" | "and";
+	/** Any part of the work item id. */
+	id: string;
 };
 
 export type Draft = { chosen: string[]; text: string };
@@ -206,6 +218,8 @@ export const useFarm = create<FarmState>(() => ({
 		doing: { model: "sonnet", effort: null },
 	},
 	tabTitlePrefix: "Agents Farm",
+	hideOthers: false,
+	filters: {},
 	live: false,
 	path: location.pathname,
 	paneTab: "overview",
