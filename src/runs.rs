@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -10,8 +11,10 @@ use axum::http::StatusCode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 
 use crate::agent::{self, Handlers, Spawn};
 use crate::azure::Scope;
@@ -27,7 +30,7 @@ use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
 use crate::setup;
 use crate::stages::{self, Stage, Subject, Work};
-use crate::stream::{Event, Outcome, Status};
+use crate::stream::{CriterionResult, Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, State as LocalState, WorkItem};
@@ -231,6 +234,9 @@ impl Run {
     }
 
     fn skill(&self) -> Option<&str> {
+        if self.stage.is_browser_check() {
+            return self.project.settings.browser_skill.as_deref();
+        }
         let entry = self.entry(self.stage, EntryKind::Skill);
         self.stage.skill().or(entry.map(|e| e.name.as_str()))
     }
@@ -268,6 +274,7 @@ pub struct ListedRun {
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
     reviewers: usize,
+    browser_checks: bool,
     /// What no agent has read yet, the oldest first.
     feedback: Vec<String>,
 }
@@ -598,6 +605,7 @@ impl AppState {
                 let stages = stages.remove(&id).unwrap_or_default();
                 let at_stage = stages.iter().find(|reached| reached.stage == stage);
                 let agents = at_stage.iter().flat_map(|reached| &reached.agents);
+                let settings = RunSettings::stored(r.get(6)?);
                 let last_events = agents
                     .filter_map(|agent| AgentFiles::of(self, id, *agent).last_event_at().ok());
                 let run = ListedRun {
@@ -606,7 +614,8 @@ impl AppState {
                     interrupted: r.get(4)?,
                     last_event_at: last_events.max(),
                     port: port.filter(|_| worktrees.contains(&work_item)),
-                    reviewers: RunSettings::stored(r.get(6)?).reviewer_count(),
+                    reviewers: settings.reviewer_count(),
+                    browser_checks: settings.browser_checks(),
                     stage,
                     stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
@@ -819,6 +828,14 @@ impl AppState {
         }
     }
 
+    fn criteria_of(&self, run: &Run) -> Option<Vec<CriterionResult>> {
+        run.settings.browser_checks().then(|| {
+            let last = self.latest_agents(run.id, Stage::FinalBrowserCheck).pop();
+            let outcome = last.and_then(|agent| self.outcome_of(run.id, agent.id));
+            outcome.map(|o| o.criteria).unwrap_or_default()
+        })
+    }
+
     fn latest_agents(&self, run: i64, stage: Stage) -> Vec<Agent> {
         self.rows(
             "SELECT MAX(id), session_id, farmhand FROM agents WHERE run_id = ?1 AND stage = ?2
@@ -943,9 +960,9 @@ impl AppState {
             // An agent that was interrupted or asking had not failed. A session holds something
             // once one of its agents began, and an agent shares it only with those it resumed.
             let sql =
-                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND (unread_prompt IS NULL
-                    OR EXISTS (SELECT 1 FROM agents e
-                        WHERE e.session_id = a.session_id AND e.id < a.id)), unread_prompt
+                "SELECT asking IS NOT NULL OR interrupted IS NOT NULL AND unread_prompt IS NULL
+                    OR unread_prompt IS NOT NULL AND EXISTS (SELECT 1 FROM agents e
+                        WHERE e.session_id = a.session_id AND e.id < a.id), unread_prompt
                  FROM agents a WHERE id = ?1";
             let (resume, unread): (bool, Option<String>) =
                 tx.query_row(sql, [before.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1512,6 +1529,7 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
         previous: state.previous_outcome(run).as_ref(),
         review: &state.review_of(run),
         reviewer: place + 1,
+        criteria: state.criteria_of(run),
     }
     .prompt();
     prompt + &instructions
@@ -1649,7 +1667,8 @@ async fn run_stages(
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        let next = run.stage.next(&state.review_of(&run));
+        let review = state.review_of(&run);
+        let next = run.stage.next(&review, run.settings.browser_checks());
         let next = next.filter(|_| outcome.status == Status::Done);
         let Some(next) = next.filter(|_| !halts.iter().any(|h| h.stop)) else {
             break outcome;
@@ -1971,13 +1990,28 @@ fn failed(summary: String) -> Outcome {
 fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, String> {
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
     let outcome = serde_json::from_slice(&written).and_then(|mut written: Value| {
-        // Only the read-only stages have findings. The agent may use the name for something else.
+        // Only the read-only stages have findings, and only a browser check has criteria. The agent
+        // may use the names for something else.
         if let Some(fields) = written.as_object_mut() {
             fields.remove("findings");
+            // A check that could not check anything has a reason to show, which a bad entry must not hide.
+            let readable = |c: &Value| Vec::<CriterionResult>::deserialize(c).is_ok();
+            let is_done = fields.get("status") == Some(&json!(Status::Done));
+            let needed = is_done || fields.get("criteria").is_some_and(readable);
+            if !stage.is_browser_check() || !needed {
+                fields.remove("criteria");
+            }
         }
         serde_json::from_value::<Outcome>(written)
     });
-    let outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let mut outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    let failing = outcome.failing_criteria();
+    if !failing.is_empty() && outcome.status != Status::Interrupted {
+        // Whatever the agent made of it: no later stage may go on from here.
+        outcome.status = Status::Blocked;
+        let summary = &outcome.summary;
+        outcome.summary = format!("These acceptance criteria still fail:\n\n{failing}\n{summary}");
+    }
     let link = outcome.pull_request.as_deref().unwrap_or_default();
     let has_link = link.starts_with("https://") || !tracker_writes;
     match outcome.status {
@@ -1986,8 +2020,33 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
             "the outcome file has no link to the pull request. The agent's summary: {}",
             outcome.summary
         )),
+        Status::Done if stage.is_browser_check() && outcome.criteria.is_empty() => Err(format!(
+            "the outcome file has no result of any acceptance criterion. The agent's summary: {}",
+            outcome.summary
+        )),
         _ => Ok(outcome),
     }
+}
+
+/// The port of a browser check whose app does not answer.
+async fn silent_port(state: &AppState, run: &Run) -> Option<i64> {
+    let starts_app = run.project.settings.worktree_setup.is_some();
+    let port = run
+        .port
+        .filter(|_| run.stage.is_browser_check() && starts_app)?;
+    (!port_gets(state, port, true).await).then_some(port)
+}
+
+/// Whether the port comes to answer, or to be silent. An app may take a moment to start or to end,
+/// so it gets as long as a paused agent.
+async fn port_gets(state: &AppState, port: i64, answering: bool) -> bool {
+    let there = async {
+        let answers = async || TcpStream::connect(("localhost", port as u16)).await.is_ok();
+        while answers().await != answering {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(state.grace, there).await.is_ok()
 }
 
 async fn run_agent(
@@ -2004,10 +2063,10 @@ async fn run_agent(
     } = run.agents[turn.place];
     let line = AtomicU64::new(0);
     let (began, halted) = (AtomicBool::new(false), AtomicBool::new(false));
-    let halt = async {
+    let mut halt = pin!(async {
         halt.await;
         halted.store(true, Ordering::Relaxed);
-    };
+    });
     let close_questions = |ended: bool| {
         if let Err(e) = state.close_questions(agent, ended) {
             eprintln!("could not close the questions of agent {agent}: {e}");
@@ -2050,6 +2109,20 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
+        let silent = tokio::select! {
+            silent = silent_port(state, run) => silent,
+            () = &mut halt => return Ok(Outcome::interrupted()),
+        };
+        if let Some(port) = silent {
+            // The next agent needs what this one would have read, such as the dev's note.
+            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
+            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
+            kept.map_err(|e| format!("could not store the prompt: {e}"))?;
+            let summary = format!(
+                "Nothing answers on port {port}, where the worktree setup starts the app, so no agent started. Run setup again in the run's bar, then retry the stage."
+            );
+            return Ok(Outcome::new(Status::Blocked, summary));
+        }
         let writes = tracker_writes::are_on();
         let (queued, feedback) = if run.stage.takes_feedback() {
             state

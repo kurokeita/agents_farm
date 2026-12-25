@@ -300,6 +300,7 @@ function ProjectForm({
 	const [instructionFiles, setInstructionFiles] = useState(
 		project?.instructionFiles ?? [],
 	);
+	const [browserSkill, setBrowserSkill] = useState(project?.browserSkill ?? "");
 	const [worktreeSetup, setWorktreeSetup] = useState(
 		project?.worktreeSetup ?? noEntry("script"),
 	);
@@ -322,6 +323,7 @@ function ProjectForm({
 		branchNameTemplate,
 		environmentVariables: variables.filter((v) => (v.name + v.value).trim()),
 		instructionFiles,
+		browserSkill,
 		worktreeSetup,
 		worktreeTeardown,
 	};
@@ -469,6 +471,13 @@ function ProjectForm({
 					/>
 				)}
 			</Rows>
+			<TextField
+				label="Browser skill (optional)"
+				value={browserSkill}
+				onChange={setBrowserSkill}
+				optional
+				hint="Opens the app on the port in WORKTREE_PORT and signs in. A run needs it for browser checks."
+			/>
 			<WorktreeEntryRow
 				noun="Setup"
 				entry={worktreeSetup}

@@ -3197,7 +3197,8 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
     let run = |id: i64, last_event_at: &Value| {
         json!({"id": id, "stage": "triage", "state": "finished",
             "interrupted": false, "lastEventAt": last_event_at, "port": null, "feedback": [],
-            "stages": [{"stage": "triage", "agents": [id]}], "reviewers": 0})
+            "stages": [{"stage": "triage", "agents": [id]}], "reviewers": 0,
+            "browserChecks": false})
     };
     let runs = json!({TRIAGED.to_string():
         [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
@@ -3321,6 +3322,14 @@ fn working(stages: Value) -> Value {
     for stage in ["review", "judge"] {
         all[stage] = found(json!([]));
     }
+    for stage in ["browser-check", "final-browser-check"] {
+        let seen = json!([criterion(
+            "The pane opens",
+            true,
+            &format!("{stage} saw it.")
+        )]);
+        all[stage] = browser_outcome("done", seen);
+    }
     for (stage, fields) in stages.as_object().unwrap() {
         let fields = fields.as_object().unwrap().clone();
         let all = all.as_object_mut().unwrap();
@@ -3335,6 +3344,15 @@ fn stage_list(count: i64) -> Value {
     agents
         .map(|(stage, agent)| json!({"stage": stage, "agents": [agent]}))
         .collect()
+}
+
+fn browser_outcome(status: &str, criteria: Value) -> Value {
+    let summary = "What the check found.";
+    json!({"outcome": {"status": status, "summary": summary, "criteria": criteria}})
+}
+
+fn criterion(text: &str, passed: bool, reason: &str) -> Value {
+    json!({"criterion": text, "passed": passed, "reason": reason})
 }
 
 /// How a reviewer or the Judge ends.
@@ -3942,10 +3960,8 @@ async fn one_failed_reviewer_holds_nothing_up_and_with_nothing_to_fix_there_is_n
         review.contains("Ran biome check `--fix` twice."),
         "{review}"
     );
-    let run = farm.latest_run().await;
-    let stages = run["stages"].as_array().unwrap().iter();
-    let stages: Vec<_> = stages.map(|s| s["stage"].as_str().unwrap()).collect();
-    assert_eq!(stages[3..], ["review", "judge", "draft-pr", "summary"]);
+    let reached = farm.reached().await;
+    assert_eq!(reached[3..], ["review", "judge", "draft-pr", "summary"]);
     let judge = &farm.prompts_of("judge")[0];
     let told = "1 of the 3 reviewers did not get done";
     assert!(judge.contains(told), "{judge}");
@@ -4590,8 +4606,10 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     assert_eq!(saved["branchNameTemplate"], "{kind}/{id}-{slug}");
     assert_eq!(saved["environmentVariables"], json!([]));
     assert_eq!(saved["instructionFiles"], json!([]));
+    assert_eq!(saved["browserSkill"], Value::Null);
 
     for refused in [
+        json!({"browserSkill": "sign in"}),
         json!({"branchNameTemplate": "{kind}/{number}"}),
         json!({"branchNameTemplate": "{kind}..{id}"}),
         json!({"environmentVariables": [{"name": " ", "value": "x"}]}),
@@ -4604,7 +4622,10 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     }
     assert_eq!(projects(&farm.host).await[0], saved);
 
+    let blank = farm.save_settings(json!({"browserSkill": " / "})).await;
+    assert_eq!(blank.1["project"]["browserSkill"], Value::Null);
     let settings = json!({
+        "browserSkill": " /team:sign-in ",
         "qualityGateCommands": [" pnpm lint ", "", "cargo test"],
         "branchNameTemplate": " {user}/{id} ",
         "environmentVariables": [{"name": " KEY ", "value": " as is "}],
@@ -4614,6 +4635,7 @@ async fn project_settings_are_checked_and_survive_a_restart() {
     drop(farm.host);
     let restarted = Host::start(farm.data.path());
     let saved = projects(&restarted).await[0].clone();
+    assert_eq!(saved["browserSkill"], "team:sign-in");
     assert_eq!(
         saved["qualityGateCommands"],
         json!(["pnpm lint", "cargo test"])
@@ -6854,6 +6876,306 @@ async fn a_setup_skill_leaves_the_feedback_to_the_next_agent_of_the_run() {
     );
     assert!(!prompts[3].contains("Use S3."), "{}", prompts[3]);
     assert!(prompts[4].contains("Use S3."), "{}", prompts[4]);
+}
+
+/// Stands in for the project's own, as `SETUP_SKILL` does.
+const BROWSER_SKILL: &str = SETUP_SKILL;
+
+impl TriageFarm {
+    async fn work_with_browser_checks(&self, project: Value, reviewers: u64) {
+        assert_eq!(self.save_settings(project).await.0, 200);
+        let mut settings = run_settings();
+        settings["reviewerCount"] = reviewers.into();
+        settings["browserChecks"] = true.into();
+        let (status, body) = self.start_run("work", &settings).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    async fn reached(&self) -> Vec<String> {
+        let run = self.latest_run().await;
+        let stages = run["stages"].as_array().unwrap().iter();
+        stages
+            .map(|s| s["stage"].as_str().unwrap().into())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn browser_checks_come_after_implement_and_on_the_final_code() {
+    let to_fix = found(json!([scored("At 80", 80, "confirmed")]));
+    for (reviewers, judge, between) in [
+        (0, found(json!([])), vec![]),
+        (1, found(json!([])), vec!["review", "judge"]),
+        (1, to_fix, vec!["review", "judge", "fix"]),
+    ] {
+        let farm = TriageFarm::held(json!({})).await;
+        let begin = farm.fake_file("begin");
+        let stages = json!({"verify": {"until": begin}, "judge": judge});
+        farm.host.script(&TriageFarm::held_scenario(stages));
+
+        let skill = json!({"browserSkill": BROWSER_SKILL});
+        farm.work_with_browser_checks(skill, reviewers).await;
+        assert_eq!(farm.save_settings(json!({})).await.0, 200);
+        std::fs::write(&begin, "").unwrap();
+
+        farm.until_run_is("finished").await;
+        let before = ["verify", "implement", "browser-check", "simplify"];
+        let after = ["final-browser-check", "draft-pr", "summary"];
+        let expected = [&before[..], &between, &after].concat();
+        assert_eq!(farm.reached().await, expected);
+        assert_eq!(farm.latest_run().await["browserChecks"], true);
+
+        for stage in ["browser-check", "final-browser-check"] {
+            let place = expected.iter().position(|s| *s == stage).unwrap();
+            let call = &farm.host.calls("claude")[place];
+            assert_eq!(option_value(call, "--model"), Some("sonnet"));
+            let prompt = farm.prompts_of(stage).remove(0);
+            assert!(
+                prompt.starts_with(&format!("/{BROWSER_SKILL} ")),
+                "{prompt}"
+            );
+            let named = format!("the port {} to itself", call["port"].as_str().unwrap());
+            assert!(prompt.contains(&named), "{prompt}");
+        }
+        let summary = farm.prompts_of("summary").remove(0);
+        let last = "The pane opens: final-browser-check saw it.";
+        assert!(summary.contains(last), "{summary}");
+        assert!(!summary.contains(": browser-check saw it."), "{summary}");
+    }
+}
+
+#[tokio::test]
+async fn a_browser_check_goes_on_only_when_every_criterion_holds() {
+    let holds = criterion("It opens", true, "It opened.");
+    let fails = criterion("It\n\ncloses", false, "Escape does\nnothing.");
+    let unreadable = json!({"criterion": "It closes", "passed": "no"});
+    let unchecked = json!({"criterion": "It closes", "passed": null});
+    let still_fails = "- It closes: Escape does nothing.";
+    for (stage, status, criteria, reason, body) in [
+        (
+            "browser-check",
+            "done",
+            json!([]),
+            "failed",
+            "no result of any acceptance criterion",
+        ),
+        (
+            "browser-check",
+            "done",
+            json!([holds, fails]),
+            "blocked",
+            still_fails,
+        ),
+        (
+            "final-browser-check",
+            "done",
+            json!([fails]),
+            "blocked",
+            still_fails,
+        ),
+        (
+            "browser-check",
+            "blocked",
+            json!([fails]),
+            "blocked",
+            still_fails,
+        ),
+        (
+            "browser-check",
+            "failed",
+            json!([fails]),
+            "blocked",
+            still_fails,
+        ),
+        (
+            "browser-check",
+            "done",
+            json!([holds, unreadable]),
+            "failed",
+            "is not valid",
+        ),
+        (
+            "browser-check",
+            "blocked",
+            json!([unchecked]),
+            "blocked",
+            "What the check found.",
+        ),
+    ] {
+        let outcome = browser_outcome(status, criteria);
+        let farm = TriageFarm::held(json!({stage: outcome})).await;
+        let skill = json!({"browserSkill": BROWSER_SKILL});
+        farm.work_with_browser_checks(skill, 0).await;
+
+        let notice = farm.inbox_of(1).await.remove(0);
+        assert_eq!(
+            (&notice["stage"], &notice["reason"]),
+            (&json!(stage), &json!(reason)),
+            "{notice}"
+        );
+        assert_eq!(notice["actions"], json!(["retry", "stop"]));
+        assert!(notice["body"].as_str().unwrap().contains(body), "{notice}");
+        farm.until_run_is_at("paused", stage).await;
+
+        farm.host.script(&TriageFarm::held_scenario(json!({})));
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+        farm.until_run_is("finished").await;
+        let retried = farm.prompts_of(stage).remove(1);
+        assert!(retried.contains(body), "{retried}");
+    }
+}
+
+#[tokio::test]
+async fn a_browser_check_waits_for_the_app_of_the_setup_and_spends_nothing_without_it() {
+    let farm = TriageFarm::held(json!({})).await;
+    let settings = json!({"browserSkill": BROWSER_SKILL, "worktreeSetup": script_running(SETUP)});
+    farm.work_with_browser_checks(settings, 0).await;
+
+    let notice = farm.inbox_of(1).await.remove(0);
+    assert_eq!(
+        (&notice["stage"], &notice["reason"]),
+        (&json!("browser-check"), &json!("blocked"))
+    );
+    let port = farm.latest_run().await["port"].as_u64().unwrap();
+    let body = notice["body"].as_str().unwrap();
+    assert!(
+        body.contains(&format!("Nothing answers on port {port}")),
+        "{body}"
+    );
+    farm.until_run_is_at("paused", "browser-check").await;
+    let spawned = farm.host.calls("claude").len();
+    assert_eq!(spawned, 2, "only Verify and Implement had an agent");
+
+    assert_eq!(farm.command("setup", &json!({})).await.0, 200);
+    wait_for(|| farm.setups().len() == 2).await;
+    farm.until_run_is_at("paused", "browser-check").await;
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    let run = farm.until_run_is_at("paused", "browser-check").await;
+    assert_eq!(run["interrupted"], true, "the pause ended the wait");
+    assert_eq!(farm.host.calls("claude").len(), spawned);
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    // Shorter than the grace period, and long enough for a first try that finds nothing.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.prompts_of("browser-check").len(), 1);
+    assert_eq!(farm.prompts_of("final-browser-check").len(), 1);
+}
+
+/// The run at its first browser check, and the app that its setup would have started.
+async fn checked_app(browser_check: Value) -> (TriageFarm, std::net::TcpListener) {
+    let farm = TriageFarm::held(json!({})).await;
+    let begin = farm.fake_file("begin");
+    let stages = json!({"implement": {"until": begin}, "browser-check": browser_check});
+    farm.host.script(&TriageFarm::held_scenario(stages));
+    let settings = json!({"browserSkill": BROWSER_SKILL, "worktreeSetup": script_running(SETUP)});
+    farm.work_with_browser_checks(settings, 0).await;
+    let run = farm.until_run_is_at("running", "implement").await;
+    let port = run["port"].as_u64().unwrap() as u16;
+    let app = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::fs::write(&begin, "").unwrap();
+    (farm, app)
+}
+
+#[tokio::test]
+async fn a_browser_check_goes_on_in_its_session_after_a_resume_that_found_no_app() {
+    let (farm, app) = checked_app(json!({"until": "/never"})).await;
+    farm.until_agent_spoke(4).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+    let port = app.local_addr().unwrap();
+    drop(app);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+    assert_eq!(farm.host.calls("claude").len(), 3);
+
+    let _app = std::net::TcpListener::bind(port).unwrap();
+    let mut scenario = TriageFarm::held_scenario(json!({}));
+    let seen = json!([criterion("It opens", true, "It opened.")]);
+    // The prompt of a resumed agent names no stage.
+    scenario["claude"]["outcome"] = browser_outcome("done", seen)["outcome"].take();
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    let session = option_value(&calls[2], "--session-id");
+    assert!(session.is_some());
+    assert_eq!(option_value(&calls[3], "--resume"), session);
+}
+
+#[tokio::test]
+async fn a_retry_that_found_no_app_keeps_the_devs_note_and_what_failed_for_the_next() {
+    let fails = json!([criterion("It closes", false, "Escape does nothing.")]);
+    let (farm, app) = checked_app(browser_outcome("done", fails)).await;
+    farm.until_run_is_at("paused", "browser-check").await;
+    let port = app.local_addr().unwrap();
+    drop(app);
+    let note = json!({"note": "The keys are in Pane.tsx."});
+    assert_eq!(farm.command("retry", &note).await.0, 200);
+    farm.until_run_is_at("paused", "browser-check").await;
+
+    let _app = std::net::TcpListener::bind(port).unwrap();
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let prompt = farm.prompts_of("browser-check").remove(1);
+    assert!(prompt.contains("Escape does nothing."), "{prompt}");
+    assert!(prompt.contains("The keys are in Pane.tsx."), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_browser_skill_that_is_not_loaded_pauses_each_check_by_name() {
+    for stage in ["browser-check", "final-browser-check"] {
+        let farm = TriageFarm::held(json!({})).await;
+        let loaded = json!({"replay": farm.recording_with_skills(&["sign-in"])});
+        let mut stages = json!({"browser-check": loaded, "final-browser-check": loaded});
+        let healthy = TriageFarm::held_scenario(stages.clone());
+        stages[stage] = json!({});
+        farm.host.script(&TriageFarm::held_scenario(stages));
+        let skill = json!({"browserSkill": "sign-in"});
+        farm.work_with_browser_checks(skill, 0).await;
+
+        let notice = farm.inbox_of(1).await.remove(0);
+        assert_eq!(
+            (&notice["stage"], &notice["reason"]),
+            (&json!(stage), &json!("missing skill"))
+        );
+        assert!(notice["body"].as_str().unwrap().contains("`sign-in`"));
+        farm.until_run_is_at("paused", stage).await;
+
+        farm.host.script(&healthy);
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+        farm.until_run_is("finished").await;
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_run_with_browser_checks_does_not_start_once_the_browser_skill_is_gone() {
+    let farm = TriageFarm::full().await;
+    let skill = json!({"browserSkill": BROWSER_SKILL});
+    farm.work_with_browser_checks(skill, 0).await;
+    assert_eq!(farm.save_settings(json!({})).await.0, 200);
+
+    farm.stop_run(1).await;
+
+    farm.until_not_started("browser skill").await;
+}
+
+#[tokio::test]
+async fn only_a_browser_check_reports_criteria() {
+    let mut outcome = browser_outcome("done", json!(["A note of its own."]));
+    outcome["outcome"]["summary"] = "Built it.".into();
+    let farm = TriageFarm::held(json!({"implement": outcome})).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
+    assert!(farm.prompts_of("simplify")[0].contains("Built it."));
 }
 
 /// A setup script that waits while the worktree has a file named `hold`.

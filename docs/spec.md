@@ -119,12 +119,12 @@ Settled when the first GitHub project shipped:
 
 | Setting | Meaning | Default |
 | - | - | - |
-| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
+| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify, Fix and both browser checks. The agent must pass every command before it writes a done outcome. A browser check that commits nothing skips them. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
 | Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is a file in the clone, stored as a path relative to it, and an optional line of arguments. The host runs the worktree's copy of the file in the worktree, so the file must be executable and on the default branch. A shell reads the arguments, so quotes and variables such as `$WORKTREE_PORT` work in them. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector and the same rules as the setup entry. It replaces plain teardown. A teardown uses the entry the project has at that moment, not the one from the run's start. | None: the host removes the worktree plainly |
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
-| Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
+| Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. It is one word, and a `/` before it is dropped. The factory stores only the name: no secret, and no path to one. | None |
 | Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
 | Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
 
@@ -1041,6 +1041,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - **Verify** has no skill. Its prompt has it check the work item against the latest main branch and ask every question up front, through the inbox. It changes no file. Its summary is all that Implement learns from it: what to build, what the code looks like, and every answer of the dev.
 - **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it.
 - **Browser check** walks the acceptance criteria in the running app. On a failing criterion the same agent fixes it in place and rechecks, with one commit per break.
+- When a criterion still fails after that, the browser check ends blocked, the run pauses, and the Notice names the criterion. So no draft pull request opens on work that is known to be broken. The host enforces this from the results in the outcome, whatever status the agent reports.
 - **Simplify** invokes `/simplify`.
 - There is no security scan stage in v1. See Out of scope.
 - **Review, Judge and Fix** are described under Review.
@@ -1069,6 +1070,8 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - Structured extras exist only where the host or a later stage reads them.
 - A finding has a title, a file, a line or null, and a body. The Judge adds a score, a verdict (confirmed, refuted or unchecked) and a reason. The Judge and Fix refer to a finding by its place in the Judge's list, from 1.
 - A result of Fix names its finding and says whether it is fixed, with a reason.
+- A result of a browser check holds the text of its criterion and says whether it passed, with a reason. A done browser check without any result counts as failed, and so does one with a result that the host cannot read. A criterion that the agent could not check has no result, and the check ends blocked with the reason in its summary.
+- Summary gets the results of the last browser check of the run, not those of the one before it.
 
 | Stage | Extras |
 | - | - |
@@ -1090,7 +1093,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - **Judge:** one read-only agent. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code.
 - A Judge that leaves a finding at 50 or higher unchecked, or drops every finding, counts as failed.
 - **Fix:** one agent. It fixes each verified finding at 80 or higher, with one commit per finding.
-- With nothing to fix there is no Fix stage: the run goes from Judge to Draft PR.
+- With nothing to fix there is no Fix stage: the run goes from Judge to Draft PR, or to Final browser check when browser checks are on.
 - Every other finding is parked for the summary, with its score and reason. So is one that Fix left alone, with the reason that Fix gave.
 - The host derives the parked findings from the outcome files of Judge and Fix. Nothing else stores them.
 - The thresholds 50 and 80 are fixed in the code. They are not settings.
@@ -1145,7 +1148,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A stopped run's kept worktree keeps its app until the dev tears it down.
 - Every worktree whose setup started an app keeps it live until its teardown. v1 has no cap on live apps.
 - The factory never supervises or restarts an app.
-- In a project with a setup entry, a browser stage checks the port first. If nothing answers, the stage ends blocked with that reason.
+- In a project with a setup entry, the host checks the port before it starts the agent of a browser stage. An app may be restarting after a code change, so the host tries for as long as the grace period of a paused agent. If nothing answers by then, the stage ends blocked with that reason, and no agent starts. The next Retry stage gives its agent what this one would have got: the session of a resumed agent, the dev's note and the outcome before.
 - Browser checks need only a browser skill, not a setup entry. In a project with no setup entry the port check is skipped, and the browser skill starts whatever it needs.
 - The dev recovers with **Run setup again** in the detail pane, then Retry stage. See Run lifecycle.
 - A setup that fails to start the app gets no check of its own. The first browser stage ends blocked on the port.
@@ -1333,7 +1336,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Review fails, and the run pauses, only when every reviewer fails.
 - Resume and Retry stage at Review start only the reviewers that are not done. A done one keeps its findings, a paused one goes on in its own session, and a failed one or one that never began starts fresh. When every reviewer failed, all start again.
 - A stage whose skill is missing pauses the run with the reason "missing skill". See Agent runner.
-- A browser stage ends blocked when nothing answers on the run's port. See Pipeline.
+- A browser stage ends blocked when nothing answers on the run's port, or when an acceptance criterion still fails. See Pipeline.
 
 ### Stall
 
@@ -1537,7 +1540,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | Condition | Reason | Body carries | Buttons | Closes when |
 | - | - | - | - | - |
 | A stage ends failed: an error result, a missing or invalid outcome file, or an outcome file that says failed | failed | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
-| A stage ends blocked, including a browser stage that finds nothing answering on the run's port | blocked | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
+| A stage ends blocked, including a browser stage that finds nothing answering on the run's port or ends with a criterion that still fails | blocked | the outcome's summary, after the criteria that still fail | Retry stage, Stop | the run is retried or stopped |
 | A stage's agent did not load a skill the stage's prompt names | missing skill | the name of the missing skill | Retry stage, Stop | the run is retried or stopped |
 | A waiting Plant cannot start when its turn comes | not started | why, such as that the work item was closed | Dismiss | the dev dismisses it |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
@@ -2118,7 +2121,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
