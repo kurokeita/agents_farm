@@ -220,13 +220,8 @@ impl Repo {
         let mut args = vec!["--config", "-", "--silent", "--show-error", "--globoff"];
         args.extend(["--request", "POST"]);
         args.extend(["--header", "Content-Type: application/octet-stream"]);
-        args.extend([
-            "--upload-file",
-            &clip,
-            "--write-out",
-            "\n%{http_code}",
-            &url,
-        ]);
+        args.extend(["--upload-file", &clip]);
+        args.extend(["--write-out", "\n%{http_code}", &url]);
         let out = run_with_input("curl", &args, &login).await?;
         let (body, code) = out.rsplit_once('\n').unwrap_or_default();
         let attached: Value = serde_json::from_str(body).unwrap_or_default();

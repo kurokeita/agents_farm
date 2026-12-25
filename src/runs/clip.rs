@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Path as UrlPath, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, params};
 use serde_json::Value;
@@ -58,7 +58,7 @@ pub fn clips_in(folder: &Path) -> Vec<PathBuf> {
     clips
 }
 
-/// The whole path of a clip. An agent chose `named`, so it can lead anywhere, also through a link.
+/// The path of a clip in `folder`. An agent chose `named`, so it can lead anywhere, also through a link.
 fn usable(folder: &Path, named: &Path) -> Result<PathBuf, String> {
     let real = |path: &Path| {
         let error = |e| format!("the host cannot find `{}`: {e}", path.display());
@@ -66,42 +66,40 @@ fn usable(folder: &Path, named: &Path) -> Result<PathBuf, String> {
     };
     let folder = real(folder)?;
     let file = real(&folder.join(named))?;
-    if !file.starts_with(&folder) {
+    let Ok(inside) = file.strip_prefix(&folder) else {
         let named = named.display();
         return Err(format!("`{named}` is outside the run's folder"));
-    }
+    };
     if !file.is_file() || !is_clip(&file) {
         let (named, types) = (named.display(), TYPES.join(", "));
         return Err(format!("`{named}` is not a file of these types: {types}"));
     }
-    Ok(file)
+    Ok(inside.into())
 }
 
 /// `report` is the agent's outcome file and `named` what it holds as the clip.
 pub fn named_by_agent(report: &Path, named: Option<Value>) -> Result<PathBuf, String> {
     let folder = report.parent().unwrap_or(report);
     let named = named.as_ref().and_then(Value::as_str);
-    let clip = usable(folder, Path::new(named.ok_or("the agent named no clip")?))?;
-    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
-    let inside = clip.strip_prefix(folder).map_err(|e| e.to_string())?;
-    Ok(inside.into())
+    usable(folder, Path::new(named.ok_or("the agent named no clip")?))
 }
 
 impl AppState {
     fn clip_of(&self, run: i64, agent: i64) -> Option<Result<PathBuf, String>> {
         let named = self.outcome_of(run, agent)?.clip?;
-        Some(usable(&AgentFiles::of(self, run, agent).folder, &named))
+        let folder = AgentFiles::of(self, run, agent).folder;
+        Some(usable(&folder, &named).map(|clip| folder.join(clip)))
     }
 }
 
 /// Runs as `run` goes on from a stage that got done.
 pub(super) fn leave(state: &Arc<AppState>, run: &Run) {
-    let outcome = state.outcome_of(run.id, run.agents[0].id);
+    let outcome = || state.outcome_of(run.id, run.agents[0].id);
     if run.stage == Stage::DraftPr {
-        let link = outcome.and_then(|outcome| outcome.pull_request);
+        let link = outcome().and_then(|outcome| outcome.pull_request);
         post(state, run, link.unwrap_or_default());
     } else if run.stage == Stage::FinalBrowserCheck
-        && let Some(why) = outcome.and_then(|outcome| outcome.clip_failed)
+        && let Some(why) = outcome().and_then(|outcome| outcome.clip_failed)
     {
         let body = format!("The final browser check passed, but the run has no clip: {why}.");
         let db = state.db.lock().unwrap();
@@ -191,11 +189,7 @@ pub async fn play(
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "this agent has no clip"))?;
     let served = ServeFile::new(clip).try_call(request).await;
     let served = served.map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut served = served.into_response();
-    let nosniff = HeaderValue::from_static("nosniff");
-    let headers = served.headers_mut();
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, nosniff);
-    Ok(served)
+    Ok(([(header::X_CONTENT_TYPE_OPTIONS, "nosniff")], served).into_response())
 }
 
 #[cfg(test)]

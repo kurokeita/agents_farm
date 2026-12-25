@@ -20,6 +20,8 @@ pub mod recording;
 
 const OPT_IN: &str = "AGENTS_FARM_LIVE";
 const PRIVATE_NAMES: &str = "AGENTS_FARM_LIVE_PRIVATE_NAMES";
+/// In what a case writes, so its undo finds it again.
+pub const MARK: &str = "agents-farm-live-suite";
 
 fn opted_in(value: Option<&str>) -> bool {
     value == Some("1")

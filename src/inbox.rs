@@ -93,12 +93,19 @@ const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
 const CLIP_FAILED: &str = "clip failed";
+const DISMISSIBLE: [&str; 5] = [
+    RUN_FINISHED,
+    SETUP_FAILED,
+    PORT_IN_USE,
+    NOT_STARTED,
+    CLIP_FAILED,
+];
 
 /// The commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" | "missing skill" => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED | CLIP_FAILED => &["dismiss"],
+        _ if DISMISSIBLE.contains(&reason) => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
@@ -371,20 +378,13 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5, ?6)";
-    let dismissible = params![
-        id,
-        RUN_FINISHED,
-        SETUP_FAILED,
-        PORT_IN_USE,
-        NOT_STARTED,
-        CLIP_FAILED
-    ];
+    let reasons = DISMISSIBLE.join("', '");
+    let delete = format!("DELETE FROM inbox WHERE id = ?1 AND reason IN ('{reasons}')");
     let deleted = state
         .db
         .lock()
         .unwrap()
-        .execute(delete, dismissible)
+        .execute(&delete, [id])
         .map_err(not_stored)?;
     if deleted == 0 {
         let message = "This entry cannot be dismissed, or is closed";

@@ -7315,11 +7315,8 @@ impl TriageFarm {
     /// The `gh` call that posts `walk.webm`. `answer` has the fields of how it ends.
     fn clip_comment(&self, answer: &Value) -> Value {
         let clip = self.run_file("walk.webm").canonicalize().unwrap();
-        let args = ["pr", "comment", "7", "--repo", "kurokeita/agents_farm"];
-        let mut call = json!({ "args": args });
-        let list = call["args"].as_array_mut().unwrap();
-        list.extend([json!("--body"), json!(CLIP_TEXT), json!("--attach")]);
-        list.push(json!(clip));
+        let mut call = json!({"args": ["pr", "comment", "7", "--repo", "kurokeita/agents_farm",
+            "--body", CLIP_TEXT, "--attach", clip]});
         let answer = answer.as_object().unwrap().clone();
         call.as_object_mut().unwrap().extend(answer);
         call
@@ -7353,13 +7350,11 @@ async fn the_clip_goes_on_the_pull_request_once_whatever_happens_to_the_summary(
     assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
 }
 
-impl TriageFarm {
-    async fn clip_notice(&self) -> String {
-        let is_it = |entry: &&Value| entry["reason"] == "clip failed";
-        let find = |s: &Value| s["inbox"].as_array().unwrap().iter().find(is_it).cloned();
-        let snapshot = snapshot_until(&self.host, |s| find(s).is_some()).await;
-        find(&snapshot).unwrap()["body"].as_str().unwrap().into()
-    }
+async fn clip_notice(host: &Host) -> String {
+    let is_it = |entry: &&Value| entry["reason"] == "clip failed";
+    let find = |s: &Value| s["inbox"].as_array().unwrap().iter().find(is_it).cloned();
+    let snapshot = snapshot_until(host, |s| find(s).is_some()).await;
+    find(&snapshot).unwrap()["body"].as_str().unwrap().into()
 }
 
 #[tokio::test]
@@ -7369,7 +7364,7 @@ async fn a_refused_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes
 
     farm.until_run_is("finished").await;
 
-    let body = farm.clip_notice().await;
+    let body = clip_notice(&farm.host).await;
     assert!(body.contains("file too large"), "{body}");
     assert_eq!(farm.host.calls("gh").len(), 1);
 }
@@ -7385,7 +7380,7 @@ async fn the_clip_goes_on_no_pull_request_of_another_repository() {
 
         farm.until_run_is("finished").await;
 
-        let body = farm.clip_notice().await;
+        let body = clip_notice(&farm.host).await;
         assert!(body.contains("is not a pull request of"), "{body}");
         assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
     }
@@ -7414,7 +7409,7 @@ async fn a_slow_upload_holds_nothing_up_and_a_restart_in_it_does_not_post_again(
 
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
 
-    let body = farm.clip_notice().await;
+    let body = clip_notice(&farm.host).await;
     assert!(body.contains("ended while it posted the clip"), "{body}");
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
     farm.inbox_of(2).await;
@@ -7474,14 +7469,12 @@ impl AzureRuns {
             "draft-pr": {"outcome": opened},
         }));
         let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
-        let token = ["account", "get-access-token", "--resource"];
-        let of_azure_devops = ["499b84ac-1321-427f-aa17-267ca6975798"];
-        let as_text = ["--query", "accessToken", "-o", "tsv"];
-        let token = [&token[..], &of_azure_devops, &as_text].concat();
         let writes = [
             az_update(&CLAIM_AND_COMMIT, &claimed),
             az_patch(4, &[set_tags("")], 200, &json!({})),
-            json!({"args": token, "stdout": "s3cret-token\n"}),
+            json!({"stdout": "s3cret-token\n", "args": ["account", "get-access-token",
+                "--resource", "499b84ac-1321-427f-aa17-267ca6975798",
+                "--query", "accessToken", "-o", "tsv"]}),
             runs.clip_thread(),
         ];
         let mut scenario = azure_run_scenario(&seed, &writes, &claude);
@@ -7548,10 +7541,7 @@ async fn a_clip_that_azure_devops_refuses_raises_a_notice_and_opens_no_thread() 
 
     let runs = AzureRuns::finished_with_a_clip(refused, "on").await;
 
-    let failed = |entry: &&Value| entry["reason"] == "clip failed";
-    let find = |s: &Value| s["inbox"].as_array().unwrap().iter().find(failed).cloned();
-    let snapshot = snapshot_until(&runs.farm.host, |s| find(s).is_some()).await;
-    let body = find(&snapshot).unwrap()["body"].to_string();
+    let body = clip_notice(&runs.farm.host).await;
     assert!(body.contains("The attachment is too large."), "{body}");
     assert_eq!(runs.threads(), [Value::Null; 0]);
 }

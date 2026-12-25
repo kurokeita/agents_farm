@@ -397,7 +397,6 @@ function StageTranscript({ stage, agent }: { stage: Stage; agent: number }) {
 			<>
 				{stage === "final-browser-check" && hasClip && (
 					<video
-						key={`clip-${agent}`}
 						className="clip"
 						aria-label="Clip of the final browser check"
 						src={`/api/agents/${agent}/clip`}

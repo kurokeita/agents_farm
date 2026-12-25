@@ -7,8 +7,8 @@ use tokio::sync::Mutex;
 use super::*;
 use crate::live::recording::{self, ORGANIZATION};
 use crate::live::{
-    can_write, finding, is_restored, names_to_check, reads_as_logged_out, replace_fixture, skipped,
-    undone,
+    MARK, can_write, finding, is_restored, names_to_check, reads_as_logged_out, replace_fixture,
+    skipped, undone,
 };
 use crate::poll::Tracker;
 use crate::projects::run_command;
@@ -18,7 +18,6 @@ const URL: &str = "AGENTS_FARM_LIVE_AZURE_URL";
 const FIXTURE: &str = include_str!("../../fakes/fixtures/azure-poll.json");
 /// Stands in for the name of the scratch project.
 const PROJECT: &str = "agents-farm";
-const MARK: &str = "agents-farm-live-suite";
 
 fn board() -> Option<Board> {
     let url = crate::live::place(URL)?;

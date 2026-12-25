@@ -6,8 +6,8 @@ use tokio::sync::Mutex;
 use super::*;
 use crate::live::recording::{self, OWNER};
 use crate::live::{
-    can_write, finding, is_restored, names_to_check, place, reads_as_logged_out, replace_fixture,
-    require_opt_in, undone,
+    MARK, can_write, finding, is_restored, names_to_check, place, reads_as_logged_out,
+    replace_fixture, require_opt_in, undone,
 };
 use crate::projects::{auth_check, run_command};
 
@@ -85,7 +85,6 @@ async fn a_run_start_claims_and_untags_and_its_undo_takes_both_back() {
 #[tokio::test]
 #[ignore = "live"]
 async fn a_clip_goes_on_the_standing_draft_as_one_comment() {
-    const MARK: &str = "agents-farm-live-suite";
     if !can_write() || standing_issue().await.is_none() {
         return;
     }
