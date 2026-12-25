@@ -71,7 +71,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		} else if (inboxPinned) setPinnedClosed(false);
 		else navigate(`/projects/${active?.id}`);
 	};
-	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
+	/** The id of the project that is edited, so its removal closes the dialog. */
+	const [dialog, setDialog] = useState<"add" | number | null>(null);
+	const edited = projects.find((p) => p.id === dialog);
+	if (typeof dialog === "number" && !edited) setDialog(null);
 	/** The entry of a clicked notification, which opens once the project dialog is closed. */
 	const [leavingFor, setLeavingFor] = useState<Parameters<OpenEntry>>();
 	const dialogClosed = useEffectEvent(() => {
@@ -86,7 +89,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	if (live && !wasLive) setWasLive(true);
 	const pinnedInboxOpen = inboxPinned && wasLive && !pinnedClosed;
 	const open = dialog !== null || (wasLive && projects.length === 0);
-	const mode = dialog ?? "add";
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
 		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
 	const seedsLabel = counted("Seed bag", isSeed);
@@ -120,7 +122,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					<Button
 						className="pixel-button"
 						aria-label="Edit project"
-						onClick={() => setDialog("edit")}
+						onClick={() => setDialog(active.id)}
 					>
 						⚙
 					</Button>
@@ -282,13 +284,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				/>
 			)}
 			<ProjectDialog
-				key={mode === "edit" ? `edit-${active?.id}` : "add"}
+				key={edited?.id ?? "add"}
 				open={open}
-				project={mode === "edit" ? active : undefined}
+				project={edited}
 				leaving={leavingFor !== undefined}
 				onStay={() => setLeavingFor(undefined)}
 				onClose={() => setDialog(null)}
-				onWarned={() => setDialog(mode)}
+				onWarned={() => setDialog(edited?.id ?? "add")}
 			/>
 		</>
 	);

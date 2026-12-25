@@ -1,6 +1,8 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { FormError } from "./FormError";
+import { request, type TranscriptSize } from "./store";
 
 type Props = {
 	title: string;
@@ -51,5 +53,39 @@ export function Confirm({
 				</Dialog.Popup>
 			</Dialog.Portal>
 		</Dialog.Root>
+	);
+}
+
+function sizeText({ runs, bytes }: TranscriptSize) {
+	const megabytes = bytes / 1e6;
+	const size =
+		bytes > 0 && megabytes < 0.1 ? "less than 0.1" : megabytes.toFixed(1);
+	return `${runs} ${runs === 1 ? "run" : "runs"}, ${size} MB of transcripts`;
+}
+
+export function TranscriptsConfirm({
+	url,
+	...confirm
+}: Props & { url: string }) {
+	const [checked, setChecked] = useState<{
+		body?: TranscriptSize;
+		error?: string;
+	}>();
+	useEffect(() => {
+		request<TranscriptSize>(url).then(setChecked);
+	}, [url]);
+	return (
+		<Confirm {...confirm} checked={checked !== undefined}>
+			<div role="status">
+				{!checked && "Checking the size of the transcripts…"}
+				{checked?.body && sizeText(checked.body)}
+			</div>
+			<FormError
+				error={
+					checked?.error &&
+					`Could not check the size of the transcripts. ${checked.error}`
+				}
+			/>
+		</Confirm>
 	);
 }

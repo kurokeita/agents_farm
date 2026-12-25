@@ -90,6 +90,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		plots: [number],
 		runs: {},
 		worktrees: { [number]: { tearingDown: false } },
+		removalBlockers: [],
 	});
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -768,6 +769,24 @@ test("leaving the project dialog drops what was typed and opens the work item", 
 	expect(screen.queryByLabelText("Name")).toBeNull();
 	await waitFor(() => expect(pane).toContainElement(focused()));
 });
+
+test.each(["before", "after"])(
+	"a click opens the work item when the edited project is removed %s it",
+	async (when) => {
+		await showEditedProject(greeting);
+		if (when === "after") clickNotification();
+		act(() =>
+			useFarm.setState(({ farm }) => ({
+				farm: { ...farm, projects: [gadgets] },
+			})),
+		);
+		if (when === "before") clickNotification();
+		expect(
+			await screen.findByRole("dialog", { name: "Add a greeting" }),
+		).toBeVisible();
+		expect(screen.queryByRole("dialog", warning)).toBeNull();
+	},
+);
 
 test("the latest notification wins while the warning shows", async () => {
 	await showEditedProject(greeting);

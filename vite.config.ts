@@ -12,6 +12,8 @@ export default defineConfig({
 	// Vite allows one dev server per cache folder, so each port gets its own.
 	cacheDir: `../node_modules/.vite/${vitePort}`,
 	plugins: [react()],
+	// The page loads from localhost, so one chunk of mostly libraries costs little.
+	build: { chunkSizeWarningLimit: 700 },
 	server: {
 		port: vitePort,
 		strictPort: true,

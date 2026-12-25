@@ -92,6 +92,7 @@ a {
 }
 
 .pixel-button:disabled,
+.pixel-button[data-disabled],
 .pixel-option[data-disabled] {
 	cursor: default;
 	opacity: 0.4;
@@ -260,6 +261,7 @@ button.place:enabled {
 	background: var(--paper);
 	border: 3px solid var(--ink);
 	box-shadow: 4px 4px 0 var(--ink);
+	overflow-wrap: anywhere;
 	transform: translate(-50%, -50%);
 }
 
@@ -332,6 +334,21 @@ textarea.pixel-input {
 	gap: 12px;
 	justify-content: flex-end;
 	margin-top: 8px;
+}
+
+.remove-project {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.remove-project small {
+	display: block;
+	margin-top: 8px;
+}
+
+.remove-project ~ .pixel-button {
+	align-self: flex-start;
 }
 
 .path-row {
@@ -721,6 +738,7 @@ button.chip {
 	box-shadow: 4px 4px 0 var(--ink);
 }
 
+.delete-transcripts,
 .transcript .run-bar,
 .transcript > .chips {
 	flex-shrink: 0;

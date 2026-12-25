@@ -155,7 +155,10 @@ Two things block removal. While either holds, Remove is disabled and names what 
 | A factory worktree of the project that still exists on disk | The Tear down action, which also stops its app when the project has a teardown entry. See Run lifecycle. |
 
 - A work item in Drafted or Ready-for-merge blocks removal for as long as its worktree exists.
-- A worktree counts only while its folder exists. If teardown keeps failing, the dev deletes the folder by hand and removal is unblocked.
+- A worktree counts only while its folder exists. If teardown keeps failing, the dev deletes the folder by hand and removal is unblocked. The page shows that after the project's next poll.
+- Every worktree folder of the project counts: that of a triage run, and that of a run from before the Tracker URL changed. The same goes for an unfinished run. Neither has an action in the page after such a change, so the blocker names the folder or the old Tracker URL.
+- A run start, a move, a repeated worktree setup and a teardown also block removal while they are on their way. The blocker says which one and on which work item.
+- Once a removal has begun, the project takes no new command until the removal ends. See Backend.
 
 ### Removal confirmation
 
@@ -170,7 +173,7 @@ See Backend for what removal deletes.
 After removal:
 
 - Polling of the project stops.
-- The factory shows another project's farm.
+- The factory shows another project's farm: the first one, with no message. Every open tab that showed the removed project does so, and closes its project dialog or detail pane of that project.
 - When the last project is removed, the factory shows the add-project dialog of a first start, so the factory has one empty screen.
 - The farmhand limit and the other factory-wide settings stay, since they belong to no project.
 
@@ -1639,6 +1642,8 @@ The SQLite file never holds:
 
 A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
 
+The id of a project, a run, an agent or an inbox entry is never used again, so nothing left over from a removed project can attach to a new one. These tables are `INTEGER PRIMARY KEY AUTOINCREMENT`. A file from before that is changed once, at startup, in one transaction that keeps every row and column.
+
 ### Run files
 
 - Run files are plain files in the data folder.
@@ -1659,7 +1664,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - A transcript opened late loads from its stream log first, then follows the stream.
 - The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked at the same place of the same stage of the run before this one, the oldest first. Only a parallel stage has more than one place, so a reviewer never gets the events of another. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
-- When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading.
+- When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading. An agent that never started has no log of its own, so its load answers 410 when the logs of all the agents before it are gone.
 - An `agent` event is one normalized agent event. It names its `project`, `workItem`, `run`, `agent`, `stage` and `line`, and its `event` has a `type`: `stage-start`, `text` (token-level), `message`, `thinking`, `tool-call`, `tool-result`, `activity` or `stage-end`, which carries the outcome.
 - `line` is the event's line in the stream log: 0 for `stage-start`, one past the last line for `stage-end`. The page uses it to drop events that the load already returned.
 - `activity` is a line with nothing to show, such as thinking that arrives empty. It keeps the time since the last event true.
@@ -1680,6 +1685,10 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way or when a teardown skill finds no free farmhand.
 - The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree, keyed by its number, each with `tearingDown`. It is known before the first poll returns.
+- Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log, and `bytes`, the size of those logs.
+- Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs.
+- A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
+- From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409, and so does `/retry` when no farmhand is free.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
@@ -1696,7 +1705,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - After a poll the host derives local state again and sends the changes on the event stream.
 - After startup, stored plots, runs and inbox entries show at once, with the stale mark, until the project's first poll returns. The seed bag and the warehouse fill when that poll returns.
 - Two factory instances may poll the same project. Each keeps its own runs, so nothing collides unless the dev starts a run on the same work item from both.
-- Removing a project stops its polling.
+- Removing a project stops its polling. A poll that was reading at that moment stores nothing and raises no Notice.
 - On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
 - The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. They are there from the start, so a stored run's transcript opens before the first poll returns.
@@ -1771,6 +1780,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - A confirmation shows how many runs and how many MB will go.
 - The action works the same on a Done work item opened from the warehouse.
 - The action deletes stream logs and the runs' clip files. The copy of a clip on the pull request stays. Outcome files stay, the run stays listed with its stages and results, and parked findings stay in the Fix dialog.
+- What a setup or teardown script printed is not a transcript, so its `agent-<agent id>.output.log` stays.
 - Where the transcript was, the detail pane shows "transcript deleted". Stream logs removed by hand from the data folder show the same text.
 - The factory leaves the Claude CLI's own session store alone. A deleted transcript may still exist there until the CLI prunes it.
 - There is no factory-wide disk usage view in v1.
@@ -1782,6 +1792,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Removing a project deletes every row and file the factory holds for it: its setup, settings, saved filters and stored plot places, its inbox entries, and its run records, stream logs and outcome files.
 - The inbox entries are Notices, and Proposed replies, which are dropped unsent. No Question can exist, since a Question belongs to an unfinished run. See Inbox.
 - Removal is the only action that deletes outcome files and run records.
+- The run folders go first, and then all rows in one transaction. When a folder cannot be deleted, the project stays listed with all its rows and the error names the folder. Remove then continues where it stopped.
 - The factory-wide farmhand limit and the Farmhands pane settings belong to no project and stay.
 - See Projects for what blocks removal, its confirmation, what follows it and what it leaves alone.
 
@@ -1918,7 +1929,7 @@ The farm is the v1 view of a project.
 ### The scene
 
 - The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
-- The look follows variant N, Farm scene, of the `prototype/board-layout` branch.
+- The look follows variant N, Farm scene, of the `prototype/board-layout-plots` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
 - The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
@@ -2102,7 +2113,7 @@ The pane shows:
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - Playback of the clip from the run files.
-- One action that deletes the transcripts of every finished run of the work item. See Backend.
+- **Delete transcripts:** one action that deletes the transcripts of every finished run of the work item, at the top of the Transcript tab, above the runs. It shows only when there is a run, and is disabled while one is unfinished. See Backend.
 
 ### Farmhands pane
 
@@ -2139,7 +2150,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Iteration | Azure DevOps projects |
 | Team | Azure DevOps projects with the team's current iteration |
 
-- The dialog has a Remove action. See Projects.
+- The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
 - The dev picks every path (the clone path, each instruction file, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`.
 - A setup script and a teardown script each have an arguments field, which is typed.
 - The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
