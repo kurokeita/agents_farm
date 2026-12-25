@@ -121,7 +121,7 @@ const answerTo = async (request) => {
 const until = async (file, whileWaiting) => {
 	while (!existsSync(file)) {
 		if (process.stdin.readableEnded) process.exit(98);
-		whileWaiting?.();
+		await whileWaiting?.();
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 };
@@ -161,18 +161,16 @@ if (scenario.result !== null) {
 	const result = { ...JSON.parse(last), ...scenario.result };
 	if (scenario.late === undefined) readFeedback();
 	write(result);
-	if (unread.length > 0) {
+	const feedbackTurn = async () => {
+		if (unread.length === 0) return;
 		readFeedback();
 		if (scenario.late === null) await hang();
 		write({ ...result, ...scenario.late });
-	}
+	};
+	await feedbackTurn();
 	const afterCommand = { ...result, ...scenario.background };
 	for (const command of moved) {
-		await until(join(dirname(file), command), () => {
-			if (unread.length === 0) return;
-			readFeedback();
-			write({ ...result, ...scenario.late });
-		});
+		await until(join(dirname(file), command), feedbackTurn);
 		tasks = tasks.filter((task) => task !== command);
 		listTasks();
 		if (scenario.ask) {
