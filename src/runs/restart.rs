@@ -129,7 +129,8 @@ fn settle_run(state: &Arc<AppState>, run: Run) -> Option<(Run, Outcome)> {
         pause(state, &run, outcome.status.name(), &outcome.summary);
         return None;
     }
-    let Some(next) = run.stage.next(&state.review_of(&run)) else {
+    let checks = run.settings.browser_checks();
+    let Some(next) = run.stage.next(&state.review_of(&run), checks) else {
         return Some((run, outcome));
     };
     match state.enter_stage(&run, next) {

@@ -117,8 +117,7 @@ impl RunSettings {
 
     pub fn check(&self, project: &Settings) -> Result<(), Failure> {
         self.chosen.check()?;
-        // shortcut: refused for every project, until a project can name a browser skill.
-        if self.chosen.browser_checks {
+        if self.chosen.browser_checks && project.browser_skill.is_none() {
             return Err(bad_request("Browser checks need a project browser skill"));
         }
         let offered = &project.instruction_files;
@@ -132,6 +131,10 @@ impl RunSettings {
 
     pub fn reviewer_count(&self) -> usize {
         self.chosen.reviewer_count.into()
+    }
+
+    pub fn browser_checks(&self) -> bool {
+        self.chosen.browser_checks
     }
 
     pub fn group_of(&self, stage: Stage) -> Group {

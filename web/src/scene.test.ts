@@ -138,6 +138,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		stage,
 		stages: [{ stage, agents: [5] }],
 		reviewers: 3,
+		browserChecks: false,
 		state,
 		interrupted: false,
 		lastEventAt: null,
@@ -147,7 +148,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	const views = plotViews(
 		{
 			status: "ok",
-			plots: [4, 7, 8, 9, 10, 11, 12, 13, 14],
+			plots: [4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
 			worktrees: {},
 			removalBlockers: [],
 			runs: {
@@ -155,6 +156,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				"12": [run("judge", "running")],
 				"13": [run("fix", "running")],
 				"14": [run("judge", "waiting")],
+				"15": [run("browser-check", "running")],
+				"16": [run("final-browser-check", "running")],
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
@@ -171,6 +174,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				workItem(12, "working"),
 				workItem(13, "working"),
 				workItem(14, "working"),
+				workItem(15, "working"),
+				workItem(16, "working"),
 			],
 		},
 		// The Notice of a failed run stays open while its Retry stage waits.
@@ -190,6 +195,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 			state: "Working · waiting for a farmhand",
 			waitingOnDev: false,
 		},
+		{ step: "browser-check" },
+		{ step: "final-browser-check" },
 	]);
 });
 

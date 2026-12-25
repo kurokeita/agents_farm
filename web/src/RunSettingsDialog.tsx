@@ -9,6 +9,7 @@ export function RunSettingsDialog({
 	number,
 	command: only,
 	instructionFiles,
+	hasBrowserSkill,
 	onClose,
 	onStart,
 }: {
@@ -16,19 +17,23 @@ export function RunSettingsDialog({
 	/** Without one, the dev chooses between triage and work. */
 	command?: StartCommand;
 	instructionFiles: string[];
+	hasBrowserSkill: boolean;
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
 	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
 	const [command, setCommand] = useState(only ?? "triage");
-	const [settings, setSettings] = useState<RunSettings>({
+	const [chosen, setChosen] = useState<RunSettings>({
 		...useFarm.getState().runDefaults,
-		// shortcut: off in every project, until a project can name a browser skill.
-		browserChecks: false,
 		instructionFiles: [],
 	});
+	const settings = {
+		...chosen,
+		browserChecks:
+			chosen.browserChecks && hasBrowserSkill && command === "work",
+	};
 	const change = (changes: Partial<RunSettings>) =>
-		setSettings({ ...settings, ...changes });
+		setChosen({ ...chosen, ...changes });
 	const ticked = settings.instructionFiles;
 	const choice = (of: StartCommand) => ({
 		className: `pixel-button ${command === of ? "go" : ""}`,
@@ -62,7 +67,9 @@ export function RunSettingsDialog({
 						settings={settings}
 						onChange={change}
 						triageOnly={command === "triage"}
-						noBrowserChecksBecause="This project has no browser skill."
+						noBrowserChecksBecause={
+							hasBrowserSkill ? undefined : "This project has no browser skill."
+						}
 					/>
 					{instructionFiles.length > 0 && (
 						<fieldset className="field">

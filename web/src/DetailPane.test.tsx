@@ -252,6 +252,7 @@ test("every run has a header, and only the latest is open until another is click
 		stage: "implement",
 		stages: [{ stage: "implement", agents: [4] }],
 		reviewers: 0,
+		browserChecks: false,
 		state: "stopped",
 		interrupted: false,
 		feedback: [],
@@ -773,6 +774,40 @@ test("a run with reviewers has a chip for Review, Judge and Fix too", () => {
 	expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
 	pollBrings({ runs: { "7": [{ ...reviewing, stage: "fix" }] } });
 	expect(screen.getByRole("button", { name: "Interrupt now" })).toBeVisible();
+});
+
+test("a run with browser checks has their two chips, with and without reviewers", () => {
+	const names = () => {
+		const bar = screen.getByRole("group", { name: "Run" });
+		return [...bar.querySelectorAll(".chip")].map((c) => c.textContent);
+	};
+	show(item({ state: "working" }), {
+		run: { ...reviewing, browserChecks: true },
+	});
+	openTranscriptTab();
+	expect(names()).toEqual([
+		"verify",
+		"implement",
+		"browser-check",
+		"simplify",
+		"review",
+		"judge",
+		"fix",
+		"final-browser-check",
+		"draft-pr",
+		"summary",
+	]);
+
+	pollBrings({ runs: { "7": [{ ...working, browserChecks: true }] } });
+	expect(names()).toEqual([
+		"verify",
+		"implement",
+		"browser-check",
+		"simplify",
+		"final-browser-check",
+		"draft-pr",
+		"summary",
+	]);
 });
 
 test("a stage with several agents shows the one that is picked, also after a Resume", async () => {

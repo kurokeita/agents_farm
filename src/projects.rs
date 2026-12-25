@@ -361,15 +361,19 @@ impl WorktreeEntry {
         self.arguments = self.arguments.trim().into();
         match self.kind {
             EntryKind::Script => check_in_clone(&format!("{used_for} script"), &self.name)?,
-            EntryKind::Skill => {
-                self.name = self.name.trim_start_matches('/').trim().into();
-                if self.name.contains(char::is_whitespace) {
-                    return Err(format!("{:?} is not the name of one skill", self.name));
-                }
-            }
+            EntryKind::Skill => self.name = skill_name(&self.name)?,
         }
         Ok(Some(self).filter(|entry| !entry.name.is_empty()))
     }
+}
+
+/// Without its slash. Empty is one that was left blank.
+fn skill_name(typed: &str) -> Result<String, String> {
+    let name = typed.trim().trim_start_matches('/').trim();
+    if name.contains(char::is_whitespace) {
+        return Err(format!("{name:?} is not the name of one skill"));
+    }
+    Ok(name.into())
 }
 
 /// What a run starts from. A run keeps a copy, so an edit of its project does not reach it.
@@ -381,6 +385,8 @@ pub struct Settings {
     pub environment_variables: Vec<Variable>,
     /// Relative to the clone.
     pub instruction_files: Vec<String>,
+    /// Without its slash. `None` leaves browser checks off in every run.
+    pub browser_skill: Option<String>,
     pub worktree_setup: Option<WorktreeEntry>,
     /// A teardown takes the one that the project has by then, not the run's copy.
     pub worktree_teardown: Option<WorktreeEntry>,
@@ -393,6 +399,7 @@ impl Default for Settings {
             branch_name_template: branch::DEFAULT_TEMPLATE.into(),
             environment_variables: vec![],
             instruction_files: vec![],
+            browser_skill: None,
             worktree_setup: None,
             worktree_teardown: None,
         }
@@ -440,6 +447,9 @@ impl Settings {
             if let Some(given) = entry.take() {
                 *entry = given.checked(used_for)?;
             }
+        }
+        if let Some(typed) = self.browser_skill.take() {
+            self.browser_skill = Some(skill_name(&typed)?).filter(|name| !name.is_empty());
         }
         for file in &mut self.instruction_files {
             *file = file.trim().into();

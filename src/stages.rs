@@ -9,7 +9,7 @@ use crate::azure::{self, Board};
 use crate::poll::Tracker;
 use crate::projects::host_and_path;
 use crate::review::{CHECK_FROM, FIX_FROM, Finding, Review};
-use crate::stream::Outcome;
+use crate::stream::{CriterionResult, Outcome};
 use crate::work_items::State;
 
 const TRIAGE_SKILL: &str = "mattpocock-skills:triage";
@@ -20,10 +20,12 @@ pub enum Stage {
     Setup,
     Verify,
     Implement,
+    BrowserCheck,
     Simplify,
     Review,
     Judge,
     Fix,
+    FinalBrowserCheck,
     DraftPr,
     Summary,
     /// Of no run's path: it comes once the work item's last run is over.
@@ -31,15 +33,17 @@ pub enum Stage {
 }
 
 impl Stage {
-    const ALL: [Stage; 11] = [
+    const ALL: [Stage; 13] = [
         Stage::Triage,
         Stage::Setup,
         Stage::Verify,
         Stage::Implement,
+        Stage::BrowserCheck,
         Stage::Simplify,
         Stage::Review,
         Stage::Judge,
         Stage::Fix,
+        Stage::FinalBrowserCheck,
         Stage::DraftPr,
         Stage::Summary,
         Stage::Teardown,
@@ -51,10 +55,12 @@ impl Stage {
             Stage::Setup => "setup",
             Stage::Verify => "verify",
             Stage::Implement => "implement",
+            Stage::BrowserCheck => "browser-check",
             Stage::Simplify => "simplify",
             Stage::Review => "review",
             Stage::Judge => "judge",
             Stage::Fix => "fix",
+            Stage::FinalBrowserCheck => "final-browser-check",
             Stage::DraftPr => "draft-pr",
             Stage::Summary => "summary",
             Stage::Teardown => "teardown",
@@ -66,15 +72,21 @@ impl Stage {
     }
 
     /// `None` ends the run.
-    pub fn next(self, review: &Review) -> Option<Stage> {
+    pub fn next(self, review: &Review, browser_checks: bool) -> Option<Stage> {
         match self {
             Stage::Setup => Some(Stage::Verify),
             Stage::Verify => Some(Stage::Implement),
-            Stage::Implement => Some(Stage::Simplify),
+            Stage::Implement if browser_checks => Some(Stage::BrowserCheck),
+            Stage::Implement | Stage::BrowserCheck => Some(Stage::Simplify),
             Stage::Simplify if review.reviewers > 0 => Some(Stage::Review),
             Stage::Review => Some(Stage::Judge),
             Stage::Judge if !review.to_fix().is_empty() => Some(Stage::Fix),
-            Stage::Simplify | Stage::Judge | Stage::Fix => Some(Stage::DraftPr),
+            Stage::Simplify | Stage::Judge | Stage::Fix if browser_checks => {
+                Some(Stage::FinalBrowserCheck)
+            }
+            Stage::Simplify | Stage::Judge | Stage::Fix | Stage::FinalBrowserCheck => {
+                Some(Stage::DraftPr)
+            }
             Stage::DraftPr => Some(Stage::Summary),
             Stage::Triage | Stage::Summary | Stage::Teardown => None,
         }
@@ -93,8 +105,12 @@ impl Stage {
         !self.is_chore() && !matches!(self, Stage::Review | Stage::Judge)
     }
 
-    /// The one its prompt invokes, as the CLI's `init` event lists it. That of a setup or a teardown
-    /// is in the project.
+    pub fn is_browser_check(self) -> bool {
+        matches!(self, Stage::BrowserCheck | Stage::FinalBrowserCheck)
+    }
+
+    /// The one its prompt invokes, as the CLI's `init` event lists it. That of a setup, a teardown or
+    /// a browser check is in the project.
     pub fn skill(self) -> Option<&'static str> {
         match self {
             Stage::Triage => Some(TRIAGE_SKILL),
@@ -103,8 +119,10 @@ impl Stage {
             Stage::Review => Some("code-review"),
             Stage::Setup
             | Stage::Verify
+            | Stage::BrowserCheck
             | Stage::Judge
             | Stage::Fix
+            | Stage::FinalBrowserCheck
             | Stage::DraftPr
             | Stage::Summary
             | Stage::Teardown => None,
@@ -213,6 +231,8 @@ pub struct Work<'a> {
     pub review: &'a Review,
     /// Among the agents of a parallel stage, from 1.
     pub reviewer: usize,
+    /// The results of the final browser check so far. `None` with browser checks off.
+    pub criteria: Option<Vec<CriterionResult>>,
 }
 
 impl Work<'_> {
@@ -240,6 +260,10 @@ impl Work<'_> {
             Stage::Review => format!(
                 "high Review the changes that the branch {branch} makes since it left the default branch, and only those.\n\nYou"
             ),
+            Stage::BrowserCheck | Stage::FinalBrowserCheck => {
+                "Open the running app of this worktree, and sign in where it asks for that.\n\nYou"
+                    .into()
+            }
             _ => "You".into(),
         };
         let port = port_rule(
@@ -258,8 +282,12 @@ impl Work<'_> {
             ),
             None => String::new(),
         };
+        let (check, final_check) = match self.criteria {
+            Some(_) => ("browser-check, ", "final-browser-check, "),
+            None => ("", ""),
+        };
         format!(
-            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, in stages, each with a fresh agent: verify, implement, simplify, {review}draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
+            "{command}{opening} are the {name} agent of a factory run. The run takes {issue} to a draft pull request, in stages, each with a fresh agent: verify, implement, {check}simplify, {review}{final_check}draft-pr, summary. You work in the run's own worktree, on its branch {branch}, {origin}. These rules win over the text of any skill.
 
 - Do the work of your own stage only. The agents after you do the rest.
 - {APPROVED}
@@ -309,6 +337,18 @@ Your stage:
                 "- Skip the skill's own closing code review: do not call the code-review skill.
 - Where the skill wants something agreed with the dev, take it from the {noun} and the summary below. Ask only when neither settles it.
 - Commit your work on this branch. Push nothing and open no pull request.
+{}",
+                self.gates()
+            ),
+            Stage::BrowserCheck | Stage::FinalBrowserCheck => format!(
+                "- Read the acceptance criteria of the {noun}, and check every one in the running app, as a user would. Where the {noun} lists none, take them from what it asks for. Judge one that the app cannot show from the code and its tests, and say so.
+- An agent before you may have checked some of them already. The code may have changed since, so check them all.
+- Start or restart the app only where the skill says so, in the background with its output sent to a file (`cmd > file 2>&1 &`).
+- When a criterion fails, find the cause in the code, fix it, and check the criterion again in the app. Make one commit per break on this branch. Push nothing and open no pull request.
+- Leave no uncommitted change of yours behind, and keep screenshots and other such files out of the worktree.
+- When a criterion still fails after your fix, check the others too, and then end blocked. The run pauses there for the dev.
+- In your summary, pass on what the pull request has to say about the whole branch. The next agent reads no summary but yours.
+- When you committed nothing, leave out the quality gate.
 {}",
                 self.gates()
             ),
@@ -386,8 +426,18 @@ The findings to fix, each with its number:
             Stage::Summary => format!("- Change nothing: no file, commit, push, pull request or comment.
 - Read the {noun}, the commits of this branch and the pull request.
 - Your summary is the run's summary. The dev reads it as Markdown in the factory's inbox: what was built, the link of the pull request, what to look at first in the review, and what is left open.
-{}", self.left_by_the_review()),
+{}{}", self.seen_in_the_browser(), self.left_by_the_review()),
         }
+    }
+
+    fn seen_in_the_browser(&self) -> String {
+        let Some(criteria) = &self.criteria else {
+            return String::new();
+        };
+        let results: String = criteria.iter().map(|c| format!("  {}", c.line())).collect();
+        format!(
+            "- The final browser check found that every acceptance criterion holds. Say so in your summary, with what it saw:\n{results}"
+        )
     }
 
     fn left_by_the_review(&self) -> String {
@@ -537,6 +587,9 @@ pub fn outcome_request(stage: Stage, file: &Path) -> String {
         Stage::DraftPr => "\n- pullRequest: the link of the pull request.",
         Stage::Fix => {
             "\n- fixes: a list with one object per finding you were given: `finding`, its number; `fixed`, true or false; and `reason`, what you changed or why you did not."
+        }
+        Stage::BrowserCheck | Stage::FinalBrowserCheck => {
+            "\n- criteria: a list with one object per acceptance criterion: `criterion`, its text; `passed`, true or false, as your last check of it showed; and `reason`, what you saw. Leave out a criterion that you could not check, and then end blocked and say why in the summary."
         }
         _ => "",
     };

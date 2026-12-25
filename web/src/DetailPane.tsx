@@ -70,15 +70,17 @@ const RUN_STATES = {
 	finished: { label: "✔ FINISHED", chip: "passed" },
 };
 
-function workingStages({ stages, reviewers }: Run): Stage[] {
+function workingStages({ stages, reviewers, browserChecks }: Run): Stage[] {
 	const reached = (chore: Stage) =>
 		stages.some(({ stage }) => stage === chore) ? [chore] : [];
 	return [
 		...reached("setup"),
 		"verify",
 		"implement",
+		...(browserChecks ? (["browser-check"] as const) : []),
 		"simplify",
 		...(reviewers > 0 ? (["review", "judge", "fix"] as const) : []),
+		...(browserChecks ? (["final-browser-check"] as const) : []),
 		"draft-pr",
 		"summary",
 		...reached("teardown"),
@@ -576,6 +578,7 @@ function StartWork({
 					number={number}
 					command="work"
 					instructionFiles={project.instructionFiles}
+					hasBrowserSkill={project.browserSkill !== null}
 					onClose={() => setAsking(false)}
 					onStart={start}
 				/>

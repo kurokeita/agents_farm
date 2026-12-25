@@ -6,6 +6,7 @@ export function TextField(props: {
 	onChange: (value: string) => void;
 	optional?: boolean;
 	disabled?: boolean;
+	hint?: string;
 }) {
 	return (
 		<Field.Root className="field">
@@ -17,6 +18,9 @@ export function TextField(props: {
 				value={props.value}
 				onChange={(e) => props.onChange(e.target.value)}
 			/>
+			{props.hint && (
+				<Field.Description render={<small />}>{props.hint}</Field.Description>
+			)}
 		</Field.Root>
 	);
 }
