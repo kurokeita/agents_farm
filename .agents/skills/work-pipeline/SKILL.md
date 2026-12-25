@@ -13,7 +13,7 @@ Arguments: `$ARGUMENTS`
 | Argument | Default | Effect |
 | --- | --- | --- |
 | `--new-worktree` | ask | Passed: stage 1 cuts a worktree instead of a branch in the current checkout. Absent: stage 0 asks. |
-| `--rounds <n>` | `3` | Number of parallel review agents. `0` skips the stage. |
+| `--rounds <n>` | `1` | Number of parallel review agents. `0` skips the stage. |
 | `--security-scan` | off | Turns on the security scan stage. |
 
 Read the parsed values back in one line. An optional stage whose flag is absent stays off: never ask whether to turn it on. Ask about an unknown argument in stage 0, never guess. The issue number comes from the user's message, usually its `/mattpocock-skills:implement` line.
