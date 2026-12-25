@@ -114,6 +114,8 @@ function signText(
 	if (waitingOnDev) return `${label} · waiting on you`;
 	if (run?.state === "waiting") return `${label} · waiting for a farmhand`;
 	if (item.agentActive) return `${label} · agent active`;
+	if (item.unresolvedThreads)
+		return `${label} · ${item.unresolvedThreads} unresolved`;
 	return item.state === "working" ? `${label} · no agent` : label;
 }
 

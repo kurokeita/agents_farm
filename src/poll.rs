@@ -14,10 +14,11 @@ use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
 use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
 use crate::runs::ListedRun;
-use crate::runs::teardown;
+use crate::runs::{clip, teardown};
 use crate::tracker_writes;
 use crate::work_items::{
-    Facts, Owner, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
+    Facts, Owner, Thread, WorkItem, derive, derive_shown, from_issue, from_pages, plot_holders,
+    review_threads,
 };
 
 #[cfg(test)]
@@ -134,7 +135,10 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
     tokio::spawn(async move {
         while let Some(tracker) = state.tracker(id) {
             let replaced = replaced(&state, id);
-            let result = tracker.read_all(&kept(&state, id)).await;
+            let result = match tracker.read_all(&kept(&state, id)).await {
+                Ok(items) => with_threads(&state, id, &tracker, items).await,
+                failed => failed,
+            };
             if let Err(e) = &result {
                 eprintln!("poll of project {id} failed: {e}");
             }
@@ -294,9 +298,45 @@ pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: 
     }
 }
 
+// shortcut: one call after the other, about half a second each; run them side by side once a project
+// has dozens of open pull requests.
+async fn with_threads(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    mut items: Vec<WorkItem>,
+) -> Result<Vec<WorkItem>, String> {
+    for item in items.iter_mut().filter(|item| item.is_out_for_review()) {
+        if let Some((link, repo_url)) = state.opened_pull_request(id, item.number) {
+            item.threads = tracker.threads(item, &link, &repo_url).await?;
+        }
+    }
+    Ok(items)
+}
+
+/// One work item as a poll has it, for `replace`.
+pub async fn read_one(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    number: i64,
+    kept: &[i64],
+) -> Result<Option<WorkItem>, String> {
+    let item = tracker.read_one(number, kept).await?;
+    let read = with_threads(state, id, tracker, item.into_iter().collect()).await;
+    read.map(|mut items| items.pop())
+}
+
+/// As the last good poll had it, also after a failed one.
+pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
+    let polls = state.polls.lock().unwrap();
+    let mut items = polls.get(&id)?.work_items.as_ref()?.iter();
+    items.find(|item| item.number == number).cloned()
+}
+
 /// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
 pub async fn reread(state: &AppState, id: i64, tracker: &Tracker, number: i64) {
-    match tracker.read_one(number, &[number]).await {
+    match read_one(state, id, tracker, number, &[number]).await {
         Ok(item) => replace(state, id, tracker, number, item),
         Err(e) => {
             eprintln!("could not read #{number} of project {id} again: {e}");
@@ -320,8 +360,7 @@ pub async fn refresh_one(
     // A run that ended during the read brought newer facts, so read again.
     let item = loop {
         let before = replaced(&state, id);
-        let item = tracker
-            .read_one(number, &kept(&state, id))
+        let item = read_one(&state, id, &tracker, number, &kept(&state, id))
             .await
             .map_err(failed)?;
         if replaced(&state, id) == before {
@@ -440,6 +479,23 @@ impl Tracker {
         }
     }
 
+    /// The unresolved review threads of the pull request at `link`, which an agent wrote. `None`
+    /// unless it is an open one of `item`, in the repository at `repo_url`.
+    async fn threads(
+        &self,
+        item: &WorkItem,
+        link: &str,
+        repo_url: &str,
+    ) -> Result<Option<Vec<Thread>>, String> {
+        match self {
+            Tracker::GitHub(_) => match Repo::of(repo_url) {
+                Some(repo) => repo.threads(item, link).await,
+                None => Ok(None),
+            },
+            Tracker::AzureDevOps(board) => board.threads(item, link, repo_url).await,
+        }
+    }
+
     /// The last commit of each closed pull request. `None` is one that was closed without a merge.
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
@@ -495,6 +551,29 @@ impl Repo {
         let number = format!("number={number}");
         let out = self.query("OneIssue", &["-F", &number]).await?;
         from_issue(&out).map_err(|e| format!("unexpected issue output: {e}"))
+    }
+
+    /// See `Tracker::threads`.
+    async fn threads(self, item: &WorkItem, link: &str) -> Result<Option<Vec<Thread>>, String> {
+        let number_in = |url: &str| url.rsplit('/').next().map(String::from);
+        let number = number_in(link.trim_end_matches('/'));
+        // Here, so nothing is asked about one that is closed or on another repository.
+        if item
+            .open_pull_request(|url| number_in(url) == number)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let Ok((repo, number)) = clip::on_github(self, link).await? else {
+            return Ok(None);
+        };
+        let number = format!("number={number}");
+        let options = ["--paginate", "--slurp", "-F", &number];
+        let out = repo.query("ReviewThreads", &options).await?;
+        let read = review_threads(&out);
+        let (url, threads) = read.map_err(|e| format!("unexpected review threads output: {e}"))?;
+        let is_open = item.open_pull_request(|open| open == url).is_some();
+        Ok(is_open.then_some(threads))
     }
 
     async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {

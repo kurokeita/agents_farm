@@ -44,7 +44,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
-use runs::{clip, restart, teardown};
+use runs::{clip, restart, rework, teardown};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -226,6 +226,10 @@ async fn main() {
         .route(
             "/api/projects/{id}/work-items/{number}/teardown",
             post(teardown::start),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/rework",
+            get(rework::list),
         )
         .route(
             "/api/projects/{id}/work-items/{number}/transcripts",

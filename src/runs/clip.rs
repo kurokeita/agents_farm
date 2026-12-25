@@ -162,7 +162,7 @@ fn post(state: &Arc<AppState>, run: &Run, link: String) {
 }
 
 /// `link` comes from an agent, so only a pull request of the run's own repository counts.
-fn pull_request(link: &str, of_the_repo: &str) -> Result<u64, String> {
+pub fn pull_request(link: &str, of_the_repo: &str) -> Result<u64, String> {
     let error = || format!("`{link}` is not a pull request of {of_the_repo}");
     let split = link.split_at_checked(of_the_repo.len());
     match split {
@@ -174,6 +174,18 @@ fn pull_request(link: &str, of_the_repo: &str) -> Result<u64, String> {
     }
 }
 
+/// The same on GitHub, with the repository under the name that `link` has for it. An outer error is
+/// one of `gh`.
+pub async fn on_github(repo: Repo, link: &str) -> Result<Result<(Repo, u64), String>, String> {
+    let number_in =
+        |repo: &Repo| pull_request(link, &format!("https://github.com/{}/pull/", repo.path()));
+    if let Ok(number) = number_in(&repo) {
+        return Ok(Ok((repo, number)));
+    }
+    let repo = repo.present().await?;
+    Ok(number_in(&repo).map(|number| (repo, number)))
+}
+
 async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(), String> {
     if let Some(repo) = azure::Repo::of(repo_url) {
         let number = pull_request(link, &format!("{}/pullrequest/", repo.url()))?;
@@ -183,13 +195,8 @@ async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(),
         return repo.post_clip(number, TEXT, clip, &name).await;
     }
     let repo = Repo::of(repo_url).ok_or("the clone's origin is on no known tracker")?;
-    let number_in =
-        |repo: &Repo| pull_request(link, &format!("https://github.com/{}/pull/", repo.path()));
-    if let Ok(number) = number_in(&repo) {
-        return repo.post_clip(number, TEXT, clip).await;
-    }
-    let repo = repo.present().await?;
-    repo.post_clip(number_in(&repo)?, TEXT, clip).await
+    let (repo, number) = on_github(repo, link).await??;
+    repo.post_clip(number, TEXT, clip).await
 }
 
 /// Answers a request for a part of the file too, which a player needs to jump.

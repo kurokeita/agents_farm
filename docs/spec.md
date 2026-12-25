@@ -360,7 +360,8 @@ Draft state and status:
 
 Review threads and the clip:
 
-- Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke`. The factory reads it to tell resolved from unresolved review threads. See Rework.
+- Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke --resource pullRequestThreads`. One call returns them all. `active` and `pending` are unresolved. A deleted thread, and one that Azure DevOps wrote itself, which has no status, are left out. See Rework.
+- The call names the project and the repository by their ids, which the pull request link on the work item holds, so a new name of either breaks no poll.
 - The clip is uploaded through the pull request attachment endpoint and linked from the comment of a new thread with the status `closed`. See Pipeline.
 - `az` cannot send a file that is not text: `az devops invoke` reads its `--in-file` as JSON, and `az rest` as text. So `curl` uploads the clip, with a token from `az account get-access-token` that it reads from stdin. A login through `az devops login` alone has no such token.
 - That token is for the tenant of the default subscription. When Azure DevOps refuses the login (401, 403 or a sign-in page), or `az` has no token for that tenant, the host tries each other tenant of `az account list` once, as the azure-devops extension does. Any other refusal ends the upload. When every tenant fails, the Notice shows the first error.
@@ -446,7 +447,7 @@ Draft state:
 
 Review threads and the clip:
 
-- Each review thread has `isResolved`, read with `gh api graphql`. This was checked against the live schema. See Rework.
+- Each review thread has `isResolved`, read with `gh api graphql --paginate`, 100 threads per page with the first 100 comments of each. This was checked against the live schema. See Rework.
 - `gh pr comment --attach` uploads a clip to a pull request comment, and the clip renders as a player. See Pipeline.
 - The web editor's upload limits for a clip are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
 
@@ -1230,8 +1231,9 @@ A rework run is a new, short run on a work item that already has a pull request.
 
 - There is no dismiss action. The factory stores nothing about rows the dev does not want fixed.
 - A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
-- A parked finding stays listed until a rework run fixes it.
-- A review thread that an earlier rework run addressed, but nobody resolved, is still listed, with an "addressed" mark.
+- A parked finding stays listed until a rework run fixes it. The outcome of that run's first Fix says so, whether the run got to its push or not: the commit is on the branch, and the next push takes it along.
+- A finding joins the list once its run is finished or stopped.
+- A review thread that an earlier rework run fixed and pushed, but nobody resolved, is still listed, with an "addressed" mark.
 - Findings parked by a rework run's own Review pass join the list.
 - Parked findings stay in the Fix dialog after the dev deletes the transcripts of a work item. See Backend.
 
@@ -1657,6 +1659,7 @@ The SQLite file holds:
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
+- The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. What became of each row is in the outcome file.
 - Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
@@ -1725,6 +1728,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
+- The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
@@ -1741,11 +1745,13 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Every project polls on its own timer, whether or not its farm is open.
 - The interval is 60 seconds. The frontend offers no interval setting.
 - A poll reads the project's work items with their tracker facts, linked pull requests included. See Trackers.
+- A poll also reads the unresolved review threads of each Drafted or Ready-for-merge work item whose pull request a factory run opened, with one call per pull request. So do Refresh and the read after a move. The link in the Draft PR outcome comes from an agent, so it counts only for an open pull request that the tracker links to the work item, in the run's own repository. A failed read of the threads fails the poll, and the last count and threads stay.
+- A work item in the snapshot carries the count as `unresolvedThreads`. It is null without an open pull request that a run opened.
 - After a poll the host derives local state again and sends the changes on the event stream.
 - After startup, stored plots, runs and inbox entries show at once, with the stale mark, until the project's first poll returns. The seed bag and the warehouse fill when that poll returns.
 - Two factory instances may poll the same project. Each keeps its own runs, so nothing collides unless the dev starts a run on the same work item from both.
 - Removing a project stops its polling. A poll that was reading at that moment stores nothing and raises no Notice.
-- On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
+- On GitHub the work items of a poll are one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
 - The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
@@ -1991,6 +1997,7 @@ The farm is the v1 view of a project.
 - Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
+- The sign of a Drafted or Ready-for-merge work item with unresolved review threads says how many: "Drafted · 2 unresolved". While a run is unfinished the sign says what the run does instead, and the detail pane still shows the count.
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
 - A bubble with a `!` above a plot means the run waits on the dev: it is paused, or its agent has an open Question.
 - The sign of a paused run says "paused" after the local state, as in "Triaging · paused", since no farmhand stands on its plot to show it.
@@ -2139,7 +2146,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - Clicking the background closes it.
 - It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
-- The header holds the title, the state, Refresh and Close.
+- The header holds the title, the state, how many review threads are unresolved, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
 - Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.

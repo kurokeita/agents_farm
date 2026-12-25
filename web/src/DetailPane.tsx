@@ -685,6 +685,13 @@ export function DetailPane({
 								{item.pending && " · writing to tracker…"}
 							</span>
 						)}
+						{!!item?.unresolvedThreads && (
+							<span className="chip">
+								{item.unresolvedThreads === 1
+									? "1 unresolved thread"
+									: `${item.unresolvedThreads} unresolved threads`}
+							</span>
+						)}
 						<StartWork
 							project={project}
 							number={number}

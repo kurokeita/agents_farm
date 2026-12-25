@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -44,10 +45,17 @@ pub struct Outcome {
     /// Of the Fix stage.
     #[serde(
         default,
-        deserialize_with = "readable_fixes",
+        deserialize_with = "readable",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub fixes: Vec<FixResult>,
+    /// Of the first stage of a rework run.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub rows: Vec<RowResult>,
     /// Of the browser checks. Strict, unlike the fixes: an entry left out could be one that failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub criteria: Vec<CriterionResult>,
@@ -75,12 +83,28 @@ impl CriterionResult {
     }
 }
 
+/// What became of one picked row.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct RowResult {
+    /// Its place among the rows that the run was started with, from 1.
+    pub row: usize,
+    pub result: RowEnd,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum RowEnd {
+    Fixed,
+    Skipped,
+    Failed,
+}
+
 /// The agent writes them without a schema. A bad entry must not fail a stage that did its work.
-fn readable_fixes<'de, D: Deserializer<'de>>(fixes: D) -> Result<Vec<FixResult>, D::Error> {
-    let fixes = Value::deserialize(fixes)?;
-    let fixes = fixes.as_array().into_iter().flatten();
-    Ok(fixes
-        .filter_map(|fix| FixResult::deserialize(fix).ok())
+fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(list: D) -> Result<Vec<T>, D::Error> {
+    let list = Value::deserialize(list)?;
+    let list = list.as_array().into_iter().flatten();
+    Ok(list
+        .filter_map(|entry| T::deserialize(entry).ok())
         .collect())
 }
 
@@ -92,6 +116,7 @@ impl Outcome {
             pull_request: None,
             findings: vec![],
             fixes: vec![],
+            rows: vec![],
             criteria: vec![],
             clip: None,
             clip_failed: None,

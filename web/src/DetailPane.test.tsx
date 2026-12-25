@@ -169,6 +169,20 @@ test("a work item the tracker no longer shows says so", () => {
 	);
 });
 
+test.each([
+	[null, null],
+	[0, null],
+	[1, "1 unresolved thread"],
+	[3, "3 unresolved threads"],
+])(
+	"the header of a work item with %s unresolved threads says %s",
+	(count, text) => {
+		show(item({ state: "drafted", unresolvedThreads: count }));
+		const chip = within(pane()).queryByText(/unresolved/);
+		expect(chip?.textContent ?? null).toBe(text);
+	},
+);
+
 test("content is sanitized Markdown whose links open safely in a new tab", () => {
 	const body = [
 		"**Bold** [docs](https://example.com/x) [near](/acme/widgets/wiki)",

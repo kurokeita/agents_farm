@@ -122,6 +122,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN teardown_asked INTEGER", []);
         // And for one from before clips.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN clip TEXT", []);
+        // And for one from before rework runs.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN rework TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

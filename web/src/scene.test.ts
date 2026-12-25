@@ -132,6 +132,27 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 	]);
 });
 
+test("the sign counts the unresolved threads unless a run has something to say", () => {
+	const drafted = { ...workItem(4, "drafted"), unresolvedThreads: 2 };
+	const merging = { ...workItem(7, "ready-for-merge"), unresolvedThreads: 0 };
+	const views = plotViews(
+		{
+			status: "failed",
+			plots: [4, 5, 7],
+			runs: {},
+			worktrees: {},
+			removalBlockers: [],
+			workItems: [drafted, { ...drafted, number: 5 }, merging],
+		},
+		[5],
+	);
+	expect(views).toMatchObject([
+		{ state: "Drafted · 2 unresolved" },
+		{ state: "Drafted · waiting on you" },
+		{ state: "Ready-for-merge" },
+	]);
+});
+
 test("an unfinished run's stage sets the crop, and the sign still shows the state", () => {
 	const run = (stage: Run["stage"], state: Run["state"]): Run => ({
 		id: 3,

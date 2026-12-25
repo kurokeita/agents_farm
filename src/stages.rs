@@ -454,7 +454,7 @@ The findings to fix, each with its number:
         if !parked.is_empty() {
             left += "- The run's own review parked the findings below: the run did not fix them. Name every one in your summary, with its score and the reason.\n";
         }
-        for (finding, judgment, reason) in parked {
+        for (_, finding, judgment, reason) in parked {
             let Finding {
                 title, file, line, ..
             } = finding;

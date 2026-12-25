@@ -112,6 +112,7 @@ export function item({
 		owner: "unassigned",
 		agentActive: false,
 		pending: false,
+		unresolvedThreads: null,
 		...changes,
 	};
 }

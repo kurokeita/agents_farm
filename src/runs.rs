@@ -37,6 +37,7 @@ use crate::work_items::{Owner, State as LocalState, WorkItem};
 
 pub mod clip;
 pub mod restart;
+pub mod rework;
 pub mod teardown;
 mod undo;
 
@@ -65,7 +66,8 @@ pub const TABLES: &str = "
         note TEXT,
         begun TEXT,
         teardown_asked INTEGER,
-        clip TEXT
+        clip TEXT,
+        rework TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

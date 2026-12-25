@@ -123,6 +123,8 @@ export type WorkItem = {
 	owner: "mine" | "unassigned" | "other";
 	agentActive: boolean;
 	pending: boolean;
+	/** Null without an open pull request that a run of the factory opened. */
+	unresolvedThreads: number | null;
 };
 
 export type Poll = {

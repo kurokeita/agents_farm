@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 
 use crate::poll::StartWrites;
 use crate::projects::run_with_input;
+use crate::runs::clip;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Facts, Format, OpenPullRequest, Owner, Place,
-    READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
+    Action, Category, ClosedPullRequest, Comment, Facts, Format, OpenPullRequest, Owner, Place,
+    READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive, derive_shown, is_hidden,
 };
 
 #[cfg(test)]
@@ -417,6 +418,40 @@ impl Board {
         Ok(head.filter(|_| shown.status == "completed"))
     }
 
+    /// See `Tracker::threads`.
+    pub async fn threads(
+        &self,
+        item: &WorkItem,
+        link: &str,
+        repo_url: &str,
+    ) -> Result<Option<Vec<Thread>>, String> {
+        let pull_requests = Repo::of(repo_url).map(|repo| format!("{}/pullrequest/", repo.url()));
+        let Some(pull_requests) = pull_requests else {
+            return Ok(None);
+        };
+        let Ok(number) = clip::pull_request(link, &pull_requests) else {
+            return Ok(None);
+        };
+        let number = number.to_string();
+        let open = item.open_pull_request(|id| id == number);
+        let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
+            return Ok(None);
+        };
+        let project = format!("project={project}");
+        let repository = format!("repositoryId={repository}");
+        let pull_request = format!("pullRequestId={number}");
+        let mut args = vec!["devops", "invoke", "--area", "git"];
+        args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
+        args.extend(["--route-parameters", &project, &repository, &pull_request]);
+        let threads: List<CommentThread> = az(&self.organization, &args, None).await?;
+        let unresolved = threads
+            .value
+            .into_iter()
+            .filter(CommentThread::is_unresolved);
+        let url = format!("{pull_requests}{number}?discussionId=");
+        Ok(Some(unresolved.map(|t| t.into_thread(&url)).collect()))
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
@@ -452,7 +487,7 @@ impl Board {
     /// Whether each open pull request is a draft, by its id, which is unique in the organization.
     async fn open_pull_requests(&self, items: &[Item]) -> Result<BTreeMap<i64, bool>, String> {
         let links = items.iter().flat_map(Item::pull_requests);
-        let projects: BTreeSet<String> = links.map(|(project, _)| project).collect();
+        let projects: BTreeSet<String> = links.map(|((project, _), _)| project).collect();
         let mut drafts = BTreeMap::new();
         let top = PULL_REQUESTS.to_string();
         for project in projects {
@@ -534,10 +569,11 @@ impl Board {
             category,
             open_pull_requests: pull_requests
                 .iter()
-                .filter_map(|(_, id)| {
+                .filter_map(|(repository, id)| {
                     Some(OpenPullRequest {
                         is_draft: *evidence.drafts.get(id)?,
                         handle: id.to_string(),
+                        repository: Some(repository.clone()),
                     })
                 })
                 .collect(),
@@ -900,17 +936,21 @@ struct Item {
 }
 
 impl Item {
-    /// The project id and the number of each linked pull request.
-    fn pull_requests(&self) -> Vec<(String, i64)> {
+    /// Each linked pull request: the ids of its project and repository, and its number.
+    fn pull_requests(&self) -> Vec<((String, String), i64)> {
         let links = self.relations.iter().filter(|r| r.rel == "ArtifactLink");
         links
             .filter_map(|link| {
                 let path = link.url.strip_prefix("vstfs:///Git/PullRequestId/")?;
                 let path = percent_decode_str(path).decode_utf8().ok()?;
                 let mut parts = path.split('/');
-                let (project, _repo) = (parts.next()?, parts.next()?);
-                let is_id = project.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-                Some((is_id.then(|| project.into())?, parts.next()?.parse().ok()?))
+                let mut id = || {
+                    let id = parts.next()?;
+                    let is_id = id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+                    is_id.then(|| id.to_string())
+                };
+                let repository = (id()?, id()?);
+                Some((repository, parts.next()?.parse().ok()?))
             })
             .collect()
     }
@@ -992,6 +1032,72 @@ struct Account {
 struct PullRequest {
     pull_request_id: i64,
     is_draft: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentThread {
+    id: i64,
+    /// `None` for one that Azure DevOps wrote itself, such as about a push.
+    status: Option<String>,
+    #[serde(default)]
+    is_deleted: bool,
+    thread_context: Option<ThreadContext>,
+    comments: Vec<ThreadComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadContext {
+    file_path: Option<String>,
+    right_file_start: Option<FilePosition>,
+    /// Of a line that the pull request removes.
+    left_file_start: Option<FilePosition>,
+}
+
+#[derive(Deserialize)]
+struct FilePosition {
+    line: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadComment {
+    author: Account,
+    content: Option<String>,
+    comment_type: String,
+    #[serde(default)]
+    is_deleted: bool,
+}
+
+impl CommentThread {
+    fn is_unresolved(&self) -> bool {
+        !self.is_deleted && matches!(self.status.as_deref(), Some("active" | "pending"))
+    }
+
+    /// `url` is what its id comes after.
+    fn into_thread(self, url: &str) -> Thread {
+        let place = self.thread_context;
+        let line = place
+            .as_ref()
+            .and_then(|at| at.right_file_start.as_ref().or(at.left_file_start.as_ref()));
+        let comments = self.comments.into_iter();
+        Thread {
+            id: self.id.to_string(),
+            url: format!("{url}{}", self.id),
+            line: line.map(|at| at.line),
+            file: place
+                .and_then(|at| at.file_path)
+                .map(|path| path.trim_start_matches('/').into()),
+            comments: comments
+                .filter(|comment| !comment.is_deleted && comment.comment_type != "system")
+                .map(|comment| Comment {
+                    author: comment.author.display_name,
+                    body: comment.content.unwrap_or_default(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
