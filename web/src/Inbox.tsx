@@ -23,6 +23,7 @@ import {
 } from "./store";
 import { TearDown } from "./TearDown";
 import { TextField } from "./TextField";
+import { TrackerLink } from "./Threads";
 
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
@@ -110,9 +111,7 @@ function Reply({ entry }: { entry: ReplyEntry }) {
 	const text = useFarm((s) => s.drafts[id])?.text ?? entry.reply;
 	return (
 		<>
-			<a href={entry.url} target="_blank" rel="noopener">
-				Open it in the tracker
-			</a>
+			<TrackerLink url={entry.url} />
 			{entry.mayBePosted && (
 				<p>
 					The factory ended while it posted this, so the reply may be in the

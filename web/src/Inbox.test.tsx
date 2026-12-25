@@ -109,10 +109,12 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 
 const focused = () => document.activeElement as HTMLElement;
 
-const answered = () =>
+const sentToInbox = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url.startsWith("/api/inbox/"))
-		.map(([url, init]) => [url, JSON.parse(String(init?.body)).answers]);
+		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+const answered = () =>
+	sentToInbox().map(([url, { answers }]) => [url, answers]);
 
 function openInbox(count: number) {
 	const button = screen.getByRole("button", { name: `Inbox (${count})` });
@@ -596,11 +598,6 @@ test("a project-level Notice marks its project's tab and has no button and no Op
 	expect(entry).toHaveTextContent("Log in again.");
 	expect(within(entry).queryByRole("button")).toBeNull();
 });
-
-const sentToInbox = () =>
-	fetchMock.mock.calls
-		.filter(([url]) => url.startsWith("/api/inbox/"))
-		.map(([url, init]) => [url, JSON.parse(String(init?.body))]);
 
 test("an edited reply outlives a snapshot and its panel, and a double click posts it once", async () => {
 	show([proposedReply]);

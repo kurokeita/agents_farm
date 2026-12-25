@@ -828,11 +828,11 @@ button.chip {
 	overflow-wrap: anywhere;
 }
 
-:is(.entry, .fix-row, .thread) .item-content {
+.card .item-content {
 	margin: 0;
 }
 
-:is(.entry, .fix-row, .thread) .item-content > * {
+.card .item-content > * {
 	margin-block: 6px;
 }
 

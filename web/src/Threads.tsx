@@ -49,7 +49,7 @@ function Section<T>({
 			<ul className="cards">
 				{read?.map((row, place) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: the list is read once and never reorders
-					<li key={place} className="card thread">
+					<li key={place} className="card">
 						{children(row)}
 					</li>
 				))}
@@ -73,12 +73,8 @@ export function Threads({
 		error?: string;
 	}>();
 	useEffect(() => {
-		let gone = false;
 		const path = `/api/projects/${project}/work-items/${number}/threads`;
-		request<ThreadsOfItem>(path).then((read) => gone || setAnswer(read));
-		return () => {
-			gone = true;
-		};
+		request<ThreadsOfItem>(path).then(setAnswer);
 	}, [project, number]);
 
 	const { comments, pullRequests = [] } = answer?.body ?? {};
