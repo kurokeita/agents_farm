@@ -11,8 +11,8 @@ use crate::poll::StartWrites;
 use crate::projects::run_with_input;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, Facts, Format, OpenPullRequest, Owner, Place, READY_FOR_AGENT,
-    READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
+    Action, Category, ClosedPullRequest, Facts, Format, OpenPullRequest, Owner, Place,
+    READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
 };
 
 /// How many ids one query asks for. The server fails a query that finds over 20,000.
@@ -297,9 +297,17 @@ impl Board {
     }
 
     /// Reads it wherever it is in the project, a Hidden one too. `None` is gone.
-    async fn read_any(&self, number: i64) -> Result<Option<WorkItem>, String> {
+    pub async fn read_any(&self, number: i64) -> Result<Option<WorkItem>, String> {
         let facts = self.read_facts(&[number], Some(number)).await?.pop();
         Ok(facts.map(derive_shown))
+    }
+
+    /// The last commit of a merged pull request. `None` is one that was abandoned.
+    pub async fn merged(&self, pull_request: &str) -> Result<Option<String>, String> {
+        let args = ["repos", "pr", "show", "--id", pull_request];
+        let shown: ClosedState = az(&self.organization, &args, None).await?;
+        let head = shown.last_merge_source_commit.map(|c| c.commit_id);
+        Ok(head.filter(|_| shown.status == "completed"))
     }
 
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
@@ -424,6 +432,14 @@ impl Board {
                         is_draft: *evidence.drafts.get(id)?,
                         handle: id.to_string(),
                     })
+                })
+                .collect(),
+            closed_pull_requests: pull_requests
+                .iter()
+                .filter(|(_, id)| !evidence.drafts.contains_key(id))
+                .map(|(_, id)| ClosedPullRequest {
+                    handle: id.to_string(),
+                    merged: None,
                 })
                 .collect(),
             place: Some(Place {
@@ -861,6 +877,19 @@ struct Account {
 struct PullRequest {
     pull_request_id: i64,
     is_draft: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedState {
+    status: String,
+    last_merge_source_commit: Option<Commit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    commit_id: String,
 }
 
 #[cfg(test)]

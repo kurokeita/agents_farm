@@ -122,7 +122,7 @@ Settled when the first GitHub project shipped:
 | Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify and Fix. The agent must pass every command before it writes a done outcome. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
 | Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is a file in the clone, stored as a path relative to it, and an optional line of arguments. The host runs the worktree's copy of the file in the worktree, so the file must be executable and on the default branch. A shell reads the arguments, so quotes and variables such as `$WORKTREE_PORT` work in them. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
-| Worktree teardown | Optional. Names a script or a skill, with the same type selector. It replaces plain teardown. | None: the host removes the worktree plainly |
+| Worktree teardown | Optional. Names a script or a skill, with the same type selector and the same rules as the setup entry. It replaces plain teardown. A teardown uses the entry the project has at that moment, not the one from the run's start. | None: the host removes the worktree plainly |
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. The factory stores only the name: no secret, and no path to one. | None |
 | Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
@@ -352,6 +352,8 @@ Draft state and status:
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
 - Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
+- The list says nothing about a merge. For a work item with a factory worktree and no open pull request, the host runs `az repos pr show --id P` for each linked pull request on every poll, until it has stored the merge. `completed` is merged, and `lastMergeSourceCommit.commitId` is the last commit of its branch. An abandoned one is not merged.
+- **Unverified:** that a completed pull request still has its `lastMergeSourceCommit` after its branch is deleted.
 
 Review threads and the clip:
 
@@ -421,6 +423,7 @@ Links:
 - `gh pr list --head <branch> --state all --json number,isDraft,state` finds pull requests by branch with no link. It does not support the `owner:branch` form.
 
 - `closedByPullRequestsReferences` lists open pull requests only by default. With `includeClosedPrs: true` it also lists merged and closed ones, each with `state` `OPEN`, `CLOSED` or `MERGED`. This was checked against this repository on 2026-12-18.
+- `headRefOid` is the last commit of the pull request's branch. It stays after a squash merge that deleted the branch. This was checked against this repository on 2026-12-25.
 
 Draft state:
 
@@ -1136,6 +1139,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The dev recovers with **Run setup again** in the detail pane, then Retry stage. See Run lifecycle.
 - A setup that fails to start the app gets no check of its own. The first browser stage ends blocked on the port.
 - The host tracks no process id for the app. After teardown the host checks the stored port and raises a Notice if something still listens.
+- The check starts when a teardown ends with the worktree folder gone. An app may need a moment to end, so the host tries the port for as long as the grace period of a paused agent and raises the Notice only when the port still answers then. A new run in the meantime changes nothing, since a new worktree gets a port of its own. A folder that the dev deletes by hand gets no check, and a restart during the check ends it.
 - The same port check runs when a project has a setup entry and no teardown entry. Nobody stops the app in that case: the host kills nothing it did not start.
 
 ### How the app survives
@@ -1401,7 +1405,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - **After Stop:** a new run on the same work item starts in the kept worktree on the kept branch.
 - Uncommitted changes stay for the agent to judge, as with Retry stage.
-- Setup does not run again. The one exception is a setup that never finished: the new run runs it, with the entry the project has by then, so a wrong entry can be corrected.
+- Setup does not run again, with two exceptions: a setup that never finished, and a worktree that a teardown script or skill left behind, since the app's data may be gone. The new run then runs the entry the project has by then, so a wrong entry can be corrected.
 - An existing draft pull request stays the run's pull request. Draft PR pushes to it and opens no second one.
 - **Worktree gone** (deleted by hand, or torn down): the host cuts a new worktree on the existing branch, the local one or else the remote one, and runs the project's setup again.
 - **Another folder at its path**, one that git does not know as a worktree or that no stored run accounts for: the run start is refused and names the folder. The host removes nothing there, since it may hold work.
@@ -1413,21 +1417,39 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Teardown
 
 - Teardown is due when every pull request of a work item with a factory worktree is merged. See Backend for how the host detects it.
+- A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
+- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work. A pull request that was only closed when the later run began, and is merged after it, counts for that run.
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
+- An untracked file is uncommitted work. A file that git ignores is not.
+- A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
+- A submodule's local branches and stashes go with the worktree, so a commit there that none of the submodule's remote branches holds counts as missing too. This also covers a submodule that is no longer checked out, since git keeps its repository with the worktree.
+- The host looks for uncommitted work last, after its calls to the remote, in the worktree and in each submodule. Git settings that hide untracked files or submodule changes do not count.
+- When the host cannot check, for example with no network, the worktree counts as not clean and the Notice says why. A check that takes longer than 20 seconds counts as failed, since a remote can take the connection and never answer.
 - **Clean:** teardown runs unasked. A teardown skill's agent may start unasked. The merge is the dev's decision.
 - **Not clean:** the inbox gets a teardown Notice with a Tear down action. Nothing is deleted until the dev clicks.
 - A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice.
 - A stopped run that never merges keeps its worktree and local branch until the dev removes them.
-- **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work.
+- **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work. It names the commits that go with the worktree, on no branch or in a submodule, apart from those that a local branch keeps.
 - Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
+- When the check for unsaved work fails, the confirm shows the error and still lets the dev tear down.
+- The dev's click takes uncommitted work along. A branch with a commit that is nowhere else still stays.
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
+- No run and no second setup starts on the work item while its worktree is torn down.
 - The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
+- The script runs in the worktree, as a setup script does: with its arguments, with the port in `WORKTREE_PORT` and with no other variable. It may delete the folder it runs in.
+- The skill's agent runs in the worktree too. It may not push. When it removes its own worktree, its next Bash call can fail once. This was checked with Claude CLI 2.1.358 on 2026-12-25.
+- **No free farmhand for a teardown skill:** until the waiting line exists, an unasked teardown raises the Notice with that reason, and the dev's click is refused with it.
+- A teardown is a stage of the work item's latest working run, `teardown`, beside the stages the run already has. The run stays finished or stopped. The plot does not change, the stage's chip opens its transcript, and what a script printed stays in the run files. Plain teardown has no agent and no chip.
+- Pause and Stop both end a teardown under way. The Notice then says that the dev stopped it.
 - See Commands and consent for what the factory never does.
 - **Port check:** Plain teardown stops nothing, which is why the port check exists. See Pipeline for the running app at teardown and the port check after it.
-- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself.
+- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself, not even once a merge comes in after a script or skill that failed or that the dev stopped. Git can forget a worktree that it could not delete in full. The dev's next click then deletes the folder that is left, and the local branch stays.
+- **The folder is still there after a script or skill that ended well:** the teardown Notice says so. The host deletes nothing.
+- **The folder is gone after a script or skill that failed:** no Notice, since there is nothing left to tear down. The outcome stays in the stage's transcript.
+- **A restart ends a teardown under way:** at startup the host kills a teardown script or agent that is left over, by the kill rule in Agent runner. It raises the teardown Notice when the folder is still there, merged or not.
 - See Inbox for when the teardown Notice closes.
 - An unfinished run or an existing factory worktree blocks removal of the project. See Projects.
 
@@ -1505,7 +1527,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
-| Every pull request of a work item is merged and its factory worktree is not clean | teardown due | | Tear down | the worktree is gone |
+| Every pull request of a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
+| A teardown fails, cannot start, is stopped by the dev, or leaves the worktree folder | teardown due | the error, or which of these happened | Tear down | the worktree is gone |
 | A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
@@ -1518,7 +1541,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
 - **Unverified:** that every login error of `az` carries one of those four texts, and that every login error of `gh` carries one of those two texts.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
-- The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand.
+- The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand. The host looks for the folder after every poll.
+- A work item has one teardown Notice at most. A new one takes the place of the old one.
 - A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
 - After a restart, a Question that was open is closed as lost, and the restart Notice takes its place with Retry stage. See Run lifecycle.
 - See Pipeline for the Summary stage, the clip and the port check after teardown.
@@ -1590,7 +1614,7 @@ The SQLite file holds:
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry.
 - Open inbox entries. See Inbox.
-- Raised teardown-due events.
+- Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
 
 The SQLite file never holds:
 
@@ -1606,7 +1630,7 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Run files are plain files in the data folder.
 - Each run has one folder: `runs/<run id>`.
 - Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`, and `pullRequest` for Draft PR. An agent that may write files leaves its report in `agent-<agent id>.report.json`, with the same shape.
-- A setup script is stored as an agent with no session of its own: its process id and start time are in the same place, and it has the same files. What it prints goes to `agent-<agent id>.output.log`, and its stream log stays empty.
+- A setup or teardown script is stored as an agent with no session of its own: its process id and start time are in the same place, and it has the same files. What it prints goes to `agent-<agent id>.output.log`, and its stream log stays empty.
 - Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. A working run's is `work-<project id>-<owner>_<repo>-<work item number>`, on the run's new branch from there.
 - See Agent runner for what the host writes to the stream log.
 - The report file path that the host gives an agent points into the run's folder, outside the worktree.
@@ -1637,8 +1661,11 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
-- A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry.
+- A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry or is gone.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
+- Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way or when a teardown skill finds no free farmhand.
+- The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
+- A poll in the snapshot carries `worktrees`: every work item with a factory worktree, keyed by its number, each with `tearingDown`. It is known before the first poll returns.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409, and so does `/retry` when no farmhand is free.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
@@ -1678,7 +1705,9 @@ A finished run stays in the SQLite file, listed with its stages and results, unt
 ### Merge detection
 
 - The poll reads the linked pull requests of every work item.
+- On Azure DevOps a poll also reads every work item that has a factory worktree, even one that left the project's area or iteration. Otherwise a work item that is Done could leave the poll before its merge is seen.
 - When every pull request of a work item with a factory worktree is merged, the host raises a teardown-due event.
+- A failed read of a merge is logged and tried again on the next poll. It does not fail the poll.
 - The host raises the event once and records it in the SQLite file, so a restart does not raise it again.
 - See Run lifecycle for what the event leads to.
 
@@ -2055,7 +2084,7 @@ The pane shows:
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button that opens the Fix dialog. See Rework.
-- **Tear down:** an action on any work item that has a factory worktree. See Run lifecycle.
+- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way, the button is disabled and says so. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - Playback of the clip from the run files.
@@ -2097,9 +2126,9 @@ One dialog adds a project and edits one. It holds these fields:
 | Team | Azure DevOps projects with the team's current iteration |
 
 - The dialog has a Remove action. See Projects.
-- The dev picks every path (the clone path, each instruction file and the setup script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`.
-- A setup script has an Arguments field, which is typed.
-- The setup entry says beside it what the setup must do. See The port and the running app.
+- The dev picks every path (the clone path, each instruction file, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`.
+- A setup script and a teardown script each have an arguments field, which is typed.
+- The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
 
@@ -2193,6 +2222,7 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
 | The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
+| A completed pull request still has its `lastMergeSourceCommit` after its branch is deleted. | Trackers, Run lifecycle |
 
 Checked by hand on the scratch project on 2026-12-23, and still cases for the live suite: the state categories of the Scrum kinds, `Removed` included; the `wiql`, `workItemsBatch` and `workItemTypes` resources; `@project`, `@CurrentIteration` and `@Me` in a query; the pull request relation; `isDraft`; `multilineFieldsFormat` on a read; the two calls of the setup auth check; `--assigned-to me`, and an empty `System.AssignedTo`; the claim and the state in one update, and the error for a state that does not exist; the `batch` resource, with its 412 for an old `/rev`; `replace` on `System.Tags`, and `add`, which merges; a move from In Progress back to Proposed; a Markdown comment through `comments`; a linked draft pull request, published and turned back into a draft.
 

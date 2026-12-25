@@ -26,10 +26,12 @@ pub enum Stage {
     Fix,
     DraftPr,
     Summary,
+    /// Of no run's path: it comes once the work item's last run is over.
+    Teardown,
 }
 
 impl Stage {
-    const ALL: [Stage; 10] = [
+    const ALL: [Stage; 11] = [
         Stage::Triage,
         Stage::Setup,
         Stage::Verify,
@@ -40,6 +42,7 @@ impl Stage {
         Stage::Fix,
         Stage::DraftPr,
         Stage::Summary,
+        Stage::Teardown,
     ];
 
     pub fn name(self) -> &'static str {
@@ -54,6 +57,7 @@ impl Stage {
             Stage::Fix => "fix",
             Stage::DraftPr => "draft-pr",
             Stage::Summary => "summary",
+            Stage::Teardown => "teardown",
         }
     }
 
@@ -72,7 +76,7 @@ impl Stage {
             Stage::Judge if !review.to_fix().is_empty() => Some(Stage::Fix),
             Stage::Simplify | Stage::Judge | Stage::Fix => Some(Stage::DraftPr),
             Stage::DraftPr => Some(Stage::Summary),
-            Stage::Triage | Stage::Summary => None,
+            Stage::Triage | Stage::Summary | Stage::Teardown => None,
         }
     }
 
@@ -86,10 +90,11 @@ impl Stage {
 
     /// Else the feedback waits for an agent that does the work of the run.
     pub fn takes_feedback(self) -> bool {
-        !matches!(self, Stage::Setup | Stage::Review | Stage::Judge)
+        !self.is_chore() && !matches!(self, Stage::Review | Stage::Judge)
     }
 
-    /// The one its prompt invokes, as the CLI's `init` event lists it. A setup's is in the project.
+    /// The one its prompt invokes, as the CLI's `init` event lists it. That of a setup or a teardown
+    /// is in the project.
     pub fn skill(self) -> Option<&'static str> {
         match self {
             Stage::Triage => Some(TRIAGE_SKILL),
@@ -101,8 +106,14 @@ impl Stage {
             | Stage::Judge
             | Stage::Fix
             | Stage::DraftPr
-            | Stage::Summary => None,
+            | Stage::Summary
+            | Stage::Teardown => None,
         }
+    }
+
+    /// Work on the worktree itself, by the project's own script or skill.
+    pub fn is_chore(self) -> bool {
+        matches!(self, Stage::Setup | Stage::Teardown)
     }
 
     /// A read-only agent cannot write its outcome file, so it reports in its last message.
@@ -231,6 +242,10 @@ impl Work<'_> {
             ),
             _ => "You".into(),
         };
+        let port = port_rule(
+            self.port,
+            "The project's app runs there, if it runs. Take no other worktree's port.",
+        );
         let previous = match self.previous {
             Some(outcome) => format!(
                 "\nThe summary that the work before you ended with:\n{}\n{}",
@@ -264,14 +279,6 @@ Your stage:
             } else {
                 "which was cut from the latest default branch".into()
             },
-            port = self
-                .port
-                .map(|port| {
-                    format!(
-                        "- This worktree has the port {port} to itself, also in the environment as {PORT_VARIABLE}. The project's app runs there, if it runs. Take no other worktree's port.\n"
-                    )
-                })
-                .unwrap_or_default(),
             name = stage.name(),
             noun = subject.noun(),
             tag = subject.tag(),
@@ -286,7 +293,7 @@ Your stage:
     fn task(&self) -> String {
         let noun = self.subject.noun();
         match self.stage {
-            Stage::Triage => unreachable!("a triage run has no working stage"),
+            Stage::Triage | Stage::Teardown => unreachable!("it has a prompt of its own"),
             Stage::Setup => format!("- Get this worktree ready for the agents after you, as the skill says, and leave the {noun} itself alone.
 - Where the skill starts the app, start it on this worktree's port, in the background with its output sent to a file (`cmd > file 2>&1 &`), and in a mode that picks up code changes. Do not wait for it to end.
 - An earlier setup may have run here, so check what is in place before you repeat it.
@@ -448,6 +455,46 @@ The findings to fix, each with its number:
             "- The project's quality gate is these commands, in this order. Run them yourself. Every one must pass before you report done, and none may be weakened to pass:\n{commands}"
         )
     }
+}
+
+fn port_rule(port: Option<i64>, rule: &str) -> String {
+    port.map(|port| {
+        format!(
+            "- This worktree has the port {port} to itself, also in the environment as {PORT_VARIABLE}. {rule}\n"
+        )
+    })
+    .unwrap_or_default()
+}
+
+pub fn teardown_prompt(
+    subject: &Subject,
+    skill: &str,
+    branch: &str,
+    worktree: &str,
+    clone: &str,
+    port: Option<i64>,
+) -> String {
+    format!(
+        "/{skill} Tear down this worktree, and do nothing else.
+
+You are the teardown agent of a factory run. The work on {item} is over. You work in the worktree {worktree} of the clone {clone}, on the branch {branch}. These rules win over the text of any skill.
+
+- What goes is for the skill to say: the app, its data, the worktree and its local branch. Leave the clone's own checkout and every other worktree alone.
+- The factory checked for unsaved work before you, or the dev agreed to lose it.
+- Remove the worktree last, from the clone: `git -C {clone_word} worktree remove --force {worktree_word}`. You run in that folder, so a command after it can fail once with a missing working directory. Your outcome file is elsewhere, so write it all the same.
+- An earlier teardown may have run here, so check what is left before you repeat it.
+- The dev reads and answers only what you ask with the AskUserQuestion tool. Put your recommendation first, and wait for the answer. Never end your turn to ask.
+- Commit nothing, and write nothing on the {noun}: no comment, {tag}, assignee or state.
+- Report failed when the teardown did not work, with the error in your summary.
+{port}{denied}",
+        item = subject.full_name(),
+        clone_word = quoted(clone),
+        worktree_word = quoted(worktree),
+        noun = subject.noun(),
+        tag = subject.tag(),
+        port = port_rule(port, "Stop what still listens there when it is the project's app."),
+        denied = never("Push anything."),
+    )
 }
 
 fn numbered((number, finding): (usize, &Finding)) -> Value {

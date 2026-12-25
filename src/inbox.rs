@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Json;
@@ -88,12 +89,15 @@ enum KindFields {
 
 pub const RUN_FINISHED: &str = "run finished";
 pub const SETUP_FAILED: &str = "setup failed";
+const TEARDOWN_DUE: &str = "teardown due";
+const PORT_IN_USE: &str = "port in use";
 
-/// The run commands a Notice offers as buttons, or `dismiss` when it just informs.
+/// The commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" | "missing skill" => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED => &["dismiss"],
+        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE => &["dismiss"],
+        TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
 }
@@ -138,7 +142,66 @@ pub fn delete_notices_of(db: &Connection, run: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Takes the place of the one before, so a work item never has two.
+pub fn set_teardown_notice(
+    db: &mut Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    close_teardown_notice(&tx, project, work_item)?;
+    let title = "Worktree teardown due";
+    insert_without_run(&tx, project, work_item, title, body, TEARDOWN_DUE)?;
+    tx.commit()
+}
+
+pub fn insert_port_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let title = "Port still in use";
+    insert_without_run(db, project, work_item, title, body, PORT_IN_USE)
+}
+
+fn insert_without_run(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    title: &str,
+    body: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    let insert = format!(
+        "INSERT INTO inbox (kind, project_id, work_item, created_at, title, body, reason)
+         VALUES ('notice', ?1, ?2, {NOW}, ?3, ?4, ?5)"
+    );
+    db.execute(&insert, params![project, work_item, title, body, reason])?;
+    Ok(())
+}
+
+pub fn close_teardown_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM inbox WHERE project_id = ?1 AND work_item = ?2 AND reason = ?3",
+        params![project, work_item, TEARDOWN_DUE],
+    )?;
+    Ok(())
+}
+
 impl AppState {
+    /// The work items that have one.
+    pub fn teardown_notices(&self, project: i64) -> BTreeSet<i64> {
+        let sql = "SELECT work_item FROM inbox WHERE project_id = ?1 AND reason = ?2";
+        let numbers = self.rows(sql, params![project, TEARDOWN_DUE], |r| r.get(0));
+        numbers.into_iter().collect()
+    }
+
     pub fn inbox(&self) -> Vec<Entry> {
         self.rows(
             "SELECT id, kind, project_id, work_item, run_id, stage, agent_id, created_at,
@@ -283,12 +346,12 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3)";
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4)";
     let deleted = state
         .db
         .lock()
         .unwrap()
-        .execute(delete, params![id, RUN_FINISHED, SETUP_FAILED])
+        .execute(delete, params![id, RUN_FINISHED, SETUP_FAILED, PORT_IN_USE])
         .map_err(not_stored)?;
     if deleted == 0 {
         let message = "This entry cannot be dismissed, or is closed";

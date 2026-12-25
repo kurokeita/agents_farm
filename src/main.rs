@@ -37,6 +37,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
+use runs::teardown;
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -146,6 +147,7 @@ async fn main() {
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
     let state = AppState::new(db, data_dir, config.poll_interval, config.grace);
+    teardown::end_left_over(&state).await;
     tokio::spawn(tracker_writes::watch(state.changes.clone()));
     let app = Router::new()
         .route(
@@ -172,6 +174,14 @@ async fn main() {
         .route(
             "/api/projects/{id}/work-items/{number}/move",
             post(moves::make),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/unsaved",
+            get(teardown::unsaved),
+        )
+        .route(
+            "/api/projects/{id}/work-items/{number}/teardown",
+            post(teardown::start),
         )
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))

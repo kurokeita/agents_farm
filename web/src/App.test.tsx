@@ -215,6 +215,7 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
 			worktreeSetup: { kind: "script", name: "", arguments: "" },
+			worktreeTeardown: { kind: "script", name: "", arguments: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
@@ -280,7 +281,7 @@ test("the worktree setup is a script or a skill, and the dialog says what it mus
 	const skill = screen.getByLabelText("Setup skill");
 	expect(skill).toHaveValue("start-app");
 	expect(skill).not.toBeRequired();
-	expect(screen.queryByLabelText("Arguments (optional)")).toBeNull();
+	expect(screen.queryByLabelText("Setup arguments (optional)")).toBeNull();
 	const entry = screen.getByRole("group", {
 		name: "Worktree setup (optional)",
 	});
@@ -296,9 +297,9 @@ test("the worktree setup is a script or a skill, and the dialog says what it mus
 	expect(kind).toHaveTextContent("Skill");
 	await choose("Setup type", "Script");
 	expect(screen.getByLabelText("Setup script")).toHaveValue("");
-	expect(screen.getByLabelText("Arguments (optional)")).toBeDisabled();
+	expect(screen.getByLabelText("Setup arguments (optional)")).toBeDisabled();
 	await pickFile("Setup script", "setup.sh");
-	fill("Arguments (optional)", "--fast");
+	fill("Setup arguments (optional)", "--fast");
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -318,7 +319,9 @@ test("a setup script is removed with its arguments", async () => {
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
 	await choose("Setup type", "Script");
 	expect(screen.getByLabelText("Setup script")).toHaveValue("setup.sh");
-	expect(screen.getByLabelText("Arguments (optional)")).toHaveValue("--fast");
+	expect(screen.getByLabelText("Setup arguments (optional)")).toHaveValue(
+		"--fast",
+	);
 	const remove = screen.getByRole("button", { name: "Remove setup script" });
 	remove.focus();
 	fireEvent.click(remove);
@@ -330,6 +333,22 @@ test("a setup script is removed with its arguments", async () => {
 		kind: "script",
 		name: "",
 		arguments: "",
+	});
+});
+
+test("a project's teardown skill is saved beside its setup", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	const setup = { kind: "script", name: "setup.sh", arguments: "" } as const;
+	showProjects("/projects/1", { ...widgets, worktreeSetup: setup });
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	await choose("Teardown type", "Skill");
+	fill("Teardown skill", "tear-down");
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1").body).toMatchObject({
+		worktreeSetup: setup,
+		worktreeTeardown: { kind: "skill", name: "tear-down", arguments: "" },
 	});
 });
 
@@ -566,7 +585,7 @@ function polled(
 		farm: {
 			farmhands,
 			projects: [widgets],
-			polls: { "1": { status, workItems, plots, runs: {} } },
+			polls: { "1": { status, workItems, plots, runs: {}, worktrees: {} } },
 		},
 		path: "/projects/1",
 	});
@@ -639,6 +658,7 @@ test.each([
 		workItems: drafted,
 		plots: [40],
 		runs: {},
+		worktrees: {},
 	};
 	act(() =>
 		useFarm.setState({

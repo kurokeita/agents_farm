@@ -14,6 +14,7 @@ export const widgets: Project = {
 	environmentVariables: [],
 	instructionFiles: [],
 	worktreeSetup: null,
+	worktreeTeardown: null,
 	areaPath: "",
 	iteration: "current",
 	team: "",

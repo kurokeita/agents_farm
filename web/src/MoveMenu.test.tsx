@@ -23,7 +23,13 @@ function brings(workItem: WorkItem) {
 		farm: {
 			...s.farm,
 			polls: {
-				"1": { status: "ok", workItems: [workItem], plots: [null], runs: {} },
+				"1": {
+					status: "ok",
+					workItems: [workItem],
+					plots: [null],
+					runs: {},
+					worktrees: {},
+				},
 			},
 		},
 	}));

@@ -7,7 +7,13 @@ import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { PixelSelect, SelectField } from "./SelectField";
-import { navigate, type Project, request, upsertProject } from "./store";
+import {
+	navigate,
+	type Project,
+	request,
+	upsertProject,
+	type WorktreeEntry,
+} from "./store";
 import { TextField } from "./TextField";
 
 const TRACKERS = [
@@ -21,7 +27,7 @@ const ITERATIONS = [
 	{ value: "any", label: "Any iteration" },
 ] as const;
 
-const SETUP_KINDS = [
+const ENTRY_KINDS = [
 	{ value: "script", label: "Script" },
 	{ value: "skill", label: "Skill" },
 ] as const;
@@ -57,59 +63,63 @@ export function ProjectDialog({ open, project, onClose, onWarned }: Props) {
 	);
 }
 
-type Setup = NonNullable<Project["worktreeSetup"]>;
-
-const noSetup = (kind: Setup["kind"]): Setup => ({
+const noEntry = (kind: WorktreeEntry["kind"]): WorktreeEntry => ({
 	kind,
 	name: "",
 	arguments: "",
 });
 
-function SetupRow({
-	setup,
+function WorktreeEntryRow({
+	noun,
+	entry,
 	clonePath,
 	onChange,
+	children,
 }: {
-	setup: Setup;
+	noun: "Setup" | "Teardown";
+	entry: WorktreeEntry;
 	clonePath: string;
-	onChange: (setup: Setup) => void;
+	onChange: (entry: WorktreeEntry) => void;
+	/** What the script or skill must do. */
+	children: ReactNode;
 }) {
 	const contract = useId();
-	const isScript = setup.kind === "script";
+	const isScript = entry.kind === "script";
+	const usedFor = noun.toLowerCase();
 	return (
 		<fieldset className="field" aria-describedby={contract}>
-			<legend>Worktree setup (optional)</legend>
+			<legend>Worktree {usedFor} (optional)</legend>
 			<div className="path-row">
 				<PixelSelect
-					aria-label="Setup type"
-					options={SETUP_KINDS}
-					value={setup.kind}
-					onChange={(kind) => kind !== setup.kind && onChange(noSetup(kind))}
+					aria-label={`${noun} type`}
+					options={ENTRY_KINDS}
+					value={entry.kind}
+					onChange={(kind) => kind !== entry.kind && onChange(noEntry(kind))}
 				/>
 				{isScript ? (
 					<PathPicker
-						label="Setup script"
-						title="Choose setup script"
-						value={setup.name}
+						label={`${noun} script`}
+						title={`Choose ${usedFor} script`}
+						value={entry.name}
 						root={clonePath}
-						onChange={(name) => onChange({ ...setup, name })}
+						onChange={(name) => onChange({ ...entry, name })}
 					/>
 				) : (
 					<Input
 						className="pixel-input"
-						aria-label="Setup skill"
+						aria-label={`${noun} skill`}
 						placeholder="skill name"
-						value={setup.name}
-						onValueChange={(name) => onChange({ ...setup, name })}
+						value={entry.name}
+						onValueChange={(name) => onChange({ ...entry, name })}
 					/>
 				)}
-				{isScript && setup.name && (
+				{isScript && entry.name && (
 					<span ref={passFocusOn}>
 						<Button
 							type="button"
 							className="pixel-button"
-							aria-label="Remove setup script"
-							onClick={() => onChange(noSetup("script"))}
+							aria-label={`Remove ${usedFor} script`}
+							onClick={() => onChange(noEntry("script"))}
 						>
 							×
 						</Button>
@@ -118,20 +128,17 @@ function SetupRow({
 			</div>
 			{isScript && (
 				<TextField
-					label="Arguments (optional)"
-					value={setup.arguments}
-					onChange={(text) => onChange({ ...setup, arguments: text })}
+					label={`${noun} arguments (optional)`}
+					value={entry.arguments}
+					onChange={(text) => onChange({ ...entry, arguments: text })}
 					optional
-					disabled={!setup.name}
+					disabled={!entry.name}
 				/>
 			)}
 			<small id={contract}>
 				{isScript &&
 					"The script must be executable and on the default branch, because a new worktree holds only what git tracks. Its arguments can use $WORKTREE_PORT. "}
-				Runs in each new worktree before Verify. It must start the app on the
-				port in WORKTREE_PORT, in the background and with its output sent to a
-				file. The app must pick up code changes without a restart. The setup
-				must be safe to run twice.
+				{children}
 			</small>
 		</fieldset>
 	);
@@ -212,8 +219,11 @@ function ProjectForm({
 	const [instructionFiles, setInstructionFiles] = useState(
 		project?.instructionFiles ?? [],
 	);
-	const [worktreeSetup, setWorktreeSetup] = useState<Setup>(
-		project?.worktreeSetup ?? noSetup("script"),
+	const [worktreeSetup, setWorktreeSetup] = useState(
+		project?.worktreeSetup ?? noEntry("script"),
+	);
+	const [worktreeTeardown, setWorktreeTeardown] = useState(
+		project?.worktreeTeardown ?? noEntry("script"),
 	);
 	const [error, setError] = useState<string>();
 	const [warning, setWarning] = useState<string>();
@@ -247,6 +257,7 @@ function ProjectForm({
 				),
 				instructionFiles,
 				worktreeSetup,
+				worktreeTeardown,
 			},
 		);
 		onSaving(false);
@@ -360,11 +371,29 @@ function ProjectForm({
 					/>
 				)}
 			</Rows>
-			<SetupRow
-				setup={worktreeSetup}
+			<WorktreeEntryRow
+				noun="Setup"
+				entry={worktreeSetup}
 				clonePath={clonePath}
 				onChange={setWorktreeSetup}
-			/>
+			>
+				Runs in each new worktree before Verify. It must start the app on the
+				port in WORKTREE_PORT, in the background and with its output sent to a
+				file. The app must pick up code changes without a restart. The setup
+				must be safe to run twice.
+			</WorktreeEntryRow>
+			<WorktreeEntryRow
+				noun="Teardown"
+				entry={worktreeTeardown}
+				clonePath={clonePath}
+				onChange={setWorktreeTeardown}
+			>
+				Runs in the worktree once every pull request is merged, or when you tear
+				it down. It must stop the app and remove the worktree, because it
+				replaces the factory's own cleanup. The teardown must be safe to run
+				twice. Without one, the factory removes the worktree, and its branch
+				when no commit is lost.
+			</WorktreeEntryRow>
 			<FormError error={error} />
 			{warning && (
 				<p className="form-warning" role="status" aria-label="Warning">

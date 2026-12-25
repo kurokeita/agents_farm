@@ -1,5 +1,13 @@
 import { create } from "zustand";
 
+export type WorktreeEntry = {
+	kind: "script" | "skill";
+	/** The path of a script is relative to the clone. */
+	name: string;
+	/** Of a script only. */
+	arguments: string;
+};
+
 export type Project = {
 	id: number;
 	name: string;
@@ -13,13 +21,9 @@ export type Project = {
 	/** Relative to the clone. */
 	instructionFiles: string[];
 	/** Null gives a run a plain worktree. */
-	worktreeSetup: {
-		kind: "script" | "skill";
-		/** The path of a script is relative to the clone. */
-		name: string;
-		/** Of a script only. */
-		arguments: string;
-	} | null;
+	worktreeSetup: WorktreeEntry | null;
+	/** Null removes the worktree, and its branch when no commit is lost. */
+	worktreeTeardown: WorktreeEntry | null;
 	/** This and the next two are of an Azure DevOps project only. */
 	areaPath: string;
 	iteration: "current" | "any" | { under: string };
@@ -52,7 +56,8 @@ export type Stage =
 	| "judge"
 	| "fix"
 	| "draft-pr"
-	| "summary";
+	| "summary"
+	| "teardown";
 
 export type Run = {
 	id: number;
@@ -65,10 +70,21 @@ export type Run = {
 	/** The dev's Pause or Stop ended an agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
-	/** Where the run's app listens, or null when its worktree has no setup. */
+	/** Where the run's app listens, or null when its worktree has no setup or is gone. */
 	port: number | null;
 	/** What the dev sent and no agent has read, oldest first. */
 	feedback: string[];
+};
+
+export const isOver = (run: Run) =>
+	run.state === "stopped" || run.state === "finished";
+
+/** Work that is only in the worktree or the clone, one line each. */
+export type Unsaved = {
+	uncommitted: string[];
+	/** Commits that go with the worktree. A branch keeps those in `commits`. */
+	lost: string[];
+	commits: string[];
 };
 
 export type WorkItem = {
@@ -104,6 +120,8 @@ export type Poll = {
 	plots: (number | null)[];
 	/** The runs by work item number, newest first. Known before the first poll returns. */
 	runs: Record<string, Run[]>;
+	/** The work items that have a worktree of a working run. */
+	worktrees: Record<string, { tearingDown: boolean }>;
 };
 
 export type BusyFarmhand = {
@@ -143,7 +161,7 @@ export type RunCommand = "pause" | "stop" | "retry" | "setup";
 export type NoticeEntry = EntryBase & {
 	kind: "notice";
 	reason: string;
-	actions: (RunCommand | "dismiss")[];
+	actions: (RunCommand | "dismiss" | "teardown")[];
 };
 
 export type InboxEntry = QuestionEntry | NoticeEntry;
@@ -264,7 +282,7 @@ export type MoveAction =
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: StartCommand | "refresh" | "move",
+	command: StartCommand | "refresh" | "move" | "teardown",
 	data: RunSettings | { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;

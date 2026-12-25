@@ -393,6 +393,12 @@ textarea.pixel-input {
 	overflow-y: auto;
 }
 
+.unsaved {
+	max-height: 40vh;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
 .seed-bag {
 	width: min(1100px, 94vw);
 	padding: 8px;
@@ -483,6 +489,7 @@ textarea.pixel-input {
 
 .cards {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	gap: 8px;
 	margin: 0;
 	padding: 0;

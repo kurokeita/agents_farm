@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,7 +19,7 @@ use crate::inbox::{self, Asker, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, PollResult, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, FARMHAND_LIMIT, Failure, Project, Settings, SetupKind, WorktreeSetup, refuse,
+    AppState, EntryKind, FARMHAND_LIMIT, Failure, Project, Settings, WorktreeEntry, refuse,
     run_command,
 };
 use crate::review::{Finding, Review, are_judged};
@@ -30,6 +30,8 @@ use crate::stream::{Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{State as LocalState, WorkItem};
+
+pub mod teardown;
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
@@ -94,14 +96,29 @@ struct Start {
     settings: RunSettings,
 }
 
-/// A setup beside a run that is paused or over. The stored run keeps its state, so a restart in
-/// the middle finds it as it was.
+/// A setup or a teardown beside a run that is paused or over. The stored run keeps its state, so a
+/// restart in the middle finds it as it was.
 #[derive(Clone, Copy)]
-pub struct SetupAgain {
+pub struct Chore {
     run: i64,
-    agent: i64,
+    stage: Stage,
+    /// `None` for a teardown that needs neither a script nor a skill.
+    agent: Option<i64>,
     /// `None` for a script.
     farmhand: Option<i64>,
+}
+
+impl Chore {
+    fn in_the_way(self) -> Failure {
+        let doing = if self.stage == Stage::Teardown {
+            "torn down"
+        } else {
+            "set up again"
+        };
+        let message =
+            format!("The worktree of this work item is being {doing}. Wait for it to end");
+        refuse(StatusCode::CONFLICT, message)
+    }
 }
 
 /// A run with the latest agents of its stage.
@@ -156,20 +173,24 @@ impl Run {
         }
     }
 
+    /// The project's own script or skill for a chore.
+    fn entry(&self, stage: Stage, kind: EntryKind) -> Option<&WorktreeEntry> {
+        let settings = &self.project.settings;
+        let entry = match stage {
+            Stage::Setup => &settings.worktree_setup,
+            Stage::Teardown => &settings.worktree_teardown,
+            _ => &None,
+        };
+        entry.as_ref().filter(|e| e.kind == kind)
+    }
+
     fn farmhands(&self) -> impl Iterator<Item = i64> {
         self.agents.iter().filter_map(|agent| agent.farmhand)
     }
 
-    fn setup(&self, kind: SetupKind) -> Option<&WorktreeSetup> {
-        let setup = self.project.settings.worktree_setup.as_ref();
-        setup.filter(|s| s.kind == kind)
-    }
-
     fn skill(&self) -> Option<&str> {
-        match self.stage {
-            Stage::Setup => self.setup(SetupKind::Skill).map(|s| s.name.as_str()),
-            stage => stage.skill(),
-        }
+        let entry = self.entry(self.stage, EntryKind::Skill);
+        self.stage.skill().or(entry.map(|e| e.name.as_str()))
     }
 }
 
@@ -201,7 +222,7 @@ pub struct ListedRun {
     interrupted: bool,
     last_event_at: Option<u64>,
     /// Where the app of its worktree runs. `None` without a worktree setup, which starts the app,
-    /// and once a later run has the worktree.
+    /// and once a later run has the worktree or the folder is gone.
     port: Option<i64>,
     /// Those the run has reached, in order.
     stages: Vec<ReachedStage>,
@@ -232,13 +253,13 @@ fn next_farmhands(busy: &[BusyFarmhand], freed: &[i64], count: usize) -> Vec<i64
 impl AppState {
     pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
         let planting = self.planting.lock().unwrap();
-        self.busy_with(&planting, &self.setups.lock().unwrap())
+        self.busy_with(&planting, &self.chores.lock().unwrap())
     }
 
     fn busy_with(
         &self,
         planting: &BTreeMap<(i64, i64), Planting>,
-        setups: &BTreeMap<(i64, i64), SetupAgain>,
+        chores: &BTreeMap<(i64, i64), Chore>,
     ) -> Vec<BusyFarmhand> {
         // Only the run's first farmhand fetches the seed. The other reviewers walk straight in.
         let mut busy = self.rows(
@@ -265,10 +286,10 @@ impl AppState {
         let planting = planting
             .iter()
             .map(|(of, p)| (of, p.farmhand, false, p.planted));
-        let setups = setups.iter().filter_map(|(of, setup)| {
-            Some((of, setup.farmhand?, asking.contains(&setup.agent), false))
+        let chores = chores.iter().filter_map(|(of, chore)| {
+            Some((of, chore.farmhand?, asking.contains(&chore.agent?), false))
         });
-        for (&(project, work_item), farmhand, waiting_on_dev, planted) in planting.chain(setups) {
+        for (&(project, work_item), farmhand, waiting_on_dev, planted) in planting.chain(chores) {
             if busy.iter().all(|b| b.farmhand != farmhand) {
                 busy.push(BusyFarmhand {
                     farmhand,
@@ -294,9 +315,9 @@ impl AppState {
         };
         let planted = !has_plot(&self.polls.lock().unwrap());
         let mut planting = self.planting.lock().unwrap();
-        let setups = self.setups.lock().unwrap();
-        if setups.contains_key(&(project_id, number)) {
-            return Err(being_set_up());
+        let chores = self.chores.lock().unwrap();
+        if let Some(chore) = chores.get(&(project_id, number)) {
+            return Err(chore.in_the_way());
         }
         if planting.contains_key(&(project_id, number))
             || self.unfinished_runs(project_id).contains_key(&number)
@@ -314,7 +335,7 @@ impl AppState {
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         let taken = Planting {
-            farmhand: self.free_farmhand(&self.busy_with(&planting, &setups))?,
+            farmhand: self.free_farmhand(&self.busy_with(&planting, &chores))?,
             state: stage.work_item_state(),
             planted,
         };
@@ -335,7 +356,7 @@ impl AppState {
     }
 
     /// Turns `run` into its new setup, with what ends that one early.
-    fn start_setup(&self, run: Run) -> Result<(Run, mpsc::UnboundedReceiver<Halt>), Failure> {
+    fn start_setup(&self, run: &mut Run) -> Result<mpsc::UnboundedReceiver<Halt>, Failure> {
         let refused = |message: &str| refuse(StatusCode::CONFLICT, message);
         if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
             return Err(refused("The worktree of this run has no setup"));
@@ -346,9 +367,9 @@ impl AppState {
         }
         let of = (run.project.id, run.number);
         let planting = self.planting.lock().unwrap();
-        let mut setups = self.setups.lock().unwrap();
-        if setups.contains_key(&of) {
-            return Err(being_set_up());
+        let mut chores = self.chores.lock().unwrap();
+        if let Some(chore) = chores.get(&of) {
+            return Err(chore.in_the_way());
         }
         let sql = "SELECT r.state = 'paused', EXISTS (SELECT 1 FROM runs o
                 WHERE o.project_id = r.project_id AND o.tracker_url = r.tracker_url
@@ -367,37 +388,53 @@ impl AppState {
         if paused && run.stage == Stage::Setup {
             return Err(refused("Retry stage runs the setup of this run"));
         }
-        let farmhand = if run.setup(SetupKind::Skill).is_none() {
+        self.start_chore(&planting, &mut chores, run, Stage::Setup)
+    }
+
+    /// Turns `run` into its new setup or teardown, with what ends that one early.
+    fn start_chore(
+        &self,
+        planting: &BTreeMap<(i64, i64), Planting>,
+        chores: &mut BTreeMap<(i64, i64), Chore>,
+        run: &mut Run,
+        stage: Stage,
+    ) -> Result<mpsc::UnboundedReceiver<Halt>, Failure> {
+        let farmhand = if run.entry(stage, EntryKind::Skill).is_none() {
             None
         } else {
-            Some(self.free_farmhand(&self.busy_with(&planting, &setups))?)
+            Some(self.free_farmhand(&self.busy_with(planting, chores))?)
         };
-        let stored = || {
+        let (session_id, id) = {
             let db = self.db.lock().unwrap();
-            let session_id = new_uuid(&db)?;
-            // Without the farmhand: `setups` holds it, and a run that is retried must not count it.
-            add_agent(&db, run.id, Stage::Setup, 0, &session_id, None)?;
-            Ok((session_id, db.last_insert_rowid()))
+            let session_id = new_uuid(&db).map_err(not_stored)?;
+            // Without the farmhand: `chores` holds it, and a run that is retried must not count it.
+            add_agent(&db, run.id, stage, 0, &session_id, None).map_err(not_stored)?;
+            (session_id, db.last_insert_rowid())
         };
-        let (session_id, agent) = stored().map_err(not_stored)?;
-        let again = SetupAgain {
+        run.stage = stage;
+        run.agents = vec![Agent {
+            id,
+            session_id,
+            farmhand,
+        }];
+        let chore = Chore {
             run: run.id,
-            agent,
+            stage,
+            agent: Some(id),
             farmhand,
         };
-        setups.insert(of, again);
+        chores.insert((run.project.id, run.number), chore);
         let (sender, commands) = mpsc::unbounded_channel();
         self.halts.lock().unwrap().insert(run.id, sender);
-        let setup = Run {
-            stage: Stage::Setup,
-            agents: vec![Agent {
-                id: agent,
-                session_id,
-                farmhand,
-            }],
-            ..run
-        };
-        Ok((setup, commands))
+        Ok(commands)
+    }
+
+    fn end_chore(&self, run: &Run) {
+        let of = (run.project.id, run.number);
+        let chore = self.chores.lock().unwrap().remove(&of);
+        let farmhand = chore.and_then(|chore| chore.farmhand);
+        self.freed_farmhands.lock().unwrap().extend(farmhand);
+        poll::refresh(self, run.project.id);
     }
 
     /// By work item number, each with the local state it gives.
@@ -416,7 +453,11 @@ impl AppState {
     }
 
     /// Every run of the project by work item number, the newest first.
-    pub fn listed_runs(&self, project_id: i64) -> BTreeMap<i64, Vec<ListedRun>> {
+    pub fn listed_runs(
+        &self,
+        project_id: i64,
+        worktrees: &BTreeSet<i64>,
+    ) -> BTreeMap<i64, Vec<ListedRun>> {
         let reached = self.rows(
             "SELECT a.run_id, a.stage, MAX(a.id) FROM agents a JOIN runs r ON r.id = a.run_id
              WHERE r.project_id = ?1 GROUP BY a.run_id, a.stage, a.place ORDER BY MIN(a.id)",
@@ -434,7 +475,7 @@ impl AppState {
                 }),
             }
         }
-        let setups = self.setups.lock().unwrap().clone();
+        let chores = self.chores.lock().unwrap().clone();
         let unread = self.rows(
             "SELECT f.run_id, f.text FROM feedback f JOIN runs r ON r.id = f.run_id
              WHERE r.project_id = ?1 ORDER BY f.id",
@@ -461,12 +502,13 @@ impl AppState {
             ),
             [project_id],
             |r| {
-                let id = r.get(1)?;
-                let (stage, state) = if setups.values().any(|setup| setup.run == id) {
-                    (Stage::Setup.name().into(), "running".into())
-                } else {
-                    (r.get(2)?, r.get(3)?)
+                let (work_item, id) = (r.get(0)?, r.get(1)?);
+                let mut with_agent = chores.values().filter(|chore| chore.agent.is_some());
+                let (stage, state) = match with_agent.find(|chore| chore.run == id) {
+                    Some(chore) => (chore.stage.name().into(), "running".into()),
+                    None => (r.get(2)?, r.get(3)?),
                 };
+                let port: Option<i64> = r.get(5)?;
                 let stages = stages.remove(&id).unwrap_or_default();
                 let at_stage = stages.iter().find(|reached| reached.stage == stage);
                 let agents = at_stage.iter().flat_map(|reached| &reached.agents);
@@ -477,13 +519,13 @@ impl AppState {
                     state,
                     interrupted: r.get(4)?,
                     last_event_at: last_events.max(),
-                    port: r.get(5)?,
+                    port: port.filter(|_| worktrees.contains(&work_item)),
                     reviewers: RunSettings::stored(r.get(6)?).reviewer_count(),
                     stage,
                     stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
                 };
-                Ok((r.get(0)?, run))
+                Ok((work_item, run))
             },
         );
         let mut runs: BTreeMap<i64, Vec<ListedRun>> = BTreeMap::new();
@@ -579,7 +621,7 @@ impl AppState {
         let kept = run.farmhands().next();
         // Held to the end, so nobody else takes the same farmhands.
         let planting = self.planting.lock().unwrap();
-        let busy = self.busy_with(&planting, &self.setups.lock().unwrap());
+        let busy = self.busy_with(&planting, &self.chores.lock().unwrap());
         let mut farmhands = vec![kept];
         farmhands.extend(self.free_farmhands(&busy, agents - 1).into_iter().map(Some));
         farmhands.resize(agents, None);
@@ -624,7 +666,7 @@ impl AppState {
 
     /// The outcome of the last stage before the one the run is in, Review and Judge left out.
     fn previous_outcome(&self, run: &Run) -> Option<Outcome> {
-        if run.stage == Stage::Setup {
+        if run.stage.is_chore() {
             return None;
         }
         let agent = self.db.lock().unwrap().query_row(
@@ -769,11 +811,11 @@ impl AppState {
     fn start_retry(&self, run: &Run) -> Result<Vec<Again>, Failure> {
         let unfinished = self.unfinished(run);
         let planting = self.planting.lock().unwrap();
-        let setups = self.setups.lock().unwrap();
-        if setups.contains_key(&(run.project.id, run.number)) {
-            return Err(being_set_up());
+        let chores = self.chores.lock().unwrap();
+        if let Some(chore) = chores.get(&(run.project.id, run.number)) {
+            return Err(chore.in_the_way());
         }
-        let busy = self.busy_with(&planting, &setups);
+        let busy = self.busy_with(&planting, &chores);
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction().map_err(not_stored)?;
         if !take_paused(&tx, run.id).map_err(not_stored)? {
@@ -1116,7 +1158,8 @@ async fn prepare_run(
     }
     let in_kept = earlier.as_ref().filter(|_| kept);
     // One whose setup never got done is set up as the project has it now: the old way may be broken.
-    let set_up = in_kept.is_some_and(|run| run.stage != Stage::Setup);
+    let set_up =
+        in_kept.is_some_and(|run| run.stage != Stage::Setup && !state.is_partly_torn_down(run.id));
     if let Some(Run { project: of, .. }) = in_kept {
         project.clone_path.clone_from(&of.clone_path);
         project.repo_url.clone_from(&of.repo_url);
@@ -1167,7 +1210,11 @@ async fn prepare_run(
             )
             .map_err(|e| failed(format!("could not store the run: {e}")))?;
         let unreadable = || failed("could not read the stored run".into());
-        state.run(id).ok_or_else(unreadable)
+        let run = state.run(id).ok_or_else(unreadable)?;
+        if !triages && let Err(e) = state.leave_merges_behind(&run, &item).await {
+            eprintln!("could not store the merges before run {id}: {e}");
+        }
+        Ok(run)
     }
     .await;
     match started {
@@ -1223,6 +1270,12 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
     let Some(branch) = &run.branch else {
         return stages::triage_prompt(&subject) + &instructions;
     };
+    if run.stage == Stage::Teardown {
+        let skill = run.skill().unwrap_or_default();
+        let (worktree, clone) = (run.worktree.to_string_lossy(), &run.project.clone_path);
+        let prompt = stages::teardown_prompt(&subject, skill, branch, &worktree, clone, run.port);
+        return prompt + &instructions;
+    }
     let prompt = Work {
         stage: run.stage,
         subject,
@@ -1274,8 +1327,8 @@ async fn run_stage(
     let mut waiting = VecDeque::new();
     for turn in turns {
         let farmhand = run.agents[turn.place].farmhand;
-        // The script of a setup needs none.
-        if farmhand.is_some() || run.stage == Stage::Setup {
+        // The script of a chore needs none.
+        if farmhand.is_some() || run.stage.is_chore() {
             start(&mut at_work, turn, farmhand);
         } else {
             waiting.push_back(turn);
@@ -1495,11 +1548,6 @@ fn all_busy() -> Failure {
     refuse(StatusCode::CONFLICT, message)
 }
 
-fn being_set_up() -> Failure {
-    let message = "The worktree of this work item is being set up again. Wait for it to end";
-    refuse(StatusCode::CONFLICT, message)
-}
-
 pub fn not_stored(e: rusqlite::Error) -> Failure {
     refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("not saved: {e}"))
 }
@@ -1593,30 +1641,40 @@ pub async fn set_up_again(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let run = run_or_404(&state, id)?;
+    let mut run = run_or_404(&state, id)?;
     if !is_worktree(&run.worktree).await {
         let message = "The worktree is gone. The next run of the work item cuts it again";
         return Err(refuse(StatusCode::CONFLICT, message));
     }
-    let (setup, commands) = state.start_setup(run)?;
-    poll::refresh(&state, setup.project.id);
-    tokio::spawn(run_setup_again(state, setup, commands));
+    let commands = state.start_setup(&mut run)?;
+    poll::refresh(&state, run.project.id);
+    tokio::spawn(run_setup_again(state, run, commands));
     Ok(Json(json!({})))
+}
+
+/// Returns the dev's halts too, which wait for their answer.
+async fn run_chore(
+    state: &Arc<AppState>,
+    chore: &Arc<Run>,
+    mut commands: mpsc::UnboundedReceiver<Halt>,
+) -> (Outcome, Vec<Halt>) {
+    let mut halts = vec![];
+    let turns = first_turns(state, chore);
+    let outcome = run_stage(state, chore, turns, &mut commands, &mut halts).await;
+    state.halts.lock().unwrap().remove(&chore.id);
+    while let Ok(halt) = commands.try_recv() {
+        halts.push(halt);
+    }
+    (outcome, halts)
 }
 
 async fn run_setup_again(
     state: Arc<AppState>,
     setup: Run,
-    mut commands: mpsc::UnboundedReceiver<Halt>,
+    commands: mpsc::UnboundedReceiver<Halt>,
 ) {
     let setup = Arc::new(setup);
-    let mut halts = vec![];
-    let turns = first_turns(&state, &setup);
-    let outcome = run_stage(&state, &setup, turns, &mut commands, &mut halts).await;
-    state.halts.lock().unwrap().remove(&setup.id);
-    while let Ok(halt) = commands.try_recv() {
-        halts.push(halt);
-    }
+    let (outcome, halts) = run_chore(&state, &setup, commands).await;
     if !matches!(outcome.status, Status::Done | Status::Interrupted) {
         let db = state.db.lock().unwrap();
         let body = &outcome.summary;
@@ -1633,12 +1691,7 @@ async fn run_setup_again(
     } else {
         Ok(())
     };
-    let of = (setup.project.id, setup.number);
-    state.setups.lock().unwrap().remove(&of);
-    let mut freed = state.freed_farmhands.lock().unwrap();
-    freed.extend(setup.farmhands());
-    drop(freed);
-    poll::refresh(&state, setup.project.id);
+    state.end_chore(&setup);
     for halt in halts {
         let _ = halt.done.send(result.clone());
     }
@@ -1752,11 +1805,11 @@ async fn run_agent(
             (true, true) => prompt += "\nTracker writes are switched on.",
             (true, false) => {}
         }
-        let sets_up = run.stage == Stage::Setup;
-        let script = run.setup(SetupKind::Script).filter(|_| sets_up);
+        let stage = run.stage.name();
+        let script = run.entry(run.stage, EntryKind::Script);
         let mut child = match script {
             Some(script) => setup::spawn(script, &run.worktree, run.port, &files.output)
-                .map_err(|e| format!("could not start the setup script: {e}"))?,
+                .map_err(|e| format!("could not start the {stage} script: {e}"))?,
             None => agent::spawn(&Spawn {
                 stage: run.stage,
                 group: run.settings.group_of(run.stage),
@@ -1799,7 +1852,7 @@ async fn run_agent(
             read: &read,
         };
         let result = if script.is_some() {
-            let ended = setup::wait(&mut child, &files.output, halt, state.grace).await;
+            let ended = setup::wait(&mut child, stage, &files.output, halt, state.grace).await;
             ended.map(Some)
         } else {
             agent::converse(
@@ -1842,8 +1895,8 @@ async fn run_agent(
     if let Err(e) = std::fs::write(&files.outcome, json!(outcome).to_string()) {
         outcome = failed(format!("could not write the outcome file: {e}"));
     }
-    // A setup is safe to run twice, so after a Pause it starts over.
-    if outcome.status == Status::Interrupted && run.stage != Stage::Setup {
+    // A chore is safe to run twice, so after a Pause it starts over.
+    if outcome.status == Status::Interrupted && !run.stage.is_chore() {
         // The CLI may not have read the prompt yet. Sending it twice does no harm: nothing was done.
         let unread = (!began.load(Ordering::Relaxed)).then_some(prompt);
         if let Err(e) = state.set_interrupted(agent, unread) {

@@ -15,6 +15,7 @@ import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	type InboxEntry,
+	isOver,
 	type MoveAction,
 	type Poll,
 	type Project,
@@ -27,6 +28,7 @@ import {
 	useFarm,
 	type WorkItem,
 } from "./store";
+import { TearDown } from "./TearDown";
 import { type Entry, openTranscript, useTranscript } from "./transcript";
 
 function ago(since: number, now: number) {
@@ -63,15 +65,17 @@ const RUN_STATES = {
 };
 
 function workingStages({ stages, reviewers }: Run): Stage[] {
-	const setsUp = stages.some(({ stage }) => stage === "setup");
+	const reached = (chore: Stage) =>
+		stages.some(({ stage }) => stage === chore) ? [chore] : [];
 	return [
-		...(setsUp ? (["setup"] as const) : []),
+		...reached("setup"),
 		"verify",
 		"implement",
 		"simplify",
 		...(reviewers > 0 ? (["review", "judge", "fix"] as const) : []),
 		"draft-pr",
 		"summary",
+		...reached("teardown"),
 	];
 }
 
@@ -142,9 +146,6 @@ const RUN_ACTIONS: Record<Run["state"], RunCommand[]> = {
 	stopped: [],
 	finished: [],
 };
-
-const isOver = (run: Run) =>
-	run.state === "stopped" || run.state === "finished";
 
 /** A run that is paused at its setup has Retry stage for it. */
 function canSetUpAgain(run: Run, runs: Run[]) {
@@ -614,6 +615,7 @@ export function DetailPane({
 							/>
 						)}
 						<FormError error={error} />
+						<TearDown project={project} number={number} />
 						<CommandButton
 							label="Refresh"
 							send={() => postCommand(project.id, number, "refresh")}

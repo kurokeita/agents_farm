@@ -915,7 +915,7 @@ fn drafted(assignees: &[&str]) -> Value {
     json!({
         "assignees": {"nodes": logins},
         "closedByPullRequestsReferences": {"nodes": [
-            {"isDraft": true, "state": "OPEN", "url": PULL_REQUEST}]},
+            {"isDraft": true, "state": "OPEN", "url": PULL_REQUEST, "headRefOid": ""}]},
     })
 }
 
@@ -2614,7 +2614,7 @@ const UNREADY: &str = "--remove-label ready-for-agent";
 /// A `claude` whose every stage ends done with a summary of its own. `stages` changes that.
 fn working(stages: Value) -> Value {
     let mut all = json!({});
-    for stage in ["setup", "fix"].into_iter().chain(STAGES) {
+    for stage in ["setup", "fix", "teardown"].into_iter().chain(STAGES) {
         let summary = format!("What {stage} found.");
         all[stage] = json!({"outcome": {"status": "done", "summary": summary}});
     }
@@ -3823,7 +3823,9 @@ const IN_ANOTHER_REPO: &str = "https://github.com/acme/widgets/pull/3";
 fn linked(pull_requests: &[(bool, &str)]) -> Value {
     let nodes: Vec<_> = pull_requests
         .iter()
-        .map(|(draft, url)| json!({"isDraft": draft, "state": "OPEN", "url": url}))
+        .map(
+            |(draft, url)| json!({"isDraft": draft, "state": "OPEN", "url": url, "headRefOid": ""}),
+        )
         .collect();
     let mut facts = facts(&[], &["kurokeita"]);
     facts["closedByPullRequestsReferences"] = json!({ "nodes": nodes });
@@ -4935,6 +4937,42 @@ async fn a_planted_azure_devops_work_item_goes_through_every_stage_to_a_draft_pu
 }
 
 #[tokio::test]
+async fn only_a_completed_azure_devops_pull_request_tears_down() {
+    for (status, reason) in [("completed", None), ("abandoned", Some("teardown due"))] {
+        let push = format!("git push -q -u origin {SEED_BRANCH}");
+        let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
+        let started = azure_seed("Committed", "", "me");
+        let runs = AzureRuns::start(azure_run_scenario(&started, &[], &claude)).await;
+        assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+        runs.until_run_is("finished").await;
+        let worktree = runs
+            .farm
+            .data
+            .path()
+            .join("worktrees/work-1-acme_agents-farm-1");
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+
+        let mut done = with_pull_request(azure_seed("Done", "", "me"), 1);
+        done["prs"] = json!([]);
+        let shown = json!({"pullRequestId": 1, "status": status, "isDraft": false,
+            "lastMergeSourceCommit": {"commitId": head, "url": "https://dev.azure.com/acme"}});
+        let show = az_call(&["repos", "pr", "show", "--id", "1"], Value::Null, &shown);
+        runs.farm
+            .host
+            .script(&azure_run_scenario(&done, &[show], &json!({})));
+
+        let settled = |s: &Value| {
+            let raised = s["inbox"].as_array().unwrap().iter();
+            let raised: Vec<_> = raised.map(|n| n["reason"].as_str()).collect();
+            let gone = s["farm"]["polls"]["1"]["worktrees"] == json!({});
+            gone == reason.is_none() && raised.contains(&reason) == reason.is_some()
+        };
+        snapshot_until(&runs.farm.host, settled).await;
+        assert_eq!(worktree.exists(), reason.is_some(), "{status}");
+    }
+}
+
+#[tokio::test]
 async fn no_azure_devops_agent_may_do_what_the_factory_never_does() {
     let claude = json!({"until": "/never"});
     let writes = [az_update(
@@ -5754,9 +5792,15 @@ async fn a_setup_skill_paused_at_its_question_starts_from_the_beginning() {
 }
 
 #[tokio::test]
-async fn a_worktree_setup_is_optional_a_script_is_in_the_clone_and_a_skill_is_one_word() {
+async fn a_worktree_entry_is_optional_a_script_is_in_the_clone_and_a_skill_is_one_word() {
     let farm = TriageFarm::held(json!({})).await;
-    assert_eq!(projects(&farm.host).await[0]["worktreeSetup"], Value::Null);
+    for entry in ["worktreeSetup", "worktreeTeardown"] {
+        checks_a_worktree_entry(&farm, entry).await;
+    }
+}
+
+async fn checks_a_worktree_entry(farm: &TriageFarm, entry: &str) {
+    assert_eq!(projects(&farm.host).await[0][entry], Value::Null);
     for (kind, name, saved) in [
         ("script", "  ", Value::Null),
         ("skill", " / ", Value::Null),
@@ -5771,17 +5815,17 @@ async fn a_worktree_setup_is_optional_a_script_is_in_the_clone_and_a_skill_is_on
             json!({"kind": "script", "name": "scripts/setup.sh", "arguments": ""}),
         ),
     ] {
-        let setup = json!({"worktreeSetup": {"kind": kind, "name": name}});
-        let (status, body) = farm.save_settings(setup).await;
+        let setting = json!({entry: {"kind": kind, "name": name}});
+        let (status, body) = farm.save_settings(setting).await;
         assert_eq!(status, 200, "{body}");
-        assert_eq!(body["project"]["worktreeSetup"], saved);
+        assert_eq!(body["project"][entry], saved);
     }
     for (kind, name) in [
         ("skill", "set up"),
         ("script", "/bin/sh"),
         ("script", "../setup.sh"),
     ] {
-        let refused = json!({"worktreeSetup": {"kind": kind, "name": name}});
+        let refused = json!({entry: {"kind": kind, "name": name}});
         assert_eq!(farm.save_settings(refused).await.0, 400, "{name}");
     }
 }
@@ -6182,4 +6226,659 @@ async fn an_older_run_has_no_app_and_no_setup_once_a_later_one_has_the_worktree(
     let (status, body) = farm.command("setup", &json!({})).await;
     assert_eq!(status, 409, "{body}");
     assert!(farm.setups().is_empty());
+}
+
+const COMMIT: &str =
+    "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m built";
+
+/// The dev's closed work item, whose pull request was merged with `head` as its last commit.
+fn merged(head: &str) -> Value {
+    let mut facts = facts(&[], &["kurokeita"]);
+    facts["state"] = "CLOSED".into();
+    facts["stateReason"] = "COMPLETED".into();
+    facts["closedByPullRequestsReferences"] = json!({"nodes": [
+        {"isDraft": false, "state": "MERGED", "url": PULL_REQUEST, "headRefOid": head}]});
+    facts
+}
+
+impl TriageFarm {
+    /// Its one run got done and pushed one commit. `entries` are project settings.
+    async fn drafted(entries: Value) -> TriageFarm {
+        let push = format!("git push -q -u origin {BRANCH}");
+        let stages = json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}});
+        let farm = TriageFarm::held(stages).await;
+        assert_eq!(farm.save_settings(entries).await.0, 200);
+        assert_eq!(farm.work().await.0, 200);
+        farm.until_run_is("finished").await;
+        let run_finished = farm.inbox_of(1).await.remove(0);
+        let dismiss = format!("/api/inbox/{}/dismiss", run_finished["id"]);
+        let answer = send(reqwest::Method::POST, &farm.host, &dismiss, &json!({})).await;
+        assert_eq!(answer.0, 200);
+        farm
+    }
+
+    fn head_commit(&self) -> String {
+        git(&self.worktree(), &["rev-parse", "HEAD"])
+    }
+
+    fn show(&self, facts: Value) {
+        let scenario = triage_scenario(facts, &[RELEASE], working(json!({})));
+        self.host.script(&scenario);
+    }
+
+    /// As GitHub does it: the default branch gets one new commit, and the pull request's own branch
+    /// goes. `stages` is for `working`.
+    fn squash_merge(&self, stages: Value) {
+        let head = self.head_commit();
+        let tree = format!("{head}^{{tree}}");
+        let clone = self.clone.path();
+        let squashed = git(
+            clone,
+            &["commit-tree", &tree, "-p", "HEAD", "-m", "squashed"],
+        );
+        let main = format!("{squashed}:refs/heads/main");
+        git(
+            clone,
+            &["push", "-q", "origin", &main, &format!(":{BRANCH}")],
+        );
+        let scenario = triage_scenario(merged(&head), &[], working(stages));
+        self.host.script(&scenario);
+    }
+}
+
+#[tokio::test]
+async fn a_squash_merge_takes_a_clean_worktree_and_its_branch_away_unasked() {
+    let farm = TriageFarm::drafted(json!({})).await;
+
+    farm.squash_merge(json!({}));
+
+    wait_for(|| !farm.worktree().exists()).await;
+    wait_for(|| !farm.has_branch(BRANCH)).await;
+    assert_eq!(farm.worktrees(), 0);
+    farm.inbox_of(0).await;
+}
+
+impl TriageFarm {
+    async fn tear_down(&self) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/teardown");
+        send(reqwest::Method::POST, &self.host, &path, &json!({})).await
+    }
+
+    async fn unsaved(&self) -> (u16, Value) {
+        let path = format!("/api/projects/1/work-items/{TRIAGED}/unsaved");
+        send(reqwest::Method::GET, &self.host, &path, &json!({})).await
+    }
+
+    /// Once the host is through with a poll of these facts: the second title comes a poll later.
+    async fn polled(&self, facts: &Value) {
+        for title in ["one poll", "one more"] {
+            let mut facts = facts.clone();
+            facts["title"] = title.into();
+            self.show(facts);
+            let shown = |poll: &Value| item(poll, TRIAGED).is_some_and(|w| w["title"] == title);
+            poll_until(&self.host, shown).await;
+        }
+    }
+
+    async fn teardown_notice(&self) -> Value {
+        let notice = self.inbox_of(1).await.remove(0);
+        assert_eq!(notice["reason"], "teardown due", "{notice}");
+        assert_eq!(notice["actions"], json!(["teardown"]));
+        assert_eq!(notice["workItem"], TRIAGED);
+        assert_eq!(notice["run"], Value::Null);
+        notice
+    }
+
+    fn restarted(mut self, scenario: Value) -> TriageFarm {
+        drop(self.host);
+        self.host = Host::start_with(self.data.path(), scenario);
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_merge_with_uncommitted_work_waits_for_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    std::fs::write(farm.worktree().join("notes.md"), "mine").unwrap();
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("?? notes.md"),
+        "{notice}"
+    );
+    assert!(farm.worktree().join("notes.md").exists());
+    let unsaved = json!({"uncommitted": ["?? notes.md"], "lost": [], "commits": []});
+    assert_eq!(farm.unsaved().await, (200, unsaved));
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+    wait_for(|| !farm.has_branch(BRANCH)).await;
+}
+
+#[tokio::test]
+async fn a_merge_that_misses_a_commit_waits_for_the_dev_and_the_branch_outlives_the_teardown() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let pushed = farm.head_commit();
+    git(
+        &farm.worktree(),
+        &["commit", "-q", "--allow-empty", "-m", "late"],
+    );
+    let late = farm.head_commit();
+
+    farm.show(merged(&pushed));
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("late") && !body.contains("built"), "{body}");
+    let (status, unsaved) = farm.unsaved().await;
+    assert_eq!((status, &unsaved["uncommitted"]), (200, &json!([])));
+    assert_eq!(unsaved["commits"].as_array().unwrap().len(), 1);
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+    let kept = git(farm.clone.path(), &["rev-parse", BRANCH]);
+    assert_eq!(kept, late);
+}
+
+#[tokio::test]
+async fn a_merge_is_raised_once_and_a_folder_deleted_by_hand_closes_its_notice() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let notes = farm.worktree().join("notes.md");
+    std::fs::write(&notes, "mine").unwrap();
+    farm.squash_merge(json!({}));
+    let notice = farm.teardown_notice().await;
+
+    // Clean now, but the merge has had its turn, before a restart and after.
+    std::fs::remove_file(&notes).unwrap();
+    let facts = merged(&farm.head_commit());
+    farm.polled(&facts).await;
+    let farm = farm.restarted(triage_scenario(facts.clone(), &[], json!({})));
+    farm.polled(&facts).await;
+    assert_eq!(farm.teardown_notice().await["id"], notice["id"]);
+    assert!(farm.worktree().exists());
+
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    farm.inbox_of(0).await;
+    let (status, body) = farm.tear_down().await;
+    assert_eq!(status, 404, "{body}");
+}
+
+#[tokio::test]
+async fn a_merge_first_seen_after_a_restart_still_tears_down() {
+    let farm = TriageFarm::drafted(json!({})).await;
+
+    let scenario = triage_scenario(merged(&farm.head_commit()), &[], json!({}));
+    let farm = farm.restarted(scenario);
+
+    wait_for(|| !farm.worktree().exists()).await;
+    wait_for(|| !farm.has_branch(BRANCH)).await;
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_work_item_that_ends_without_a_merge_keeps_its_worktree_and_says_so() {
+    let closed = |reason: &str| {
+        let mut facts = facts(&[], &["kurokeita"]);
+        facts["state"] = "CLOSED".into();
+        facts["stateReason"] = reason.into();
+        facts
+    };
+    let mut half_merged = merged("0123456789012345678901234567890123456789");
+    half_merged["closedByPullRequestsReferences"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"isDraft": false, "state": "CLOSED", "url": IN_ANOTHER_REPO, "headRefOid": ""}),
+        );
+    for ended in [closed("COMPLETED"), closed("NOT_PLANNED"), half_merged] {
+        let farm = TriageFarm::drafted(json!({})).await;
+        farm.show(ended.clone());
+
+        let notice = farm.teardown_notice().await;
+
+        assert!(farm.worktree().exists(), "{ended}");
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains("not seen every pull request"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn the_dev_tears_down_any_worktree_that_has_no_unfinished_run() {
+    let farm = TriageFarm::stopped().await;
+    let listed = |poll: &Value| poll["worktrees"][TRIAGED.to_string()].clone();
+    let idle = json!({"tearingDown": false});
+    assert_eq!(listed(&poll_until(&farm.host, |_| true).await), idle);
+    farm.host.script(&TriageFarm::held_scenario(
+        json!({"implement": {"until": "/never"}}),
+    ));
+    assert_eq!(farm.work().await.0, 200);
+    let (status, body) = farm.tear_down().await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(farm.command_of(2, "stop", &json!({})).await.0, 200);
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    poll_until(&farm.host, |poll| listed(poll) == Value::Null).await;
+    assert!(!farm.worktree().exists());
+    assert_eq!(farm.latest_run().await["port"], Value::Null);
+    assert!(farm.has_branch(BRANCH), "its commit is nowhere else");
+}
+
+#[tokio::test]
+async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
+    let farm = TriageFarm::stopped().await;
+    let cache = farm.worktree().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("entry"), "").unwrap();
+    let allow = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&cache, mode).unwrap();
+    };
+    allow(0o555);
+    assert_eq!(farm.tear_down().await.0, 200);
+    let notice = farm.teardown_notice().await;
+    allow(0o755);
+    assert!(
+        notice["body"].as_str().unwrap().contains("failed"),
+        "{notice}"
+    );
+    assert_eq!(farm.worktrees(), 0, "git has forgotten it");
+    assert!(cache.exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_commit_on_no_branch_counts_as_lost_with_the_worktree() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let commit = ["commit", "-q", "--allow-empty", "-m"];
+    git(
+        &farm.worktree(),
+        &[&commit[..], &["on the branch"]].concat(),
+    );
+    git(&farm.worktree(), &["checkout", "-q", "--detach"]);
+    git(&farm.worktree(), &[&commit[..], &["on no branch"]].concat());
+
+    let (status, unsaved) = farm.unsaved().await;
+
+    assert_eq!(status, 200, "{unsaved}");
+    let named = |list: &str, commit: &str| {
+        let list = unsaved[list].as_array().unwrap();
+        list.len() == 1 && list[0].as_str().unwrap().ends_with(commit)
+    };
+    assert!(named("lost", " on no branch"), "{unsaved}");
+    assert!(named("commits", " on the branch"), "{unsaved}");
+}
+
+/// A drafted run whose pushed branch has the submodule `library`.
+async fn drafted_with_a_submodule() -> TriageFarm {
+    let library = tempfile::tempdir().unwrap();
+    git(library.path(), &["init", "-q", "-b", "main"]);
+    git(library.path(), &COMMIT_IN_LIBRARY);
+    let farm = TriageFarm::drafted(json!({})).await;
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    let from = library.path().to_str().unwrap();
+    git(&farm.worktree(), &[&add[..], &[from, "library"]].concat());
+    git(&farm.worktree(), &["commit", "-q", "-m", "with a library"]);
+    git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+    farm
+}
+
+const COMMIT_IN_LIBRARY: [&str; 5] = ["commit", "-q", "--allow-empty", "-m", "only here"];
+
+fn commit_on_a_side_branch(library: &Path) {
+    git(library, &["checkout", "-q", "-b", "side"]);
+    git(library, &COMMIT_IN_LIBRARY);
+    git(library, &["checkout", "-q", "main"]);
+}
+
+#[tokio::test]
+async fn a_submodule_goes_with_a_clean_worktree() {
+    let farm = drafted_with_a_submodule().await;
+    farm.squash_merge(json!({}));
+    wait_for(|| !farm.worktree().exists()).await;
+    farm.inbox_of(0).await;
+}
+
+/// What `work` leaves in the submodule keeps the worktree, and the Notice names it as `named`.
+async fn a_submodule_keeps_its_worktree(work: impl Fn(&Path), named: &str) {
+    let farm = drafted_with_a_submodule().await;
+    work(&farm.worktree().join("library"));
+    farm.squash_merge(json!({}));
+    let notice = farm.teardown_notice().await;
+    assert!(notice["body"].as_str().unwrap().contains(named), "{notice}");
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_submodule_with_a_commit_of_its_own_keeps_the_worktree() {
+    a_submodule_keeps_its_worktree(commit_on_a_side_branch, "only here").await;
+}
+
+#[tokio::test]
+async fn a_commit_in_a_submodule_that_is_not_checked_out_keeps_the_worktree() {
+    let work = |library: &Path| {
+        commit_on_a_side_branch(library);
+        let worktree = library.parent().unwrap();
+        git(worktree, &["submodule", "--quiet", "deinit", "library"]);
+    };
+    a_submodule_keeps_its_worktree(work, "only here").await;
+}
+
+#[tokio::test]
+async fn a_stash_in_a_submodule_keeps_the_worktree() {
+    let work = |library: &Path| {
+        std::fs::write(library.join("notes.md"), "mine").unwrap();
+        git(library, &["stash", "-q", "--include-untracked"]);
+    };
+    a_submodule_keeps_its_worktree(work, "WIP on main").await;
+}
+
+#[tokio::test]
+async fn a_file_that_git_settings_hide_in_a_submodule_keeps_the_worktree() {
+    let work = |library: &Path| {
+        let worktree = library.parent().unwrap();
+        git(worktree, &["mv", "library", "a|w b;$(c)"]);
+        let library = worktree.join("a|w b;$(c)");
+        git(&library, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(library.join("møte.md"), "mine").unwrap();
+    };
+    a_submodule_keeps_its_worktree(work, "a|w b;$(c): ?? møte.md").await;
+}
+
+#[tokio::test]
+async fn an_app_that_outlives_the_teardown_is_named_by_its_port() {
+    let farm = TriageFarm::stopped().await;
+    let port = farm.latest_run().await["port"].as_u64().unwrap();
+    let app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    let notice = farm.inbox_of(1).await.remove(0);
+    drop(app);
+    assert!(!farm.worktree().exists());
+    assert_eq!(
+        (&notice["reason"], &notice["actions"], &notice["workItem"]),
+        (&json!("port in use"), &json!(["dismiss"]), &json!(TRIAGED))
+    );
+    assert!(
+        notice["body"].as_str().unwrap().contains(&port.to_string()),
+        "{notice}"
+    );
+    let dismiss = format!("/api/inbox/{}/dismiss", notice["id"]);
+    let answer = send(reqwest::Method::POST, &farm.host, &dismiss, &json!({})).await;
+    assert_eq!(answer.0, 200);
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn an_app_that_outlives_the_teardown_is_named_after_a_new_run_too() {
+    let farm = TriageFarm::stopped().await;
+    let port = farm.latest_run().await["port"].as_u64().unwrap();
+    let _app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
+    assert_eq!(farm.tear_down().await.0, 200);
+    let torn_down = |poll: &Value| poll["worktrees"] == json!({});
+    poll_until(&farm.host, torn_down).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    let named = |s: &Value| {
+        let inbox = s["inbox"].as_array().unwrap();
+        inbox.iter().any(|entry| entry["reason"] == "port in use")
+    };
+    snapshot_until(&farm.host, named).await;
+}
+
+#[tokio::test]
+async fn an_open_page_hears_of_a_worktree_that_was_deleted_by_hand() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut page = EventStream::open(&farm.host).await;
+
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+
+    page.find(|name, data| {
+        let snapshot: Value = serde_json::from_str(data).unwrap_or_default();
+        let is_gone = snapshot["farm"]["polls"]["1"]["worktrees"] == json!({});
+        (name == "snapshot" && is_gone).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_remote_that_never_answers_leaves_the_worktree_to_the_dev() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let silent = "sleep 25; git-upload-pack";
+    let clone = farm.clone.path();
+    git(clone, &["config", "remote.origin.uploadpack", silent]);
+
+    farm.show(merged(&farm.head_commit()));
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("took longer than"), "{body}");
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_pull_request_that_was_closed_before_a_run_and_merged_after_it_ends_the_worktree() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut closed = facts(&[], &["kurokeita"]);
+    closed["closedByPullRequestsReferences"] = json!({"nodes": [
+        {"isDraft": false, "state": "CLOSED", "url": PULL_REQUEST, "headRefOid": ""}]});
+    farm.show(closed);
+    farm.work_again().await;
+
+    farm.squash_merge(json!({}));
+
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+#[tokio::test]
+async fn an_old_merge_does_not_end_the_worktree_of_a_later_run() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut reopened = merged(&farm.head_commit());
+    reopened["state"] = "OPEN".into();
+    std::fs::write(farm.worktree().join("notes.md"), "mine").unwrap();
+    farm.show(reopened.clone());
+    farm.teardown_notice().await;
+    std::fs::remove_file(farm.worktree().join("notes.md")).unwrap();
+
+    farm.work_again().await;
+    let run_finished = farm.inbox_of(1).await.remove(0);
+    assert_eq!(run_finished["reason"], "run finished");
+
+    farm.polled(&reopened).await;
+    assert!(farm.worktree().exists());
+    assert_eq!(farm.inbox_of(1).await[0]["id"], run_finished["id"]);
+}
+
+fn teardown_script(text: &str) -> Value {
+    json!({ "worktreeTeardown": script_running(text) })
+}
+
+#[tokio::test]
+async fn a_failed_teardown_script_shows_its_error_and_runs_again_on_the_devs_click() {
+    let fails = "echo \"no database behind $WORKTREE_PORT\"; exit 3";
+    let farm = TriageFarm::drafted(teardown_script(fails)).await;
+    let port = farm.host.calls("claude")[0]["port"].clone();
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    let error = format!("no database behind {}", port.as_str().unwrap());
+    assert!(
+        notice["body"].as_str().unwrap().contains(&error),
+        "{notice}"
+    );
+    assert!(farm.worktree().exists());
+
+    let stays = farm.save_settings(teardown_script("true")).await;
+    assert_eq!(stays.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    let still_there = |s: &Value| {
+        let body = s["inbox"][0]["body"].as_str();
+        body.is_some_and(|b| b.contains("ended well") && b.contains("still there"))
+    };
+    snapshot_until(&farm.host, still_there).await;
+
+    let removes = farm.save_settings(teardown_script("rm -rf \"$PWD\"")).await;
+    assert_eq!(removes.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+    assert!(farm.has_branch(BRANCH), "the script decides what goes");
+    assert_eq!(farm.host.calls("claude").len(), STAGES.len());
+    let run = farm.latest_run().await;
+    assert_eq!(
+        (&run["state"], &run["stage"]),
+        (&json!("finished"), &json!("summary"))
+    );
+    assert_eq!(
+        run["stages"][5],
+        json!({"stage": "teardown", "agents": [8]}),
+        "{run}"
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_teardown_script_leaves_the_notice() {
+    let farm = TriageFarm::drafted(teardown_script("sleep 60")).await;
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.until_run_is_at("running", "teardown").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    let (status, body) = farm.work().await;
+    assert_eq!(status, 409, "{body}");
+
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("You stopped"),
+        "{notice}"
+    );
+    farm.until_run_is_at("finished", "summary").await;
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_merge_does_not_repeat_a_teardown_that_failed_on_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let ran = farm.fake_file("ran");
+    let fails = teardown_script(&format!("echo once >> '{ran}'; exit 1"));
+    assert_eq!(farm.save_settings(fails).await.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    let failed = farm.teardown_notice().await;
+
+    farm.polled(&merged(&farm.head_commit())).await;
+    let idle = |poll: &Value| poll["worktrees"]["41"] == json!({"tearingDown": false});
+    poll_until(&farm.host, idle).await;
+
+    assert_eq!(farm.teardown_notice().await["id"], failed["id"]);
+    assert_eq!(std::fs::read_to_string(ran).unwrap(), "once\n");
+}
+
+#[tokio::test]
+async fn a_restart_ends_the_teardown_script_that_was_under_way() {
+    let slow = "sleep 1; echo $$ > script.pid; sleep 20; rm -rf \"$PWD\"";
+    let farm = TriageFarm::drafted(teardown_script(slow)).await;
+    assert_eq!(farm.tear_down().await.0, 200);
+    let pid = || std::fs::read_to_string(farm.worktree().join("script.pid")).unwrap_or_default();
+    wait_for(|| pid().ends_with('\n')).await;
+    let pid = pid().trim().to_string();
+    let runs = || {
+        let signal = Command::new("kill").args(["-0", &pid]).output();
+        signal.unwrap().status.success()
+    };
+    assert!(runs());
+
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+    wait_for(|| !runs()).await;
+    assert!(farm.worktree().exists());
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("restarted"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_after_a_failed_teardown_sets_its_worktree_up_again() {
+    let farm = TriageFarm::stopped().await;
+    let entries = json!({
+        "worktreeSetup": script_running(SETUP),
+        "worktreeTeardown": script_running("exit 1"),
+    });
+    assert_eq!(farm.save_settings(entries).await.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.teardown_notice().await;
+
+    let run = farm.work_again().await;
+
+    assert_eq!(run["stages"][0]["stage"], "setup");
+    assert_eq!(farm.setups().len(), 2);
+}
+
+#[tokio::test]
+async fn a_teardown_skill_runs_unasked_on_a_farmhand_of_the_doing_group() {
+    let skill = json!({"worktreeTeardown": {"kind": "skill", "name": SETUP_SKILL}});
+    let farm = TriageFarm::drafted(skill).await;
+    let clone = farm.clone.path().display().to_string();
+    let go = farm.fake_file("go");
+    let remove = format!("git -C '{clone}' worktree remove \"$PWD\"");
+
+    farm.squash_merge(json!({"teardown": {"until": go, "run": remove}}));
+
+    farm.until_run_is_at("running", "teardown").await;
+    let busy = busy_farmhands(&farm.host).await;
+    assert_eq!(busy.as_array().unwrap().len(), 1, "{busy}");
+    assert_eq!(busy[0]["workItem"], TRIAGED);
+    wait_for(|| farm.prompts().len() == 6).await;
+    let agent = &farm.host.calls("claude")[5];
+    assert_eq!(option_value(agent, "--model"), Some("sonnet"));
+    assert!(is_denied(agent, &format!("git push origin {BRANCH}")));
+    let prompt = &farm.prompts()[5];
+    let opening = format!("/{SETUP_SKILL} Tear down this worktree");
+    assert!(prompt.starts_with(&opening), "{prompt}");
+    let worktree = farm.worktree().canonicalize().unwrap();
+    assert!(prompt.contains(&*worktree.to_string_lossy()), "{prompt}");
+    assert!(prompt.contains(&clone), "{prompt}");
+
+    std::fs::write(farm.fake_file("go"), "").unwrap();
+    wait_for(|| !farm.worktree().exists()).await;
+    farm.until_run_is_at("finished", "summary").await;
+    assert_eq!(busy_farmhands(&farm.host).await, json!([]));
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_teardown_skill_without_a_free_farmhand_waits_in_the_inbox() {
+    let skill = json!({"worktreeTeardown": {"kind": "skill", "name": SETUP_SKILL}});
+    let farm = TriageFarm::drafted(skill).await;
+    farm.host
+        .script(&claimed_with_items(json!({"until": "/never"}), 100..112));
+    for number in 100..112 {
+        assert_eq!(farm.plant_item(number).await.0, 200);
+    }
+    // Each has read its scenario by then, so the next one ends none of them.
+    wait_for(|| farm.prompts().len() == STAGES.len() + 12).await;
+    let (status, body) = farm.tear_down().await;
+    let all_busy = "all 12 farmhands are busy";
+    assert_eq!((status, body), (409, json!({ "error": all_busy })));
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains(all_busy),
+        "{notice}"
+    );
+    assert!(farm.worktree().exists());
 }

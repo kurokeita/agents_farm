@@ -31,9 +31,14 @@ export function FeedbackBox({
 	const [error, setError] = useState<string>();
 	const unreadLabel = useId();
 	const blocked = busy || !draft.trim();
-	/** These read no feedback, so it waits as on a paused run. */
+	/** These read no feedback, so it waits as on a paused run. After a teardown nothing reads it. */
 	const readsNone = ["setup", "review", "judge"].includes(run.stage);
-	const state = run.state === "running" && readsNone ? "paused" : run.state;
+	const state =
+		run.stage === "teardown"
+			? "finished"
+			: run.state === "running" && readsNone
+				? "paused"
+				: run.state;
 
 	async function send(now: boolean) {
 		if (blocked) return;
