@@ -2221,6 +2221,11 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - It is outside the gate, because it needs logins and costs tokens.
 - **Unverified facts become live cases.** Each fact this spec marks unverified that the live suite can reach becomes a live-suite case, written when the code that leans on it is built. See Unverified facts for the full list.
 - **All live cases must pass once before v1 is released.**
+- The cases are Rust unit tests with an ignore mark, inside the crate, so they call the host's own functions and send what the factory sends. The gate compiles them and never runs one.
+- The addresses and numbers of the scratch sources come from the dev's environment. The cases of a missing one are skipped, and the output says so. A case that has to pass on Linux too says so when it runs elsewhere.
+- Every case takes back its own tracker writes, also when it fails. No case merges, publishes or closes anything, or deletes a branch, so a fact that needs that has no case.
+- Claude cases use Haiku for facts about the protocol and Sonnet for facts about what an agent does. The suite prints the tokens it used.
+- A refreshed fixture replaces the committed one only after a check finds no home path, email address, other organization or private name in it.
 - A fact that is not about a real CLI goes to the level that can test it: a git fact to the real-git tests, a frontend fact to the browser suite.
 - The live suite holds the real CLI's side of app survival: that a background process left by a Bash tool call of the real CLI outlives the agent on Linux, after a terminal hangup and after a graceful exit, and that the CLI still runs each Bash tool call in its own process group.
 

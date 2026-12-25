@@ -286,6 +286,7 @@ pub fn parse(line: &[u8]) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::recording::seen;
     use serde_json::json;
 
     const RECORDED: &str = include_str!("../fakes/fixtures/claude-triage.jsonl");
@@ -308,28 +309,8 @@ mod tests {
 
     #[test]
     fn a_recorded_run_yields_its_calls_answers_and_outcome_in_order() {
-        let mut seen = Vec::new();
-        for line in RECORDED.lines() {
-            match parse(line.as_bytes()) {
-                Line::Init { skills } => seen.push(format!("loaded {}", skills.join(", "))),
-                Line::Events(events) | Line::Read { events, .. } => {
-                    seen.extend(events.into_iter().filter_map(|e| match e {
-                        Event::Message { role, .. } => Some(format!("{role} message")),
-                        Event::ToolCall { name, .. } => Some(format!("call {name}")),
-                        Event::ToolResult { error, .. } => Some(format!("result, error {error}")),
-                        _ => None,
-                    }))
-                }
-                Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
-                Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
-                Line::AskingCanceled => seen.push("canceled".into()),
-                Line::Result(outcome) => {
-                    seen.push(format!("{:?}", outcome.unwrap().unwrap().status));
-                }
-            }
-        }
         assert_eq!(
-            seen,
+            seen(RECORDED),
             [
                 "loaded mattpocock-skills:triage, mattpocock-skills:implement, simplify, code-review",
                 "user message",

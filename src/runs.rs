@@ -33,6 +33,9 @@ use crate::work_items::{State as LocalState, WorkItem};
 
 pub mod teardown;
 
+/// The prompt of an agent that goes on in the session of the one before.
+pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
+
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1662,7 +1665,7 @@ pub async fn retry(
         let mut prompt = if let Some(unread) = again.unread {
             unread
         } else if again.resume {
-            "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.".into()
+            CONTINUE.into()
         } else {
             let ended = state.outcome_of(id, before.agents[again.place].id);
             stage_prompt(&state, &run, again.place) + &stages::retry(ended)

@@ -17,6 +17,9 @@ use crate::run_settings::Group;
 use crate::stages::Stage;
 use crate::stream::{Asking, Event, Line, Outcome, Status, parse};
 
+#[cfg(test)]
+mod live;
+
 /// One entry per action of the spec's deny list. Rules match command text: a guard rail, not a boundary.
 // A rule that ends in `:*` is a literal prefix to the CLI, so a colon in the middle takes `:**`.
 // shortcut: no rule sees a heredoc or a file, so a REST body is checked only in the here-string that
