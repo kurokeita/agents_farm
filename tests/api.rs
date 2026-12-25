@@ -2104,8 +2104,9 @@ async fn an_open_question_is_stored_but_cannot_be_answered_after_a_restart() {
     drop(farm.host);
     let restarted = Host::start(farm.data.path());
 
+    // The restarted host has no scripted tracker, so a notice about its poll can follow the question.
     let snapshot = snapshot_until(&restarted, |_| true).await;
-    assert_eq!(snapshot["inbox"], json!(entries));
+    assert_eq!(snapshot["inbox"][0], entries[0]);
     assert_eq!(answer(&restarted, &entries[0], &["One"]).await, 409);
 }
 
