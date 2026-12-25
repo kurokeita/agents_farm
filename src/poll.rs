@@ -612,16 +612,19 @@ impl Repo {
         issue_comments(&out).map_err(|e| format!("unexpected comments output: {e}"))
     }
 
+    /// Each write counts before its answer: one that fails can have gone through all the same.
     async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {
         if item.owner == Owner::Unassigned {
             let claim = ["--add-assignee", "@me"];
+            written.claimed = true;
             written.claimed = self.edit(item.number, &claim).await?;
         }
         let ready_tags = item.ready_tags();
         if !ready_tags.is_empty() {
             let untag = ["--remove-label", &ready_tags.join(",")];
-            if self.edit(item.number, &untag).await? {
-                written.untagged = ready_tags.into_iter().map(String::from).collect();
+            written.untagged = ready_tags.into_iter().map(String::from).collect();
+            if !self.edit(item.number, &untag).await? {
+                written.untagged.clear();
             }
         }
         Ok(())

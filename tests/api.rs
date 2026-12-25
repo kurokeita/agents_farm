@@ -3005,12 +3005,16 @@ async fn the_agent_gets_the_spec_s_command_and_prompt() {
 }
 
 #[tokio::test]
-async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
+async fn a_failed_run_start_write_starts_no_run_and_is_undone_since_it_can_have_gone_through() {
+    let (untag, retag) = (
+        "--remove-label ready-for-human",
+        "--add-label ready-for-human",
+    );
     for (writes, attempted) in [
-        (vec![], vec![CLAIM]),
+        (vec![RELEASE], vec![CLAIM, RELEASE]),
         (
-            vec![CLAIM, RELEASE],
-            vec![CLAIM, "--remove-label ready-for-human", RELEASE],
+            vec![CLAIM, RELEASE, retag],
+            vec![CLAIM, untag, RELEASE, retag],
         ),
     ] {
         let seed = facts(&["ready-for-human"], &[]);
@@ -3026,6 +3030,27 @@ async fn a_failed_run_start_write_starts_no_run_and_undoes_the_claim() {
         assert_eq!(busy_farmhands(&farm.host).await, json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(farm.host.calls("claude").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_run_start_write_that_lands_and_never_answers_is_taken_back() {
+    for (hanging, attempted) in [
+        ("--add-assignee", vec![CLAIM, RELEASE]),
+        ("--remove-label", vec![CLAIM, UNREADY, RELEASE, RETAG]),
+    ] {
+        let seed = facts(&["ready-for-agent"], &[]);
+        let scenario = triage_scenario(seed, &START_WRITES, json!({}));
+        let mut farm = TriageFarm::start(&scenario).await;
+        farm.kill_the_factory();
+        farm.host = Host::start_with_env(farm.data.path(), scenario, &[TRACKER_TIMEOUT]);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        farm.host.hang_after("gh", hanging);
+
+        let answer = farm.start_run("work", &run_settings()).await;
+
+        assert_eq!(answer, (502, json!({ "error": TIMED_OUT })));
+        assert_eq!(farm.host.tracker_writes(), attempted);
     }
 }
 
@@ -3805,8 +3830,11 @@ async fn a_run_start_refuses_settings_that_cannot_be_and_writes_nothing() {
 #[tokio::test]
 async fn a_failed_write_at_a_working_run_s_start_leaves_nothing_behind() {
     for (writes, attempted) in [
-        (vec![], vec![CLAIM]),
-        (vec![CLAIM, RELEASE], vec![CLAIM, UNREADY, RELEASE]),
+        (vec![RELEASE], vec![CLAIM, RELEASE]),
+        (
+            vec![CLAIM, RELEASE, RETAG],
+            vec![CLAIM, UNREADY, RELEASE, RETAG],
+        ),
     ] {
         let seed = facts(&["ready-for-agent"], &[]);
         let scenario = triage_scenario(seed, &writes, working(json!({})));

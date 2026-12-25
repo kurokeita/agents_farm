@@ -428,6 +428,7 @@ Side effects the factory must expect:
 - `gh label create "<name>"` creates a label and fails when it exists. With `--force` it changes the color and description of an existing one, so the host never uses that.
 - Adding a label that the repo lacks fails. `gh issue edit` sends the added labels, the removed labels and the assignees as separate API calls at the same time, so with several flags it can half succeed. Both were read in the source of `gh` 2.108.0 on 2026-12-23. The host therefore gives each `gh issue edit` one flag.
 - The factory creates a triage label the repo lacks the first time a command sets it, then sets it. Nobody creates the labels ahead of time.
+- A write that fails can have gone through. So when a run start fails, the host takes back the failed write too: it unassigns the dev and adds the ready tags again. `gh` does not refuse to remove an assignee who is not there or to add a label that is already there, read in the same source on 2026-12-26. **Unverified:** that GitHub itself accepts both.
 - There is no atomic claim. GitHub has no compare-and-set for assignees or labels, and conditional requests are not supported for writes.
 - GitHub asks for at least one second between mutating requests.
 
