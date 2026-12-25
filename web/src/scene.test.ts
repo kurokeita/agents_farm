@@ -107,6 +107,34 @@ test("the sign of a seed that is torn down says whether the teardown waits or ru
 	]);
 });
 
+test("the plot of a work item that someone else took says that it is read-only", () => {
+	const idle = { tearingDown: false, waiting: false };
+	const theirs = (number: number, state: WorkItem["state"]) => ({
+		...workItem(number, state),
+		owner: "other" as const,
+	});
+	const views = plotViews(
+		{
+			status: "ok",
+			plots: [5, 6, 7],
+			runs: {},
+			worktrees: { "5": idle, "6": idle, "7": { ...idle, tearingDown: true } },
+			removalBlockers: [],
+			workItems: [
+				theirs(5, "working"),
+				theirs(6, "needs-info"),
+				theirs(7, "new"),
+			],
+		},
+		[],
+	);
+	expect(views).toMatchObject([
+		{ step: "verify", title: "#5 Item 5", state: "Working · read-only" },
+		{ step: null, title: "#6 Item 6", state: "Read-only" },
+		{ step: null, title: "#7 Item 7", state: "Being torn down" },
+	]);
+});
+
 test("each plot shows the growth step and the sign of its own work item", () => {
 	const views = plotViews(
 		{

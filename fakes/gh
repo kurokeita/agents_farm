@@ -2,7 +2,8 @@
 // Fake `gh`. Put it first on PATH and point AGENTS_FARM_FAKE_SCENARIO at a JSON file:
 //   {"gh": [{"args": ["repo", "view", "a/b"], "stdout": "{}", "stderr": "", "exit": 0}]}
 // A call replays the first entry whose args equal its own, exactly. Any other call exits 99.
-// "until": "/path/to/file" in an entry holds its answer back until that file exists.
+// "until": "/path/to/file" in an entry holds its answer back until that file exists, and
+// makes "/path/to/file.asked" first.
 // Every `gh issue edit`, `gh label create`, `gh pr create`, `gh pr ready` and `gh pr comment` also lands
 // in calls.jsonl beside the scenario, so a test can read the writes.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -21,6 +22,7 @@ if (!hit) {
 	process.stderr.write(`fake gh: unscripted call: gh ${argv.join(" ")}\n`);
 	process.exit(99);
 }
+if (hit.until) appendFileSync(`${hit.until}.asked`, "");
 // It gives up after a minute, since nobody ends the one of a factory that was killed.
 for (let tries = 0; hit.until && !existsSync(hit.until) && tries < 3000; tries++) await sleep(20);
 process.stdout.write(hit.stdout ?? "");

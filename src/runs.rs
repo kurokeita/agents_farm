@@ -33,9 +33,10 @@ use crate::stages::{self, Reworking, Stage, Subject, Work};
 use crate::stream::{CriterionResult, Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
-use crate::work_items::{Owner, State as LocalState, WorkItem};
+use crate::work_items::{Edit, READY_FOR_HUMAN, State as LocalState, WorkItem};
 
 pub mod clip;
+pub mod outside;
 pub mod restart;
 pub mod rework;
 pub mod teardown;
@@ -68,6 +69,8 @@ pub const TABLES: &str = "
         begun TEXT,
         teardown_asked INTEGER,
         clip TEXT,
+        seen_not_for_human INTEGER,
+        stopped_by TEXT,
         rework TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
@@ -255,9 +258,16 @@ impl Run {
     }
 }
 
-/// The dev's Pause or Stop of a run with a live agent.
+#[derive(Clone)]
+enum Stop {
+    ByDev,
+    Outside(Edit),
+}
+
+/// A Pause or a Stop of a run with a live agent.
 pub struct Halt {
-    stop: bool,
+    /// `None` is a Pause.
+    stop: Option<Stop>,
     /// Gets the result once every agent has ended and the run is stored.
     done: oneshot::Sender<Result<(), String>>,
 }
@@ -407,6 +417,7 @@ impl AppState {
         run: &Run,
         note: &str,
     ) -> Result<oneshot::Receiver<Farmhand>, Failure> {
+        self.check_not_others(run.project.id, run.number)?;
         // Held to the end, so that a Pause or a Stop finds the run in the line or not waiting at all.
         let _planting = self.planting.lock().unwrap();
         if let Some(chore) = self.chores.lock().unwrap().get(&run.of()) {
@@ -455,6 +466,7 @@ impl AppState {
     /// Turns `run` into its new setup, with what ends that one early.
     fn start_setup(self: &Arc<Self>, run: &mut Run) -> Result<OwnChore, Failure> {
         let refused = |message: &str| refuse(StatusCode::CONFLICT, message);
+        self.check_not_others(run.project.id, run.number)?;
         if run.port.is_none() || run.project.settings.worktree_setup.is_none() {
             return Err(refused("The worktree of this run has no setup"));
         }
@@ -704,7 +716,7 @@ impl AppState {
     fn add_run(
         &self,
         project: &Project,
-        work_item: i64,
+        item: &WorkItem,
         start: &Start,
         work: Option<&(String, i64)>,
         claimed: bool,
@@ -721,11 +733,12 @@ impl AppState {
         tx.execute("DELETE FROM runs WHERE id = ?1", [waited])?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
-                branch, settings, planted, clone_path, repo_url, run_settings, port, id, rework)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                branch, settings, planted, clone_path, repo_url, run_settings, port, id,
+                seen_not_for_human, rework)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project.id,
-                work_item,
+                item.number,
                 stage.name(),
                 claimed,
                 project.tracker_url,
@@ -737,6 +750,7 @@ impl AppState {
                 json!(settings).to_string(),
                 work.map(|(_, port)| port),
                 waited,
+                !item.has_label(READY_FOR_HUMAN),
                 rework.as_ref().map(|rework| json!(rework).to_string()),
             ],
         )?;
@@ -1039,12 +1053,12 @@ impl AppState {
         Ok(())
     }
 
-    /// `state` is stopped or finished. `summary` goes to the dev as a Notice.
+    /// `state` is stopped or finished. `notice` is its reason and body.
     fn end_run(
         self: &Arc<Self>,
         run: &Run,
         state: &str,
-        summary: Option<&str>,
+        notice: Option<(&str, &str)>,
     ) -> rusqlite::Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -1054,9 +1068,9 @@ impl AppState {
             params![state, run.id],
         )?;
         inbox::delete_notices_of(&tx, run.id)?;
-        if let Some(summary) = summary {
+        if let Some((reason, body)) = notice {
             let asker = run.asker(run.agents[0].id);
-            inbox::insert_notice(&tx, &asker, RUN_FINISHED, summary)?;
+            inbox::insert_notice(&tx, &asker, reason, body)?;
         }
         tx.commit()?;
         drop(db);
@@ -1393,11 +1407,13 @@ async fn prepare_run(
             Some(item) if item.can_start(stage) && (!reworks || item.threads.is_some()) => {
                 return Ok(item);
             }
-            Some(item) if item.is_done() => ": it is done",
-            Some(item) if item.owner == Owner::Other => ": it is assigned to someone else",
-            Some(_) if reworks => ": it has no open pull request of a factory run",
-            Some(_) => " in its present state",
-            None => ": it is no longer on the board",
+            Some(item) if item.is_done() => ": it is done".into(),
+            Some(item) => match item.taken_by() {
+                Some(other) => format!(": it is assigned to {other}"),
+                None if reworks => ": it has no open pull request of a factory run".into(),
+                None => " in its present state".into(),
+            },
+            None => ": it is no longer on the board".into(),
         };
         let done = match stage {
             Stage::Triage => "triaged",
@@ -1498,7 +1514,7 @@ async fn prepare_run(
         let id = state
             .add_run(
                 &project,
-                number,
+                &item,
                 &start,
                 work.as_ref(),
                 begun.written.claimed,
@@ -1742,7 +1758,7 @@ async fn run_stages(
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        if outcome.status != Status::Done || halts.iter().any(|h| h.stop) {
+        if outcome.status != Status::Done || stop_in(&halts).is_some() {
             break outcome;
         }
         let next = match next_stage(&state, &run).await {
@@ -1770,14 +1786,13 @@ async fn run_stages(
     while let Ok(halt) = commands.try_recv() {
         halts.push(halt);
     }
-    let stopped = halts.iter().any(|h| h.stop);
     let ended_badly = matches!(
         outcome.status,
         Status::Failed | Status::Blocked | Status::MissingSkill
     );
     let notice = ended_badly.then_some((outcome.status.name(), outcome.summary.as_str()));
-    let result = if stopped {
-        stop_run(&state, &run, notice).await
+    let result = if let Some(stop) = stop_in(&halts) {
+        stop_run(&state, &run, stop, notice).await
     } else if outcome.status == Status::Done {
         // A stage that got done before the dev's Pause reached it goes on.
         finish(&state, &run, &outcome).await
@@ -1794,12 +1809,18 @@ async fn run_stages(
     }
 }
 
+/// An outside edit wins over the dev's own Stop: only that one leaves the tracker alone.
+fn stop_in(halts: &[Halt]) -> Option<&Stop> {
+    let stops = halts.iter().filter_map(|h| h.stop.as_ref());
+    stops.max_by_key(|stop| matches!(stop, Stop::Outside(_)))
+}
+
 /// Ends a run whose last stage got done.
 async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(), String> {
-    let stored = match wind_up(state, run, false).await {
+    let stored = match wind_up(state, run, None).await {
         Ok(()) => {
-            let summary = run.branch.is_some().then_some(&*outcome.summary);
-            state.end_run(run, "finished", summary)
+            let notice = (RUN_FINISHED, &*outcome.summary);
+            state.end_run(run, "finished", run.branch.is_some().then_some(notice))
         }
         Err(e) => {
             let summary = &outcome.summary;
@@ -1822,22 +1843,29 @@ async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(
 async fn stop_run(
     state: &Arc<AppState>,
     run: &Run,
+    stop: &Stop,
     notice: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    let ended = wind_up(state, run, true).await;
-    let stored = match &ended {
-        Ok(()) => state.end_run(run, "stopped", None),
-        Err(_) => state.pause_run(run, notice),
+    let ended = wind_up(state, run, Some(stop)).await;
+    let stored = match (&ended, stop) {
+        (Ok(()), Stop::ByDev) => state.end_run(run, "stopped", None),
+        (Ok(()), Stop::Outside(edit)) => state.end_outside(run, edit),
+        (Err(_), _) => state.pause_run(run, notice),
     };
     stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))?;
     ended
 }
 
-/// Releases the claim of a stopped run, and of a triage that left no ready tag. Only the worktree
-/// of a triage run goes: any other holds the run's work.
-async fn wind_up(state: &AppState, run: &Run, stopped: bool) -> Result<(), String> {
+/// Releases the claim of a run that the dev stopped, and of a triage that left no ready tag. Only
+/// the worktree of a triage run goes: any other holds the run's work.
+async fn wind_up(state: &AppState, run: &Run, stop: Option<&Stop>) -> Result<(), String> {
     let triaged = run.stage == Stage::Triage;
-    let release = run.claimed && (stopped || triaged && !has_ready_tag(run).await?);
+    let release = run.claimed
+        && match stop {
+            None => triaged && !has_ready_tag(run).await?,
+            Some(Stop::ByDev) => true,
+            Some(Stop::Outside(_)) => false,
+        };
     if release {
         run.tracker.release(run.number).await?;
     }
@@ -1859,7 +1887,7 @@ async fn has_ready_tag(run: &Run) -> Result<bool, String> {
 }
 
 /// Ends the live agents of a run and waits until the run is stored. `None` when no agent is live.
-async fn halt(state: &AppState, run: i64, stop: bool) -> Option<Result<(), String>> {
+async fn halt(state: &AppState, run: i64, stop: Option<Stop>) -> Option<Result<(), String>> {
     let (done, ended) = oneshot::channel();
     // Sent under the lock, so the run's task finds it if it has just taken its own entry away.
     let _ = state
@@ -1905,7 +1933,7 @@ pub async fn pause(
         poll::refresh(&state, run.project.id);
         return Ok(Json(json!({})));
     }
-    ended(halt(&state, id, false).await.ok_or_else(not_now)?)
+    ended(halt(&state, id, None).await.ok_or_else(not_now)?)
 }
 
 pub async fn stop(
@@ -1914,7 +1942,11 @@ pub async fn stop(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    if let Some(result) = halt(&state, id, true).await {
+    end_early(state, id, Stop::ByDev).await
+}
+
+async fn end_early(state: Arc<AppState>, id: i64, stop: Stop) -> Result<Json<Value>, Failure> {
+    if let Some(result) = halt(&state, id, Some(stop.clone())).await {
         return ended(result);
     }
     // A task of its own: a closed browser tab must not cut the undo of its start in half.
@@ -1937,7 +1969,7 @@ pub async fn stop(
     // A task of its own: a closed browser tab must not cut the claim release in half.
     let stopping = tokio::spawn(async move {
         // A run that ended badly has its Notice already.
-        let result = stop_run(&state, &run, None).await;
+        let result = stop_run(&state, &run, &stop, None).await;
         poll::refresh(&state, run.project.id);
         result
     });
@@ -2060,10 +2092,11 @@ async fn run_setup_again(state: Arc<AppState>, setup: Run, own: OwnChore) {
         }
     }
     // A Stop is for the run too, as long as that one is not over.
-    let stops = halts.iter().any(|h| h.stop)
-        && take_paused(&state.db.lock().unwrap(), setup.id).unwrap_or(false);
-    let result = if stops && let Some(run) = state.run(setup.id) {
-        stop_run(&state, &run, None).await
+    let result = if let Some(stop) = stop_in(&halts)
+        && take_paused(&state.db.lock().unwrap(), setup.id).unwrap_or(false)
+        && let Some(run) = state.run(setup.id)
+    {
+        stop_run(&state, &run, stop, None).await
     } else {
         Ok(())
     };

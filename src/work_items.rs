@@ -203,6 +203,8 @@ pub struct WorkItem {
     state: State,
     /// As the tracker reports it, whatever the tags say.
     in_progress: bool,
+    #[serde(skip)]
+    category: Category,
     pub owner: Owner,
     agent_active: bool,
     pending: bool,
@@ -260,6 +262,14 @@ pub struct ClosedPullRequest {
     pub merged: Option<String>,
 }
 
+/// A change in the tracker after which a run of the work item makes no sense.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Edit {
+    pub what: String,
+    /// The work item is Done or Hidden now.
+    pub is_over: bool,
+}
+
 /// What a write to an Azure DevOps work item has to know.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Place {
@@ -315,6 +325,35 @@ impl WorkItem {
 
     pub fn is_done(&self) -> bool {
         self.state == State::Done
+    }
+
+    /// Who has it, when that is not the dev.
+    pub fn taken_by(&self) -> Option<String> {
+        (self.owner == Owner::Other).then(|| self.assignees.join(", "))
+    }
+
+    /// A triage run sets the triage tags itself, so none of them ends it. `was_for_human` is whether
+    /// `ready-for-human` was there when the run started.
+    pub fn edit_that_ends_a_run(&self, triages: bool, was_for_human: bool) -> Option<Edit> {
+        let over = match self.category {
+            Category::Completed => Some("It is done."),
+            Category::Removed => Some("It was closed without being done."),
+            _ if !triages && self.has_label("wontfix") => Some("It has the tag `wontfix` now."),
+            _ => None,
+        };
+        let what = if let Some(over) = over {
+            over.into()
+        } else if let Some(other) = self.taken_by() {
+            format!("It is assigned to {other} now.")
+        } else if !triages && !was_for_human && self.has_label(READY_FOR_HUMAN) {
+            format!("It has the tag `{READY_FOR_HUMAN}` now.")
+        } else {
+            return None;
+        };
+        Some(Edit {
+            what,
+            is_over: over.is_some(),
+        })
     }
 
     /// Where a move takes the work item, from tracker facts alone. `None` when it does not apply.
@@ -406,18 +445,21 @@ impl WorkItem {
     }
 }
 
-/// `torn_down` are the work items whose teardown waits or runs. None of them is a seed.
-pub fn plot_holders(items: &[WorkItem], torn_down: &BTreeSet<i64>) -> Vec<i64> {
+/// `torn_down` are the work items whose teardown waits or runs. None of them is a seed. Another
+/// person's work item has a plot only for its worktree, whatever its state.
+pub fn plot_holders(
+    items: &[WorkItem],
+    torn_down: &BTreeSet<i64>,
+    worktrees: &BTreeSet<i64>,
+) -> Vec<i64> {
     items
         .iter()
         .filter(|w| match w.state {
-            State::Triaging | State::Working | State::Drafted | State::ReadyForMerge => {
-                w.owner != Owner::Other
-            }
-            State::New | State::NeedsInfo | State::ReadyForAgent | State::ReadyForHuman => {
-                torn_down.contains(&w.number)
-            }
             State::Done => false,
+            _ if torn_down.contains(&w.number) => true,
+            _ if w.owner == Owner::Other => worktrees.contains(&w.number),
+            State::Triaging | State::Working | State::Drafted | State::ReadyForMerge => true,
+            State::New | State::NeedsInfo | State::ReadyForAgent | State::ReadyForHuman => false,
         })
         .map(|w| w.number)
         .collect()
@@ -561,6 +603,7 @@ pub fn derive_shown(facts: Facts) -> WorkItem {
         assignees: facts.assignees,
         state,
         in_progress,
+        category: facts.category,
         owner: facts.owner,
         open_pull_requests: facts.open_pull_requests,
         closed_pull_requests: facts.closed_pull_requests,
@@ -800,6 +843,16 @@ mod tests {
             )),
             Some(State::ReadyForMerge)
         );
+    }
+
+    #[test]
+    fn a_tag_ends_a_working_run_and_never_a_triage_run() {
+        for (tag, is_over) in [("wontfix", true), (READY_FOR_HUMAN, false)] {
+            let item = derive_shown(open(&[tag], &["me"], &[]).facts("me"));
+            let edit = item.edit_that_ends_a_run(false, false).unwrap();
+            assert!(edit.what.contains(tag) && edit.is_over == is_over);
+            assert_eq!(item.edit_that_ends_a_run(true, false), None);
+        }
     }
 
     #[test]

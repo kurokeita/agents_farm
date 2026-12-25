@@ -89,17 +89,19 @@ enum KindFields {
 
 pub const RUN_FINISHED: &str = "run finished";
 pub const SETUP_FAILED: &str = "setup failed";
+pub const STOPPED_OUTSIDE: &str = "stopped outside";
 pub const INTERRUPTED: &str = "interrupted by a restart";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
 const CLIP_FAILED: &str = "clip failed";
-const DISMISSIBLE: [&str; 5] = [
+const DISMISSIBLE: [&str; 6] = [
     RUN_FINISHED,
     SETUP_FAILED,
     PORT_IN_USE,
     NOT_STARTED,
     CLIP_FAILED,
+    STOPPED_OUTSIDE,
 ];
 
 /// The commands a Notice offers as buttons, or `dismiss` when it just informs. `continues` is before a
@@ -124,6 +126,7 @@ pub fn insert_notice(
     let title = match reason {
         RUN_FINISHED => "Run finished".into(),
         SETUP_FAILED => "Worktree setup failed".into(),
+        STOPPED_OUTSIDE => "Run stopped".into(),
         _ => format!("Run paused: {} {reason}", from.stage),
     };
     db.execute(
