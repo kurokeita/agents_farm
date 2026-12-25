@@ -423,8 +423,8 @@ textarea.pixel-input {
 	min-width: 140px;
 }
 
-.filters {
-	align-items: flex-start;
+.filters :is(.pixel-button, .pixel-input) {
+	height: 44px;
 }
 
 .chosen-tags {
