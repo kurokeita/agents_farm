@@ -2,10 +2,13 @@
 
 use std::future::pending;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Mutex;
 
 use rusqlite::Connection;
 use tempfile::TempDir;
+use tokio::io::AsyncReadExt;
+use tokio::process::ChildStdout;
 use tokio::time::{sleep, timeout};
 
 use super::*;
@@ -24,6 +27,8 @@ const BRANCH: &str = "feat/7-add-a-farewell";
 const END: &str = "Then end with the outcome as structured output: status done, and as the summary";
 /// Longer than any case waits. It ends by itself, so a case leaves no process behind for good.
 const SLEEP: &str = "sleep 300";
+const TEN_MINUTES: Duration = Duration::from_secs(600);
+const NO_APP: &str = "no command of the agent wrote app.pid";
 
 fn uuid() -> String {
     new_uuid(&Connection::open_in_memory().unwrap()).unwrap()
@@ -92,6 +97,8 @@ struct Ended {
     /// Without the host's kill.
     by_itself: bool,
     log: String,
+    /// With what the host did not read.
+    stdout: Option<ChildStdout>,
     live: Live,
 }
 
@@ -211,22 +218,17 @@ impl Ground {
             cancel_questions: &|| {},
             read: &|uuid| live.read.lock().unwrap().push(uuid.into()),
         };
-        let ten_minutes = Duration::from_secs(600);
-        let outcome = timeout(
-            ten_minutes,
-            converse(
-                &mut child,
-                &agent.prompt,
-                agent.skill,
-                log,
-                handlers,
-                receiver,
-                beside(&live),
-                Duration::from_secs(20),
-            ),
-        )
-        .await
-        .expect("the agent ends within ten minutes");
+        let talk = converse(
+            &mut child,
+            &agent.prompt,
+            agent.skill,
+            log,
+            handlers,
+            receiver,
+            beside(&live),
+            Duration::from_secs(20),
+        );
+        let outcome = ends_within(TEN_MINUTES, pid, &live.started, talk).await;
         let by_itself = child.id().is_none();
         if !by_itself {
             kill_tree(pid, &live.started).await;
@@ -238,21 +240,70 @@ impl Ground {
             outcome,
             by_itself,
             log,
+            stdout: child.stdout.take(),
             live,
         }
     }
 
-    /// The id that a command of the agent wrote to `file`.
-    async fn process(&self, file: &str) -> u32 {
-        let file = self.worktree().join(file);
-        loop {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if let Ok(pid) = text.trim().parse() {
-                return pid;
-            }
+    /// The id that a command of the agent wrote to `app.pid`.
+    fn app(&self) -> Option<u32> {
+        let file = self.worktree().join("app.pid");
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    }
+
+    /// Only beside a run, whose time limit ends it.
+    async fn until_the_app_runs(&self) {
+        while self.app().is_none() {
             sleep(Duration::from_millis(100)).await;
         }
     }
+}
+
+/// Kills the agent of an endless `talk` before it fails, and before `talk` closes the agent's output:
+/// one that dies of a closed pipe leaves its children behind.
+async fn ends_within<T>(
+    limit: Duration,
+    pid: u32,
+    started: &str,
+    talk: impl Future<Output = T>,
+) -> T {
+    let mut talk = pin!(talk);
+    let ended = timeout(limit, &mut talk).await;
+    if ended.is_err() {
+        kill_tree(pid, started).await;
+    }
+    ended.unwrap_or_else(|_| panic!("the agent did not end within {limit:?}, so it was killed"))
+}
+
+#[tokio::test]
+async fn an_agent_that_never_ends_is_killed_with_its_commands() {
+    let mut agent = Command::new("bash")
+        .args(["-c", "set -m; sleep 60 & echo $!; wait"])
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+    let command = lines.next_line().await.unwrap().unwrap().parse().unwrap();
+    let pid = agent.id().unwrap();
+    let started = start_time(pid).await;
+    assert_ne!(start_time(command).await, "");
+
+    let run = tokio::spawn(async move {
+        let moment = Duration::from_millis(50);
+        ends_within(moment, pid, &started, pending::<()>()).await
+    });
+
+    assert!(run.await.unwrap_err().is_panic());
+    agent.wait().await.unwrap();
+    let gone = async {
+        while !start_time(command).await.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(10), gone).await;
+    gone.expect("the command is killed too");
 }
 
 async fn nothing_beside(_: &Live) {
@@ -309,7 +360,7 @@ async fn a_background_process_outlives_a_graceful_exit() {
 
     assert_eq!(ended.outcome().status, Status::Done);
     assert!(ended.by_itself);
-    assert_it_outlives(&ended, ground.process("app.pid").await).await;
+    assert_it_outlives(&ended, ground.app().expect(NO_APP)).await;
 }
 
 // shortcut: a signal to the agent's group stands in for a closed terminal, which sends the same one
@@ -321,7 +372,7 @@ async fn a_background_process_outlives_a_hangup() {
     let command = format!("{SLEEP} > /dev/null 2>&1 & echo $! > app.pid; {SLEEP}");
 
     let hang_up = async |live: &Live| {
-        ground.process("app.pid").await;
+        ground.until_the_app_runs().await;
         let group = format!("-{}", live.pid);
         run_command("kill", &["-HUP", "--", &group]).await.unwrap();
         pending().await
@@ -329,7 +380,7 @@ async fn a_background_process_outlives_a_hangup() {
     let ended = ground.run(agent(run_once(&command)), hang_up).await;
 
     assert!(ended.by_itself, "the agent went on");
-    assert_it_outlives(&ended, ground.process("app.pid").await).await;
+    assert_it_outlives(&ended, ground.app().expect(NO_APP)).await;
 }
 
 #[tokio::test]
@@ -349,7 +400,7 @@ async fn a_background_task_of_the_cli_outlives_a_graceful_exit() {
     assert!(in_background, "the agent did not use the feature");
     let status = ended.outcome().status;
     assert_eq!(status, Status::Done, "the agent waits for its task");
-    assert_it_outlives(&ended, ground.process("app.pid").await).await;
+    assert_it_outlives(&ended, ground.app().expect(NO_APP)).await;
 }
 
 #[tokio::test]
@@ -359,13 +410,13 @@ async fn a_kill_ends_the_running_command_too() {
     let command = format!("{SLEEP} & echo $! > app.pid; wait");
 
     let kill = async |live: &Live| {
-        ground.process("app.pid").await;
+        ground.until_the_app_runs().await;
         kill_tree(live.pid, &live.started).await;
         pending().await
     };
     ground.run(agent(run_once(&command)), kill).await;
 
-    let app = ground.process("app.pid").await;
+    let app = ground.app().expect(NO_APP);
     // It stays listed until its new parent takes note of its end.
     sleep(Duration::from_secs(1)).await;
     assert_eq!(start_time(app).await, "", "the command is still running");
@@ -434,12 +485,18 @@ async fn init_lists_the_skills_and_an_agent_without_its_own_is_killed_before_a_t
         ..agent("Say ok.")
     };
 
-    let ended = ground.run(agent, nothing_beside).await;
+    let mut ended = ground.run(agent, nothing_beside).await;
 
     assert_eq!(ended.outcome().status, Status::MissingSkill);
-    let lines = ended.lines();
-    let spent = |line: &Value| line["type"] == "stream_event" || line["type"] == "assistant";
-    assert!(!lines.iter().any(spent), "a turn began before the kill");
+    // shortcut: this shows only what the agent printed, not a request that was on its way.
+    let mut unread = vec![];
+    let mut stdout = ended.stdout.take().unwrap();
+    let read = timeout(Duration::from_secs(5), stdout.read_to_end(&mut unread)).await;
+    read.expect("the output ends with the kill").unwrap();
+    let unread = String::from_utf8_lossy(&unread);
+    for turn in [r#""stream_event""#, r#""assistant""#] {
+        assert!(!unread.contains(turn), "a turn began before the kill");
+    }
     let seen = recording::seen(&ended.log);
     let mut listed = seen.iter().filter_map(|s| s.strip_prefix("loaded "));
     let listed: Vec<&str> = listed.next().unwrap().split(", ").collect();
@@ -594,8 +651,10 @@ async fn a_resumed_agent_asks_its_open_question_again() {
     both.args("-p --model haiku --output-format stream-json --verbose".split(' '))
         .args(["--session-id", id, "--resume", id, "Say ok."])
         .current_dir(ground.worktree())
-        .stdin(Stdio::null());
-    let out = both.output().await.unwrap();
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let out = timeout(TEN_MINUTES, both.output()).await;
+    let out = out.expect("claude ends within ten minutes").unwrap();
     println!("tokens: {}", tokens(&String::from_utf8_lossy(&out.stdout)));
     let answer = String::from_utf8_lossy(&out.stderr);
     let answer = answer.lines().next().unwrap_or("no error");
@@ -700,28 +759,37 @@ async fn refresh_the_claude_run() {
     let mut private_names = names_to_check();
     let ground = Ground::new(&[]).await;
     let mut child = ground.spawn(&agent(""));
-    let mut stdin = child.stdin.take();
-    let prompt = json!({"type": "user", "parent_tool_use_id": null,
-        "message": {"role": "user", "content": RECORDED_PROMPT}});
-    send(stdin.as_mut().unwrap(), prompt).await.unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut log = String::new();
+    let pid = child.id().unwrap();
+    let started = start_time(pid).await;
     // Not `converse`, which has no way to turn a question down.
-    while let Some(line) = lines.next_line().await.unwrap() {
-        log += &format!("{line}\n");
-        match parse(line.as_bytes()) {
-            Line::Asking(asking) => {
-                let nobody = json!({"behavior": "deny",
-                    "message": "Nobody can answer yet. Use your own recommendation."});
-                respond(&mut stdin, asking.request_id, nobody)
-                    .await
-                    .unwrap();
-            }
-            Line::Result(_) => stdin = None,
-            _ => {}
+    let talk = async {
+        let mut stdin = child.stdin.take();
+        let prompt = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": RECORDED_PROMPT}});
+        send(stdin.as_mut().unwrap(), prompt).await.unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut log = String::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            log += &format!("{line}\n");
+            let (request_id, reason) = match parse(line.as_bytes()) {
+                Line::Asking(asking) => (
+                    asking.request_id,
+                    "Nobody can answer yet. Use your own recommendation.",
+                ),
+                Line::Denied { request_id, reason } => (request_id, reason),
+                Line::Result(_) => {
+                    stdin = None;
+                    continue;
+                }
+                _ => continue,
+            };
+            let denied = json!({"behavior": "deny", "message": reason});
+            respond(&mut stdin, request_id, denied).await.unwrap();
         }
-    }
-    child.wait().await.unwrap();
+        child.wait().await.unwrap();
+        log
+    };
+    let log = ends_within(TEN_MINUTES, pid, &started, talk).await;
     println!("tokens: {}", tokens(&log));
 
     let real = ground.worktree().canonicalize().unwrap();
