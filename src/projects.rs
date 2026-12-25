@@ -59,7 +59,7 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
-    /// Held while a project is stored, so that no other one takes its tracker in between.
+    /// Held while a project is stored and its polls follow, so that no other save comes in between.
     saving: Mutex<()>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
@@ -319,16 +319,27 @@ impl AppState {
         Err(refuse(StatusCode::CONFLICT, message))
     }
 
-    /// With no id, SQLite gives the project a new one.
+    /// With no id, SQLite gives the project a new one. The polls go on with what is stored.
     fn save(
-        &self,
+        self: &Arc<Self>,
         id: Option<i64>,
-        input: ProjectInput,
+        mut input: ProjectInput,
         repo_url: String,
     ) -> Result<Project, Failure> {
         let _saving = self.saving.lock().unwrap();
         // Again, since another save can have ended during this one's auth check.
         self.check_tracker_is_free(id, &input)?;
+        let old = id.and_then(|id| self.project(id));
+        // Both trackers ignore case in these names, so the stored spelling stays.
+        if let Some(old) = &old
+            && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+        {
+            input.tracker_url = old.tracker_url.clone();
+            let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
+            if was == is {
+                input.scope.area_path = old.scope.area_path.clone();
+            }
+        }
         let ProjectInput {
             name,
             tracker,
@@ -356,7 +367,7 @@ impl AppState {
             ],
         )
         .unwrap();
-        Ok(Project {
+        let project = Project {
             id: db.last_insert_rowid(),
             name,
             tracker,
@@ -365,7 +376,19 @@ impl AppState {
             repo_url,
             settings,
             scope,
-        })
+        };
+        drop(db);
+        let was = old.as_ref().and_then(Tracker::of);
+        match (old, Tracker::of(&project)) {
+            (None, Some(tracker)) => poll::start(self, project.id, tracker),
+            (Some(old), Some(tracker)) if was.as_ref() != Some(&tracker) => {
+                let keep_plots = old.tracker_url == project.tracker_url
+                    && old.scope.area_path == project.scope.area_path;
+                poll::reset(self, project.id, tracker, keep_plots);
+            }
+            _ => {}
+        }
+        Ok(project)
     }
 }
 
@@ -779,17 +802,6 @@ async fn save(
         }
         other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     };
-    let old = id.and_then(|id| state.project(id));
-    // Both trackers ignore case in these names, so the stored spelling stays.
-    if let Some(old) = &old
-        && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-    {
-        input.tracker_url = old.tracker_url.clone();
-        let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
-        if was == is {
-            input.scope.area_path = old.scope.area_path.clone();
-        }
-    }
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
     state.check_tracker_is_free(id, &input)?;
@@ -809,15 +821,6 @@ async fn save(
         }
     };
     let project = state.save(id, input, repo_url)?;
-    match old {
-        None => poll::start(state, project.id, tracker),
-        Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {
-            let keep_plots = old.tracker_url == project.tracker_url
-                && old.scope.area_path == project.scope.area_path;
-            poll::reset(state, project.id, tracker, keep_plots);
-        }
-        Some(_) => {}
-    }
     let _ = state.changes.send(());
     Ok(Json(json!({"project": project, "warning": warning})))
 }

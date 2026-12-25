@@ -105,6 +105,7 @@ Settled when the first Azure DevOps project shipped:
 - The two read calls are the poll's WIQL query with `$top=1` for the tracker scope, and `az repos show` for the repo.
 - Two projects can share a Tracker URL when neither area path is the other or lies under it. Iterations do not count, since they move. An overlap is refused, because each project could run an agent on the same work item.
 - A changed Tracker URL or area path clears the plots. A changed iteration or team keeps them. Another letter case is not a change, and the stored spelling stays.
+- Two saves of one project can overlap, since each waits for its auth check. The one that ends last wins with all its values. The polls always follow the Tracker URL and scope that are stored.
 
 Settled when the first GitHub project shipped:
 

@@ -1186,6 +1186,44 @@ async fn a_new_tracker_url_is_polled_at_once() {
 }
 
 #[tokio::test]
+async fn a_late_save_that_brings_the_old_tracker_url_back_brings_its_work_items_back_too() {
+    let (data, gates) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let [gate, asked] = ["gate", "gate.asked"].map(|name| gates.path().join(name));
+    let scenario = with_widgets_too(poll_scenario(&RECORDED_ISSUES, 0));
+    let host = Host::start_with(data.path(), scenario.clone());
+    let clone = add_this_repo(&host).await;
+    let [ours, theirs] = ["kurokeita/agents_farm", "acme/widgets"];
+    let shows = async |repo: &str| {
+        let url = format!("https://github.com/{repo}/issues/{TRIAGED}");
+        let is_shown = |p: &Value| item(p, TRIAGED).is_some_and(|w| w["url"] == url);
+        poll_until(&host, |p| p["status"] == "ok" && is_shown(p)).await
+    };
+    shows(ours).await;
+    let mut held = scenario;
+    let auth_check = held["gh"].as_array_mut().unwrap().iter_mut();
+    let auth_check =
+        auth_check.filter(|call| call["args"][0] == "issue" && call["args"][3] == ours);
+    auth_check.for_each(|call| call["until"] = json!(gate));
+    host.script(&held);
+
+    let another_save = async {
+        wait_for(|| asked.exists()).await;
+        let url = format!("https://github.com/{theirs}");
+        let (status, body) = edit_project(&host, 1, clone.path(), &url).await;
+        assert_eq!(status, 200, "{body}");
+        shows(theirs).await;
+        std::fs::write(&gate, "").unwrap();
+    };
+    let url = format!("https://github.com/{ours}");
+    let late_save = edit_project(&host, 1, clone.path(), &url);
+    let ((status, body), ()) = tokio::join!(late_save, another_save);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(projects(&host).await[0]["trackerUrl"], url);
+    shows(ours).await;
+}
+
+#[tokio::test]
 async fn after_a_restart_the_first_poll_fills_the_work_items() {
     let data = tempfile::tempdir().unwrap();
     let host = Host::start_with(data.path(), poll_scenario(&RECORDED_ISSUES, 0));
@@ -5640,6 +5678,37 @@ async fn a_new_iteration_is_polled_at_once_and_keeps_the_plots_but_a_new_area_do
     farm.save(reqwest::Method::PUT, "/1", edit).await;
     let poll = poll_until(&farm.host, |p| p["status"] == "failed").await;
     assert_eq!(poll["plots"], json!([null]));
+}
+
+#[tokio::test]
+async fn a_late_save_that_brings_the_old_area_back_polls_it_again() {
+    let scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    let farm = AzureFarm::start(scenario, 60_000).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let [gate, asked] = ["gate", "asked"].map(|name| farm.host.fakes.path().join(name));
+    let hold_the_first_auth_check = format!(
+        "#!/bin/sh\ncase \"$*\" in *'$top=1 '*) test -f '{asked}' || {{ echo > '{asked}'; while ! test -f '{gate}'; do sleep 0.02; done; }};; esac\nexec '{}/fakes/az' \"$@\"\n",
+        env!("CARGO_MANIFEST_DIR"),
+        asked = asked.display(),
+        gate = gate.display(),
+    );
+    farm.host.replace("az", &hold_the_first_auth_check);
+
+    let another_save = async {
+        wait_for(|| asked.exists()).await;
+        let edit = json!({"areaPath": "agents-farm\\Barn"});
+        let (status, body) = farm.save(reqwest::Method::PUT, "/1", edit).await;
+        assert_eq!(status, 200, "{body}");
+        // The Barn has no scripted poll.
+        poll_until(&farm.host, |p| p["status"] == "failed").await;
+        std::fs::write(&gate, "").unwrap();
+    };
+    let late_save = farm.save(reqwest::Method::PUT, "/1", json!({}));
+    let ((status, body), ()) = tokio::join!(late_save, another_save);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["areaPath"], "agents-farm\\Greenhouse");
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
 }
 
 #[tokio::test]
