@@ -1016,14 +1016,7 @@ async fn a_new_tracker_url_leaves_the_runs_of_the_old_one_behind() {
 #[tokio::test]
 async fn runs_of_two_trackers_on_the_same_number_keep_their_own_worktrees() {
     let seed = facts(&["needs-info"], &["kurokeita"]);
-    let mut scenario = triage_scenario(seed, &[], json!({"until": "/never"}));
-    let ours = scenario["gh"].to_string();
-    let theirs = ours
-        .replace("owner=kurokeita", "owner=acme")
-        .replace("name=agents_farm", "name=widgets")
-        .replace("kurokeita/agents_farm", "acme/widgets");
-    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
-    scenario["gh"].as_array_mut().unwrap().extend(theirs);
+    let scenario = with_widgets_too(triage_scenario(seed, &[], json!({"until": "/never"})));
     let farm = TriageFarm::start(&scenario).await;
     assert_eq!(farm.plant().await.0, 200);
     wait_for(|| !farm.host.calls("stdin").is_empty()).await;
@@ -1100,6 +1093,17 @@ fn triage_scenario(facts: Value, writes: &[&str], claude: Value) -> Value {
         .as_object_mut()
         .unwrap()
         .extend(claude.as_object().unwrap().clone());
+    scenario
+}
+
+fn with_widgets_too(mut scenario: Value) -> Value {
+    let ours = scenario["gh"].to_string();
+    let theirs = ours
+        .replace("owner=kurokeita", "owner=acme")
+        .replace("name=agents_farm", "name=widgets")
+        .replace("kurokeita/agents_farm", "acme/widgets");
+    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
+    scenario["gh"].as_array_mut().unwrap().extend(theirs);
     scenario
 }
 
@@ -1834,8 +1838,7 @@ async fn a_run_that_failed_before_there_were_notices_gets_a_fresh_agent() {
     let farm = TriageFarm::claimed(json!({"result": null})).await;
     farm.plant().await;
     farm.inbox_of(1).await;
-    let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite")).unwrap();
-    db.execute("DELETE FROM inbox", []).unwrap();
+    farm.db().execute("DELETE FROM inbox", []).unwrap();
     let poll = farm.until("triaging", true).await;
     assert_eq!(poll["runs"][TRIAGED.to_string()][0]["interrupted"], false);
 
@@ -7145,14 +7148,7 @@ async fn a_removal_is_refused_while_a_second_setup_or_a_teardown_is_at_work() {
 #[tokio::test]
 async fn a_removed_project_leaves_another_alone_and_comes_back_as_a_new_one() {
     let seed = facts(&["needs-info"], &["kurokeita"]);
-    let mut scenario = triage_scenario(seed, &[], json!({"result": done()}));
-    let ours = scenario["gh"].to_string();
-    let theirs = ours
-        .replace("owner=kurokeita", "owner=acme")
-        .replace("name=agents_farm", "name=widgets")
-        .replace("kurokeita/agents_farm", "acme/widgets");
-    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
-    scenario["gh"].as_array_mut().unwrap().extend(theirs);
+    let scenario = with_widgets_too(triage_scenario(seed, &[], json!({"result": done()})));
     let farm = TriageFarm::start(&scenario).await;
     let clone = farm.clone.path();
     let origin = |url: &str| git(clone, &["remote", "set-url", "origin", url]);
