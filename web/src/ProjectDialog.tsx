@@ -11,6 +11,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { SendButton } from "./CommandButton";
 import { Confirm, TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
@@ -532,13 +533,13 @@ function ProjectForm({
 				>
 					Close
 				</Button>
-				<Button
+				<SendButton
 					type="submit"
 					className="pixel-button go"
 					disabled={saving || !clonePath}
 				>
 					Save
-				</Button>
+				</SendButton>
 			</div>
 			{asking && (
 				<Confirm

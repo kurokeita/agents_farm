@@ -232,6 +232,13 @@ test("an HTML description is sanitized but not read as Markdown", () => {
 	expect(pane()).toHaveTextContent("#7 · Bug · owner nobody");
 });
 
+test("a description too deep to parse says so and leaves the page standing", () => {
+	show(item({ body: `${">".repeat(10_000)} deep` }));
+	expect(
+		within(pane()).getByText("The factory could not read this description."),
+	).toBeVisible();
+});
+
 test("Refresh asks for one reread and shows why one failed", async () => {
 	show(item());
 	loaded = () => Response.json({ error: "HTTP 401" }, { status: 502 });
@@ -1511,6 +1518,18 @@ test("a running run offers Pause and Stop", async () => {
 		["/api/runs/3/pause", {}],
 		["/api/runs/3/stop", {}],
 	]);
+});
+
+test("a double click on Resume does not press the Pause that takes its place", async () => {
+	show(item(), { run: pausedByDev });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	fireEvent.click(bar.getByRole("button", { name: "Resume" }), { detail: 1 });
+	await act(async () => {});
+	becomes("running");
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }), { detail: 2 });
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/retry", {}]]);
 });
 
 test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {

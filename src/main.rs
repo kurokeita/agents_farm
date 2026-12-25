@@ -125,11 +125,11 @@ async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse 
     let transcript = BroadcastStream::new(state.transcript.subscribe()).map(|event| match event {
         Ok(event) => Event::default().event("agent").data(event),
         // This page read too slowly and lost some events, so it must load its transcript again.
-        Err(_) => Event::default().event("missed").data(""),
+        Err(_) => Event::default().event("missed").data("{}"),
     });
-    // A named event, not a comment: EventSource never shows comments to the page's watchdog.
+    // A named event with data: EventSource shows the page's watchdog no comment and no empty event.
     let heartbeats = IntervalStream::new(interval_at(Instant::now() + heartbeat, heartbeat))
-        .map(|_| Event::default().event("heartbeat").data(""));
+        .map(|_| Event::default().event("heartbeat").data("{}"));
     let stream = tokio_stream::once(snapshot_event(&state))
         .chain(changes.merge(transcript).merge(heartbeats))
         .map(Ok::<_, Infallible>);
