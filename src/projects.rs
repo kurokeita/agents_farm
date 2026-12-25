@@ -29,8 +29,8 @@ use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
-// Lock order: turn, polls, planting, asked or listeners, chores, moving, line, then db or halts,
-// then removing. The drop of a `Farmhand` locks line and db.
+// Lock order: saving, turn, polls, planting, asked or listeners, chores, moving, line, then db or
+// halts, then removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -48,6 +48,8 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
+    /// Held while a project is stored, so that no other one takes its tracker in between.
+    saving: Mutex<()>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
     /// Held by an un-plant, so that the run's turn does not come in the middle of it.
@@ -175,6 +177,7 @@ impl AppState {
             moving: Mutex::default(),
             chores: Mutex::default(),
             removing: Mutex::default(),
+            saving: Mutex::default(),
             line: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             max_farmhands,
@@ -284,6 +287,24 @@ impl AppState {
         )
     }
 
+    /// Two projects on one tracker could each run an agent on the same work item.
+    fn check_tracker_is_free(&self, id: Option<i64>, input: &ProjectInput) -> Result<(), Failure> {
+        let reads_it = |p: &Project| {
+            Some(p.id) != id
+                && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+                && p.scope.overlaps(&input.scope)
+        };
+        let Some(other) = self.list().into_iter().find(reads_it) else {
+            return Ok(());
+        };
+        let what = match input.tracker.as_str() {
+            "github" => "this Tracker URL",
+            _ => "work items under this area path",
+        };
+        let message = format!("The project {} already reads {what}", other.name);
+        Err(refuse(StatusCode::CONFLICT, message))
+    }
+
     /// With no id, SQLite gives the project a new one.
     fn save(
         &self,
@@ -291,6 +312,9 @@ impl AppState {
         input: ProjectInput,
         repo_url: String,
     ) -> Result<Project, Failure> {
+        let _saving = self.saving.lock().unwrap();
+        // Again, since another save can have ended during this one's auth check.
+        self.check_tracker_is_free(id, &input)?;
         let ProjectInput {
             name,
             tracker,
@@ -706,20 +730,7 @@ async fn save(
     }
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
-    // Two projects on one tracker could each run an agent on the same work item.
-    let reads_it = |p: &Project| {
-        Some(p.id) != id
-            && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-            && p.scope.overlaps(&input.scope)
-    };
-    if let Some(other) = state.list().into_iter().find(reads_it) {
-        let what = match tracker {
-            Tracker::GitHub(_) => "this Tracker URL",
-            Tracker::AzureDevOps(_) => "work items under this area path",
-        };
-        let message = format!("The project {} already reads {what}", other.name);
-        return Err(refuse(StatusCode::CONFLICT, message));
-    }
+    state.check_tracker_is_free(id, &input)?;
     let origin = origin_url(&input.clone_path).await?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
     let (repo_url, warning) = match &tracker {

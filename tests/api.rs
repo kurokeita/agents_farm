@@ -620,6 +620,56 @@ async fn a_tracker_url_belongs_to_one_project() {
 }
 
 #[tokio::test]
+async fn of_two_saves_at_once_only_one_gets_the_tracker_url() {
+    let (data, gates) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let origins = ["acme/one", "acme/two"];
+    let clones = origins.map(|repo| clone_with_origin(Some(&format!("https://github.com/{repo}"))));
+    let opened = ["one", "two"].map(|name| gates.path().join(name));
+    let asked = ["one.asked", "two.asked"].map(|name| gates.path().join(name));
+    let checks = [0, 1].map(|n| {
+        json!({"args": ["repo", "view", origins[n], "--json", "nameWithOwner"], "until": opened[n]})
+    });
+    let host = Host::start_with(data.path(), json!({"gh": checks}));
+    // Neither auth check ends before both have begun.
+    let at_once = async |method: reqwest::Method, paths: [&str; 2], tracker_url: &str| {
+        for gate in opened.iter().chain(&asked) {
+            let _ = std::fs::remove_file(gate);
+        }
+        let open = async {
+            wait_for(|| asked.iter().all(|gate| gate.exists())).await;
+            opened
+                .iter()
+                .for_each(|gate| std::fs::write(gate, "").unwrap());
+        };
+        let bodies = [0, 1].map(|n| project_body(clones[n].path(), tracker_url));
+        let (one, two, ()) = tokio::join!(
+            send(method.clone(), &host, paths[0], &bodies[0]),
+            send(method.clone(), &host, paths[1], &bodies[1]),
+            open
+        );
+        let refused = if one.0 == 200 { &two } else { &one };
+        assert_eq!((one.0.min(two.0), refused.0), (200, 409), "{one:?} {two:?}");
+        let error = refused.1["error"].as_str().unwrap();
+        assert!(error.contains("already reads this Tracker URL"), "{error}");
+    };
+
+    let add = ["/api/projects"; 2];
+    let widgets = "https://github.com/acme/widgets";
+    at_once(reqwest::Method::POST, add, widgets).await;
+    let gizmos = "https://github.com/acme/gizmos";
+    let (status, body) = add_project(&host, clones[0].path(), gizmos).await;
+    assert_eq!(status, 200, "{body}");
+    let edit = ["/api/projects/1", "/api/projects/2"];
+    at_once(
+        reqwest::Method::PUT,
+        edit,
+        "https://github.com/acme/gadgets",
+    )
+    .await;
+    assert_eq!(projects(&host).await.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn edit_project_changes_the_saved_values() {
     let (data, clone) = (
         tempfile::tempdir().unwrap(),
