@@ -215,6 +215,7 @@ The facts below come from the official documentation, the local help output and 
 | Return to draft | `az repos pr update --id P --draft true` | `gh pr ready P --undo` |
 | Open a linked draft pull request | `az repos pr create --draft true --work-items N` | `gh pr create --draft` with `Fixes #N` in the body |
 | Read review threads | REST pull request threads endpoint through `az devops invoke`, field `status` | `gh api graphql`, field `isResolved` |
+| Reply in a review thread | POST to the `pullRequestThreadComments` resource through `az devops invoke` | `gh api graphql`, mutation `addPullRequestReviewThreadReply` |
 | Post the clip | Pull request attachment endpoint through `curl`, linked from a closed thread | `gh pr comment --attach` |
 
 Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline and Rework.
@@ -362,12 +363,15 @@ Review threads and the clip:
 
 - Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke --resource pullRequestThreads`. One call returns them all. `active` and `pending` are unresolved. A deleted thread, and one that Azure DevOps wrote itself, which has no status, are left out. See Rework.
 - The call names the project and the repository by their ids, which the pull request link on the work item holds, so a new name of either breaks no poll.
+- A reply is a new comment in the thread, with comment 1 as its parent. The call sends no status, so the thread stays as open as it was. See Commands and consent.
 - The clip is uploaded through the pull request attachment endpoint and linked from the comment of a new thread with the status `closed`. See Pipeline.
 - `az` cannot send a file that is not text: `az devops invoke` reads its `--in-file` as JSON, and `az rest` as text. So `curl` uploads the clip, with a token from `az account get-access-token` that it reads from stdin. A login through `az devops login` alone has no such token.
 - That token is for the tenant of the default subscription. When Azure DevOps refuses the login (401, 403 or a sign-in page), or `az` has no token for that tenant, the host tries each other tenant of `az account list` once, as the azure-devops extension does. Any other refusal ends the upload. When every tenant fails, the Notice shows the first error.
 - `curl` does not read `~/.curlrc`. Its proxy settings come from the environment.
 
 **Unverified:** the upload of an attachment and the thread that links it, with the repository named by its name and not by its id, and how a refused login is answered; all are from the documentation and were not run live.
+
+**Unverified:** the reply in a thread, and that it leaves the thread's status alone; both are from the documentation and were not run live.
 
 **Unverified:** the thread `status` field; it is from the documentation and was not tested live.
 
@@ -448,8 +452,11 @@ Draft state:
 Review threads and the clip:
 
 - Each review thread has `isResolved`, read with `gh api graphql --paginate`, 100 threads per page with the first 100 comments of each. This was checked against the live schema. See Rework.
+- A reply goes in with the mutation `addPullRequestReviewThreadReply`, which takes the thread's own id. The fields were checked against the live schema. `gh` reads the text from stdin with `-F body=@-`. See Commands and consent.
 - `gh pr comment --attach` uploads a clip to a pull request comment, and the clip renders as a player. See Pipeline.
 - The web editor's upload limits for a clip are 10 MB in a repo whose owner is on a free plan and 100 MB in a repo whose owner is on a paid plan.
+
+**Unverified:** the reply mutation was not run live. While the dev has a review of their own pending on the pull request, the reply may join it, and then nobody else sees it until the dev submits that review.
 
 **Unverified:** the size limit of `gh pr comment --attach`, assumed to match the web editor's.
 
@@ -691,7 +698,8 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 - No agent writes a pull request comment, a reply or anything else on a pull request thread.
 - The host posts the clip, as it posts a reply the dev approved. See Pipeline for the clip.
 - A rework run proposes one reply per review thread it fixed. Each becomes a Proposed reply. See Rework and Inbox.
-- Post is a host call that sends the text as it stands under the dev's login, with no agent.
+- Post is a host call that sends the text as it stands under the dev's login, with no agent. It goes only into the thread that the run fixed, on the run's own pull request. The text reaches the CLI through stdin, never through a shell.
+- While tracker writes are off, Post is refused and says so. Skip still works.
 - Nobody in the factory resolves a review thread.
 
 ### What the factory never does
@@ -1300,7 +1308,10 @@ A rework run goes through these stages in order:
 - The Fix agent records a reply text for each review thread it fixed. A skipped thread gets no proposed reply.
 - The reply text goes only into the outcome file. See Commands and consent.
 - The host turns each reply text into one Proposed reply inbox entry. See Inbox for its fields, its closing rules and Skip, and Commands and consent for Post.
-- The host creates the Proposed reply entries only after the run pushes, so a posted reply never points at a commit the reviewer cannot see.
+- The host creates the Proposed reply entries only once the remote branch has the run's commits, so a posted reply never points at a commit the reviewer cannot see. A thread that was reported as fixed in a run whose first Fix made no commit gets none, and neither does one with a blank reply text.
+- They come once per run, together with the mark that its commits are on the remote. A restart or a Retry of Push brings none back that the dev has posted or skipped.
+- The replies of a run that stopped before its push come with the later push that delivers its commits, as its threads count as addressed from then on. See Fix dialog.
+- An inbox holds at most one Proposed reply per thread. A new one takes the place of the unsent one, with the dev's edit of it, since the text has to fit the latest fix.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803274308), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
 
@@ -1559,8 +1570,11 @@ A Notice adds:
 
 A Proposed reply adds:
 
-- the review thread's link and excerpt
+- the review thread's link and excerpt: the first 300 characters of its first comment, as the entry's body
 - the reply text, which the dev can edit
+- whether it may be in the thread already, after a restart during its Post
+
+Its title names the thread's file and line, or the pull request. The page keeps an edit until a reload.
 
 ### How an entry closes
 
@@ -1573,6 +1587,10 @@ A Proposed reply adds:
   - What the run does after a canceled or lost question: see Run lifecycle.
 - **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
 - **Proposed reply:** closes on Post or Skip. Skip sends nothing and stores nothing. What Post sends: see Commands and consent.
+  - A Post that fails keeps the entry and shows the tracker's error.
+  - While a Post is on its way, a second Post and a Skip are refused, so a double click or another tab posts once.
+  - When the factory ends during a Post, nobody knows whether the thread got the reply. The factory never posts it again by itself: after the restart the entry says that the reply may be in the thread already, and the dev looks there, then posts or skips.
+  - A restart and Delete transcripts leave an unsent reply as it is.
 - **Project removal** closes every entry of the project, beside each kind's own rule. Proposed replies are dropped unsent. See Backend.
 
 ### Notice conditions
@@ -1696,7 +1714,7 @@ The SQLite file holds:
 - The path of the data folder at the last start. See Run lifecycle.
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
-- Open inbox entries. See Inbox.
+- Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
 - Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
 
 The SQLite file never holds:
@@ -1747,6 +1765,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A filter is saved with `PUT /api/projects/{id}/filters/{panel}`, where the panel is `seed-bag` or `warehouse`. The body is the whole filter: `tags`, `match` (`or` or `and`) and `id`. It answers 404 for an unknown project and 409 for one that is being removed. The snapshot carries the saved ones as `filters`, by project id and then by panel.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
+- Post is `POST /api/inbox/{id}/post` with the text as `reply`, and returns once the tracker has answered. A closed browser tab does not cut it off. It answers 400 for a blank text, 409 while tracker writes are off, and 502 with the tracker's error. Skip is `/skip` on the same path. Both answer 409 for an entry that is on its way or closed. A Proposed reply in the snapshot carries its thread's `url`, the proposed `reply` and `mayBePosted`.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry or is gone.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
@@ -2280,7 +2299,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 | Backend, unit | Unit tests | Pure logic only: local state derivation, waiting-line order, the stream parser, plot placement |
 | Frontend, component | A simulated DOM, fed fake snapshots and events | The seed bag, detail pane, inbox and dialogs, and the keyboard and focus rules |
 | Farm scene | Logic only | Which plot, which crop stage, which farmhand goes where |
-| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft, fix a finding and a thread on it |
+| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft, fix a finding and a thread on it and post an edited reply |
 
 - Most tests are backend tests through the API.
 - The farm scene gets no pixel or screenshot comparison.
@@ -2337,6 +2356,7 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
 | How work item comments report threading. | Trackers, Farm view |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
+| A reply in a pull request thread, which leaves its status alone. | Trackers, Commands and consent |
 | The upload of a pull request attachment, and the closed thread that links it. | Trackers, Pipeline |
 | The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
@@ -2351,6 +2371,7 @@ Checked by hand on the scratch project on 2026-12-23, and still cases for the li
 | Which API (REST, GraphQL or Search) each `gh` subcommand uses. | Trackers |
 | How `gh api` reports a 304 response. | Trackers |
 | A published pull request goes back to a draft with `gh pr ready --undo`. | Trackers, Commands and consent |
+| A reply in a review thread with `addPullRequestReviewThreadReply`, and where it goes while the dev has a pending review. | Trackers, Commands and consent |
 | The size limit of `gh pr comment --attach`. | Trackers, Pipeline |
 | How comments report threading. | Trackers, Farm view |
 

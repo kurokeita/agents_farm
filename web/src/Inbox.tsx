@@ -14,11 +14,15 @@ import {
 	type Draft,
 	dismissNotice,
 	type InboxEntry,
+	postReply,
 	type QuestionEntry,
+	type ReplyEntry,
 	saveDraft,
+	skipReply,
 	useFarm,
 } from "./store";
 import { TearDown } from "./TearDown";
+import { TextField } from "./TextField";
 
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
@@ -101,6 +105,34 @@ function Question({ entry }: { entry: QuestionEntry }) {
 	);
 }
 
+function Reply({ entry }: { entry: ReplyEntry }) {
+	const { id } = entry;
+	const text = useFarm((s) => s.drafts[id])?.text ?? entry.reply;
+	return (
+		<>
+			<a href={entry.url} target="_blank" rel="noopener">
+				Open it in the tracker
+			</a>
+			{entry.mayBePosted && (
+				<p>
+					The factory ended while it posted this, so the reply may be in the
+					thread already. Look there before you post it again.
+				</p>
+			)}
+			<TextField
+				label="Reply"
+				rows={4}
+				value={text}
+				onChange={(text) => saveDraft(id, { chosen: [], text })}
+			/>
+			<div className="pane-actions">
+				<CommandButton label="Post" send={() => postReply(id, text)} />
+				<CommandButton label="Skip" send={() => skipReply(id)} />
+			</div>
+		</>
+	);
+}
+
 function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 	const { id, workItem, run } = entry;
 	const project = useFarm((s) =>
@@ -142,6 +174,7 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 				url={item?.url ?? project?.trackerUrl ?? ""}
 			/>
 			{entry.kind === "question" && <Question entry={entry} />}
+			{entry.kind === "reply" && <Reply entry={entry} />}
 			{entry.kind === "notice" && run !== null && (
 				<RunActions
 					run={run}

@@ -200,6 +200,25 @@ impl Repo {
             .map(drop)
     }
 
+    /// Leaves the thread as open as it was. `false` when tracker writes are off.
+    pub async fn reply(&self, pull_request: u64, thread: &str, text: &str) -> Result<bool, String> {
+        if !tracker_writes::allow(&format!("a reply on pull request {pull_request}")) {
+            return Ok(false);
+        }
+        let project = format!("project={}", self.project);
+        let repository = format!("repositoryId={}", self.name);
+        let pull_request = format!("pullRequestId={pull_request}");
+        let thread = format!("threadId={thread}");
+        let mut args = vec!["devops", "invoke", "--area", "git"];
+        args.extend(["--resource", "pullRequestThreadComments"]);
+        args.extend(["--api-version", "7.1", "--route-parameters"]);
+        args.extend([&*project, &repository, &pull_request, &thread]);
+        // 1 is the comment that began the thread.
+        let comment = json!({"parentCommentId": 1, "content": text, "commentType": "text"});
+        let posted = az::<Value>(&self.organization, &args, Some(comment)).await;
+        posted.map(|_| true)
+    }
+
     /// The address of the attachment. The organization can be in any tenant of the login, and the
     /// azure-devops extension tries them all too.
     async fn attach(&self, pull_request: u64, clip: &Path, name: &str) -> Result<String, String> {

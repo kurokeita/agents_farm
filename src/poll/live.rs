@@ -7,7 +7,7 @@ use super::*;
 use crate::live::recording::{self, OWNER};
 use crate::live::{
     MARK, can_write, finding, is_restored, names_to_check, place, reads_as_logged_out,
-    replace_fixture, require_opt_in, undone,
+    replace_fixture, require_opt_in, skipped, undone,
 };
 use crate::projects::{auth_check, run_command};
 
@@ -102,6 +102,26 @@ async fn a_run_start_claims_and_untags_and_its_undo_takes_both_back() {
     undone(&writes, case, undo).await;
 }
 
+/// The ids of the comments with our mark on a pull request: `issues` for its own, `pulls` for those in
+/// its review threads.
+async fn posted(of: &str, draft: &str) -> Result<Vec<String>, String> {
+    let list = format!("repos/{}/{of}/{draft}/comments", repo().path());
+    let ours = format!(".[] | select(.body | contains(\"{MARK}\")) | .id");
+    let read = gh(&["api", "--paginate", &list, "--jq", &ours]).await?;
+    Ok(read.lines().map(String::from).collect())
+}
+
+async fn take_back(of: &str, draft: &str) -> Result<(), String> {
+    for id in posted(of, draft).await? {
+        let comment = format!("repos/{}/{of}/comments/{id}", repo().path());
+        write(&["api", "--method", "DELETE", &comment]).await?;
+    }
+    let left = posted(of, draft).await?.len();
+    (left == 0)
+        .then_some(())
+        .ok_or(format!("{left} comments are still there"))
+}
+
 /// GitHub keeps the uploaded file itself, which no `gh` command deletes.
 #[tokio::test]
 #[ignore = "live"]
@@ -110,32 +130,46 @@ async fn a_clip_goes_on_the_standing_draft_as_one_comment() {
         return;
     }
     let draft = place("AGENTS_FARM_LIVE_GITHUB_PULL_REQUEST").unwrap();
-    let repo = repo();
-    let comments = format!("repos/{}/issues", repo.path());
-    let list = format!("{comments}/{draft}/comments");
-    let ours = format!(".[] | select(.body | contains(\"{MARK}\")) | .id");
-    let posted = async || -> Result<Vec<String>, String> {
-        let read = gh(&["api", "--paginate", &list, "--jq", &ours]).await?;
-        Ok(read.lines().map(String::from).collect())
-    };
     let case = async {
         let clip = crate::live::clip();
         let number = draft.parse().unwrap();
-        repo.post_clip(number, MARK, &clip).await.unwrap();
-        assert_eq!(posted().await.unwrap().len(), 1);
-    };
-    let undo = async {
-        for id in posted().await? {
-            let comment = format!("{comments}/comments/{id}");
-            write(&["api", "--method", "DELETE", &comment]).await?;
-        }
-        let left = posted().await?.len();
-        (left == 0)
-            .then_some(())
-            .ok_or(format!("{left} comments are still there"))
+        repo().post_clip(number, MARK, &clip).await.unwrap();
+        assert_eq!(posted("issues", &draft).await.unwrap().len(), 1);
     };
     let writes = format!("a comment with {MARK} on {URL}/pull/{draft}");
-    undone(&writes, case, undo).await;
+    undone(&writes, case, take_back("issues", &draft)).await;
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn a_reply_goes_into_a_thread_of_the_standing_draft_and_leaves_it_open() {
+    if !can_write() {
+        return;
+    }
+    let Some(item) = standing_issue().await else {
+        return;
+    };
+    let draft = place("AGENTS_FARM_LIVE_GITHUB_PULL_REQUEST").unwrap();
+    let link = format!("{URL}/pull/{draft}");
+    let reviews = format!("repos/{}/pulls/{draft}/reviews", repo().path());
+    let pending = ".[] | select(.state == \"PENDING\") | .id";
+    let pending = gh(&["api", "--paginate", &reviews, "--jq", pending]).await;
+    if !pending.unwrap().is_empty() {
+        // The reply could land in it, where the undo does not find it.
+        return skipped("you have a pending review on the standing draft");
+    }
+    let threads = async || repo().threads(&item, &link).await.unwrap().unwrap();
+    let thread = threads().await.remove(0).id;
+    let text = format!("{MARK} `code` \"$(id)\"\n\n- a list");
+    let case = async {
+        assert_eq!(reply(&thread, &text).await, Ok(true));
+        assert_eq!(posted("pulls", &draft).await.unwrap().len(), 1);
+        let now = threads().await.into_iter().find(|now| now.id == thread);
+        let last = now.expect("the thread is still unresolved").comments.pop();
+        assert_eq!(last.unwrap().body, text);
+    };
+    let writes = format!("a reply with {MARK} in a review thread of {link}");
+    undone(&writes, case, take_back("pulls", &draft)).await;
 }
 
 /// The APIs that a `gh` command called.

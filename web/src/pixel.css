@@ -883,6 +883,11 @@ button.chip {
 	overflow-y: auto;
 }
 
+/* The error of one button moves none of the others. */
+.entry .pane-actions > .form-error {
+	order: 1;
+}
+
 .image-placeholder {
 	display: inline-block;
 	padding: 6px 8px;

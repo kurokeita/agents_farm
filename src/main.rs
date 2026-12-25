@@ -44,7 +44,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
-use runs::{clip, restart, rework, teardown};
+use runs::{clip, reply, restart, rework, teardown};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -249,6 +249,8 @@ async fn main() {
         .route("/api/agents/{agent}/clip", get(clip::play))
         .route("/api/inbox/{id}/answer", post(inbox::answer))
         .route("/api/inbox/{id}/dismiss", post(inbox::dismiss))
+        .route("/api/inbox/{id}/post", post(reply::post))
+        .route("/api/inbox/{id}/skip", post(reply::skip))
         .fallback(bundle_file)
         .layer(middleware::from_fn(local_names_only))
         .with_state(state);

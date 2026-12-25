@@ -389,6 +389,97 @@ async fn a_linked_draft_has_an_unresolved_review_thread() {
     );
 }
 
+/// The repo of the scratch project, which has the project's name.
+fn repo_of(board: &Board) -> Repo {
+    Repo {
+        organization: board.organization.clone(),
+        project: board.project.clone(),
+        name: board.project.clone(),
+    }
+}
+
+async fn invoke(repo: &Repo, draft: &str, resource: &str, more: &[&str]) -> Result<Value, String> {
+    let organization = organization_url(&repo.organization);
+    let route = [
+        format!("project={}", repo.project),
+        format!("repositoryId={}", repo.name),
+        format!("pullRequestId={draft}"),
+    ];
+    let mut args = vec!["devops", "invoke", "--area", "git", "--resource", resource];
+    args.extend(["--api-version", "7.1", "--route-parameters"]);
+    args.extend(route.iter().map(String::as_str));
+    args.extend(more);
+    args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
+    let out = run_command("az", &args).await?;
+    // A delete answers with nothing.
+    Ok(serde_json::from_str(&out).unwrap_or_default())
+}
+
+/// The entries of an answer with our mark in `text`, so an undo never takes what someone else wrote.
+fn ours(mut read: Value, text: &str) -> Result<Vec<Value>, String> {
+    let all = read["value"].as_array_mut().map(std::mem::take);
+    let all = all.ok_or("the answer has no list")?;
+    let has_mark = |entry: &Value| {
+        let text = entry.pointer(text).and_then(Value::as_str);
+        text.is_some_and(|text| text.contains(MARK))
+    };
+    Ok(all.into_iter().filter(has_mark).collect())
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn a_reply_goes_into_a_thread_of_a_linked_draft_and_leaves_it_active() {
+    if !can_write() {
+        return;
+    }
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let mut drafts = items.iter().flat_map(|item| {
+        let ids = item.open_pull_requests(true);
+        ids.map(move |id| (item, id))
+    });
+    let Some((item, draft)) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+    let repo = repo_of(&board);
+    let link = format!("{}/pullrequest/{draft}", repo.url());
+    let threads = async || {
+        let threads = board.threads(item, &link, &repo.url()).await;
+        threads.unwrap().unwrap()
+    };
+    let thread = threads().await.remove(0).id;
+    let text = format!("{MARK} `code` \"$(id)\"\n\n- a list");
+    let in_thread = format!("threadId={thread}");
+    let comments = "pullRequestThreadComments";
+    let replies = async || {
+        ours(
+            invoke(&repo, draft, comments, &[&in_thread]).await?,
+            "/content",
+        )
+    };
+    let case = async {
+        let number = draft.parse().unwrap();
+        assert_eq!(repo.reply(number, &thread, &text).await, Ok(true));
+        assert_eq!(replies().await.unwrap().len(), 1);
+        let now = threads().await.into_iter().find(|now| now.id == thread);
+        let last = now.expect("the thread is still active").comments.pop();
+        assert_eq!(last.unwrap().body, text);
+    };
+    let undo = async {
+        for reply in replies().await? {
+            let comment = format!("commentId={}", reply["id"]);
+            let comment = [&*in_thread, &comment, "--http-method", "DELETE"];
+            invoke(&repo, draft, comments, &comment).await?;
+        }
+        let left = replies().await?.len();
+        (left == 0)
+            .then_some(())
+            .ok_or(format!("{left} replies are still there"))
+    };
+    let writes = format!("a reply with {MARK} in thread {thread} of pull request {draft}");
+    undone(&writes, case, undo).await;
+}
+
 #[tokio::test]
 #[ignore = "live"]
 async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
@@ -401,40 +492,16 @@ async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
     let Some(draft) = drafts.next() else {
         return skipped("the scratch project has no linked draft pull request");
     };
-    let repo = Repo {
-        organization: board.organization.clone(),
-        project: board.project.clone(),
-        name: board.project.clone(),
+    let repo = repo_of(&board);
+    let invoke = async |resource: &str, more: &[&str]| invoke(&repo, draft, resource, more).await;
+    let threads = async || {
+        let read = invoke("pullRequestThreads", &[]).await?;
+        ours(read, "/comments/0/content")
     };
-    let organization = organization_url(&repo.organization);
-    let route = [
-        format!("project={}", repo.project),
-        format!("repositoryId={}", repo.name),
-        format!("pullRequestId={draft}"),
-    ];
-    let invoke = async |resource: &str, more: &[&str]| -> Result<Value, String> {
-        let mut args = vec!["devops", "invoke", "--area", "git", "--resource", resource];
-        args.extend(["--api-version", "7.1", "--route-parameters"]);
-        args.extend(route.iter().map(String::as_str));
-        args.extend(more);
-        args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
-        let out = run_command("az", &args).await?;
-        // A delete answers with nothing.
-        Ok(serde_json::from_str(&out).unwrap_or_default())
+    let attachments = async || {
+        let read = invoke("pullRequestAttachments", &[]).await?;
+        ours(read, "/displayName")
     };
-    // Found by the mark, so an undo never takes what someone else wrote.
-    let ours = async |resource: &str, text: &str| -> Result<Vec<Value>, String> {
-        let mut read = invoke(resource, &[]).await?;
-        let all = read["value"].as_array_mut().map(std::mem::take);
-        let all = all.ok_or(format!("{resource} answered without a list"))?;
-        let has_mark = |entry: &Value| {
-            let text = entry.pointer(text).and_then(Value::as_str);
-            text.is_some_and(|text| text.contains(MARK))
-        };
-        Ok(all.into_iter().filter(has_mark).collect())
-    };
-    let threads = async || ours("pullRequestThreads", "/comments/0/content").await;
-    let attachments = async || ours("pullRequestAttachments", "/displayName").await;
     let name = format!("{MARK}.webm");
     let case = async {
         let number = draft.parse().unwrap();

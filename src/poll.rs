@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse};
+use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse, run_with_input};
 use crate::runs::ListedRun;
 use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
@@ -649,6 +649,19 @@ impl Repo {
         args.extend(["--body", text, "--attach", &clip]);
         write(&args).await.map(drop)
     }
+}
+
+/// Leaves the thread as open as it was. `false` when tracker writes are off.
+pub async fn reply(thread: &str, text: &str) -> Result<bool, String> {
+    if !tracker_writes::allow(&format!("a reply in the thread {thread}")) {
+        return Ok(false);
+    }
+    let query = format!("query={}", include_str!("github_reply.graphql"));
+    let thread = format!("thread={thread}");
+    let args = [
+        "api", "graphql", "-f", &query, "-f", &thread, "-F", "body=@-",
+    ];
+    run_with_input("gh", &args, text).await.map(|_| true)
 }
 
 /// `false` when tracker writes are off, so nothing was written.

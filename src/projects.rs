@@ -128,6 +128,11 @@ impl AppState {
         let _ = db.execute("ALTER TABLE runs ADD COLUMN stopped_by TEXT", []);
         // And for one from before rework runs.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN rework TEXT", []);
+        // And for one from before Proposed replies.
+        let _ = db.execute("ALTER TABLE inbox ADD COLUMN thread TEXT", []);
+        let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
+        let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
+        let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,6 +160,7 @@ impl AppState {
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
             .expect("free the farmhands of paused runs");
         runs::clip::give_up_on_cut_off_posts(&db).expect("give up on cut off clip posts");
+        runs::reply::doubt_cut_off_posts(&db).expect("doubt cut off posts of replies");
         Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,

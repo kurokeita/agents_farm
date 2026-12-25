@@ -1,0 +1,5 @@
+mutation Reply($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) {
+    comment { url }
+  }
+}

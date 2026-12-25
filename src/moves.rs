@@ -27,7 +27,7 @@ pub async fn make(
         .tracker(project_id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
     if !tracker_writes::are_on() {
-        return Err(refuse(StatusCode::CONFLICT, WRITES_OFF));
+        return Err(refuse(StatusCode::CONFLICT, tracker_writes::ARE_OFF));
     }
     state.reserve_move(project_id, number)?;
     // A task of its own: a closed browser tab must not cut the tracker writes in half.
@@ -42,8 +42,6 @@ pub async fn make(
         .await
         .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
 }
-
-const WRITES_OFF: &str = "Tracker writes are off";
 
 impl AppState {
     /// Keeps runs and other moves off the work item until its entry in `moving` goes.
@@ -157,5 +155,6 @@ async fn set_tag(repo: &Repo, item: &WorkItem, tag: &str) -> Result<(), String> 
 
 /// Writes that were switched off half way count as a failure, since a move is nothing but writes.
 fn done(written: Result<bool, String>) -> Result<(), String> {
-    written?.then_some(()).ok_or_else(|| WRITES_OFF.into())
+    let off = || tracker_writes::ARE_OFF.into();
+    written?.then_some(()).ok_or_else(off)
 }

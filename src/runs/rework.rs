@@ -11,7 +11,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{OF_ITS_TRACKER, Run, git, start_run, teardown};
+use super::{OF_ITS_TRACKER, Run, git, reply, start_run, teardown};
 use crate::poll;
 use crate::projects::{AppState, Failure, bad_request, refuse, run_command};
 use crate::review::{Finding, Judgment};
@@ -282,23 +282,50 @@ impl AppState {
 
     /// The remote branch has all commits of `run`, so those of earlier rework runs on it too.
     async fn store_pushed(&self, run: &Run, worktree: &str) -> Result<(), String> {
-        self.store_in_rework(run.id, "$.pushed", &json!(true))?;
-        // By the run's own Tracker URL, since the project can have another one by now.
-        let earlier = "SELECT id, rework FROM runs WHERE rework IS NOT NULL AND id <> ?1
+        // By the run's own Tracker URL, since the project can have another one by now. In order, so the
+        // latest reply to a thread stays.
+        let reworks = "SELECT id, rework FROM runs WHERE rework IS NOT NULL
             AND (project_id, work_item, tracker_url) =
-                (SELECT project_id, work_item, tracker_url FROM runs WHERE id = ?1)";
-        let earlier: Vec<(i64, Option<String>)> =
-            self.rows(earlier, [run.id], |r| Ok((r.get(0)?, r.get(1)?)));
-        for (id, rework) in earlier {
+                (SELECT project_id, work_item, tracker_url FROM runs WHERE id = ?1)
+            ORDER BY id";
+        let reworks: Vec<(i64, Option<String>)> =
+            self.rows(reworks, [run.id], |r| Ok((r.get(0)?, r.get(1)?)));
+        for (id, rework) in reworks {
             if let Some(rework) = Rework::stored(rework)
                 && !rework.pushed
-                && !rework.head.is_empty()
-                && holds(worktree, "HEAD", &rework.head).await
+                && (id == run.id
+                    || !rework.head.is_empty() && holds(worktree, "HEAD", &rework.head).await)
             {
-                self.store_in_rework(id, "$.pushed", &json!(true))?;
+                self.store_with_replies(id, &rework)
+                    .map_err(|e| format!("could not store the push of run {id}: {e}"))?;
             }
         }
         Ok(())
+    }
+
+    /// Both in one transaction, so a restart or a Retry of Push never brings back a reply that the dev
+    /// has posted or skipped.
+    fn store_with_replies(&self, run: i64, rework: &Rework) -> rusqlite::Result<()> {
+        let results = self.row_results(run);
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let pushed =
+            "UPDATE runs SET rework = json_set(rework, '$.pushed', json('true')) WHERE id = ?1";
+        tx.execute(pushed, [run])?;
+        for (place, picked) in (1..).zip(&rework.rows) {
+            if let Row::Thread { .. } = picked.row
+                && !rework.head.is_empty()
+                && let Some(RowResult {
+                    result: RowEnd::Fixed,
+                    reply: Some(text),
+                    ..
+                }) = results.iter().find(|result| result.row == place)
+                && !text.trim().is_empty()
+            {
+                reply::propose(&tx, run, &picked.subject, text)?;
+            }
+        }
+        tx.commit()
     }
 
     /// The rows that the rework runs of a work item fixed: only with a commit, which has to be on the
