@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::pin::pin;
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -35,8 +36,8 @@ static TRACKER_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_millis(crate::env_or("AGENTS_FARM_TRACKER_TIMEOUT_MS", 60_000))
 });
 
-// Lock order: turn, polls, planting, asked or listeners, chores, moving, line, then db or halts,
-// then removing. The drop of a `Farmhand` locks line and db.
+// Lock order: saving, turn, polls, planting, asked or listeners, chores, moving, line, then db or
+// halts, then removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -54,6 +55,8 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
+    /// Held while a project is stored, so that no other one takes its tracker in between.
+    saving: Mutex<()>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
     /// Held by an un-plant, so that the run's turn does not come in the middle of it.
@@ -70,6 +73,8 @@ pub struct AppState {
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,
+    /// What the pages are told. Only `tracker_writes::watch` sets it, so they hear of every change.
+    pub tracker_writes: AtomicBool,
 }
 
 impl AppState {
@@ -181,6 +186,7 @@ impl AppState {
             moving: Mutex::default(),
             chores: Mutex::default(),
             removing: Mutex::default(),
+            saving: Mutex::default(),
             line: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             max_farmhands,
@@ -189,6 +195,7 @@ impl AppState {
             listeners: Mutex::default(),
             poll_interval,
             grace,
+            tracker_writes: tracker_writes::are_on().into(),
         })
     }
 
@@ -255,7 +262,7 @@ impl AppState {
                 "farmhands": {"limit": self.farmhand_limit(), "busy": self.busy_farmhands()},
             },
             "inbox": self.inbox(),
-            "trackerWrites": tracker_writes::are_on(),
+            "trackerWrites": self.tracker_writes.load(Ordering::Relaxed),
             "runDefaults": self.run_defaults(),
             "maxFarmhands": self.max_farmhands,
             "tabTitlePrefix": self.tab_title_prefix(),
@@ -289,6 +296,24 @@ impl AppState {
         )
     }
 
+    /// Two projects on one tracker could each run an agent on the same work item.
+    fn check_tracker_is_free(&self, id: Option<i64>, input: &ProjectInput) -> Result<(), Failure> {
+        let reads_it = |p: &Project| {
+            Some(p.id) != id
+                && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+                && p.scope.overlaps(&input.scope)
+        };
+        let Some(other) = self.list().into_iter().find(reads_it) else {
+            return Ok(());
+        };
+        let what = match input.tracker.as_str() {
+            "github" => "this Tracker URL",
+            _ => "work items under this area path",
+        };
+        let message = format!("The project {} already reads {what}", other.name);
+        Err(refuse(StatusCode::CONFLICT, message))
+    }
+
     /// With no id, SQLite gives the project a new one.
     fn save(
         &self,
@@ -296,6 +321,9 @@ impl AppState {
         input: ProjectInput,
         repo_url: String,
     ) -> Result<Project, Failure> {
+        let _saving = self.saving.lock().unwrap();
+        // Again, since another save can have ended during this one's auth check.
+        self.check_tracker_is_free(id, &input)?;
         let ProjectInput {
             name,
             tracker,
@@ -554,12 +582,29 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
-    match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
-        Ok(url) => Ok(url.trim().to_string()),
-        Err(_) => Err(bad_request(format!(
+    let get_url = ["-C", clone_path, "remote", "get-url", "origin"];
+    let url = run_command("git", &get_url).await.map_err(|_| {
+        bad_request(format!(
             "{clone_path} is not a git clone with an origin remote"
-        ))),
+        ))
+    })?;
+    let locate = [
+        "-C",
+        clone_path,
+        "rev-parse",
+        "--show-prefix",
+        "--show-toplevel",
+    ];
+    // Git fails here in a bare clone, which has no folder to be inside of.
+    if let Ok(place) = run_command("git", &locate).await
+        && let Some((prefix, root)) = place.trim_end().split_once('\n')
+        && !prefix.is_empty()
+    {
+        return Err(bad_request(format!(
+            "{clone_path} is a folder inside a git clone. Choose the root of the clone: {root}"
+        )));
     }
+    Ok(url.trim().to_string())
 }
 
 pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
@@ -723,20 +768,7 @@ async fn save(
     }
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
-    // Two projects on one tracker could each run an agent on the same work item.
-    let reads_it = |p: &Project| {
-        Some(p.id) != id
-            && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-            && p.scope.overlaps(&input.scope)
-    };
-    if let Some(other) = state.list().into_iter().find(reads_it) {
-        let what = match tracker {
-            Tracker::GitHub(_) => "this Tracker URL",
-            Tracker::AzureDevOps(_) => "work items under this area path",
-        };
-        let message = format!("The project {} already reads {what}", other.name);
-        return Err(refuse(StatusCode::CONFLICT, message));
-    }
+    state.check_tracker_is_free(id, &input)?;
     let origin = origin_url(&input.clone_path).await?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
     let (repo_url, warning) = match &tracker {

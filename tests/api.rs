@@ -428,6 +428,34 @@ async fn an_open_stream_hears_when_tracker_writes_switch() {
 }
 
 #[tokio::test]
+async fn no_open_stream_is_left_with_tracker_writes_off_after_a_quick_off_and_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let mut stream = EventStream::open(&host).await;
+    let switch = |value: &str| {
+        let line = format!("AGENTS_FARM_TRACKER_WRITES={value}\n");
+        std::fs::write(host.fakes.path().join(".env"), line).unwrap();
+    };
+
+    switch("off");
+    let hide = json!({"hideOthers": true});
+    send(reqwest::Method::PUT, &host, "/api/hide-others", &hide).await;
+    let snapshot = stream.snapshot_until(|s| s["hideOthers"] == true).await;
+    switch("on");
+
+    let mut told = snapshot["trackerWrites"].clone();
+    // Three times as long as the host takes to look at the switch again.
+    let rest = stream.find(|name, data| {
+        if name == "snapshot" {
+            told = serde_json::from_str::<Value>(data).unwrap()["trackerWrites"].clone();
+        }
+        None::<()>
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), rest).await;
+    assert_eq!(told, true);
+}
+
+#[tokio::test]
 async fn two_instances_keep_their_own_sqlite_files() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let host_a = Host::start(a.path());
@@ -599,6 +627,56 @@ async fn a_tracker_url_belongs_to_one_project() {
 
     assert_eq!(status, 409, "{body}");
     assert_eq!(projects(&host).await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn of_two_saves_at_once_only_one_gets_the_tracker_url() {
+    let (data, gates) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let origins = ["acme/one", "acme/two"];
+    let clones = origins.map(|repo| clone_with_origin(Some(&format!("https://github.com/{repo}"))));
+    let opened = ["one", "two"].map(|name| gates.path().join(name));
+    let asked = ["one.asked", "two.asked"].map(|name| gates.path().join(name));
+    let checks = [0, 1].map(|n| {
+        json!({"args": ["repo", "view", origins[n], "--json", "nameWithOwner"], "until": opened[n]})
+    });
+    let host = Host::start_with(data.path(), json!({"gh": checks}));
+    // Neither auth check ends before both have begun.
+    let at_once = async |method: reqwest::Method, paths: [&str; 2], tracker_url: &str| {
+        for gate in opened.iter().chain(&asked) {
+            let _ = std::fs::remove_file(gate);
+        }
+        let open = async {
+            wait_for(|| asked.iter().all(|gate| gate.exists())).await;
+            opened
+                .iter()
+                .for_each(|gate| std::fs::write(gate, "").unwrap());
+        };
+        let bodies = [0, 1].map(|n| project_body(clones[n].path(), tracker_url));
+        let (one, two, ()) = tokio::join!(
+            send(method.clone(), &host, paths[0], &bodies[0]),
+            send(method.clone(), &host, paths[1], &bodies[1]),
+            open
+        );
+        let refused = if one.0 == 200 { &two } else { &one };
+        assert_eq!((one.0.min(two.0), refused.0), (200, 409), "{one:?} {two:?}");
+        let error = refused.1["error"].as_str().unwrap();
+        assert!(error.contains("already reads this Tracker URL"), "{error}");
+    };
+
+    let add = ["/api/projects"; 2];
+    let widgets = "https://github.com/acme/widgets";
+    at_once(reqwest::Method::POST, add, widgets).await;
+    let gizmos = "https://github.com/acme/gizmos";
+    let (status, body) = add_project(&host, clones[0].path(), gizmos).await;
+    assert_eq!(status, 200, "{body}");
+    let edit = ["/api/projects/1", "/api/projects/2"];
+    at_once(
+        reqwest::Method::PUT,
+        edit,
+        "https://github.com/acme/gadgets",
+    )
+    .await;
+    assert_eq!(projects(&host).await.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -792,6 +870,45 @@ async fn clone_without_origin_or_not_a_clone_is_refused() {
         assert!(body["error"].as_str().unwrap().contains("origin"), "{body}");
     }
     assert_eq!(projects(&host).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_folder_inside_a_clone_is_refused_with_the_root_to_choose() {
+    let (data, clone) = (
+        tempfile::tempdir().unwrap(),
+        clone_with_origin(Some("https://github.com/acme/widgets.git")),
+    );
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let url = "https://github.com/acme/widgets";
+    let others = tempfile::tempdir().unwrap();
+    let [link, linked, bare] = ["link", "linked", "bare"].map(|name| others.path().join(name));
+    std::os::unix::fs::symlink(clone.path(), &link).unwrap();
+    git(clone.path(), &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let add = ["worktree", "add", "-q", linked.to_str().unwrap()];
+    git(clone.path(), &add);
+    let copy = ["clone", "-q", "--bare", ".", bare.to_str().unwrap()];
+    git(clone.path(), &copy);
+    git(&bare, &["remote", "set-url", "origin", url]);
+    std::fs::create_dir(clone.path().join("app")).unwrap();
+    let root = clone.path().canonicalize().unwrap();
+    let refused = |(status, body): (u16, Value)| {
+        assert_eq!(status, 400, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.ends_with(root.to_str().unwrap()), "{body}");
+    };
+
+    for path in [clone.path().join("app"), link.join("app")] {
+        refused(add_project(&host, &path, url).await);
+    }
+    assert_eq!(projects(&host).await, json!([]));
+
+    let (status, body) = add_project(&host, clone.path(), url).await;
+    assert_eq!(status, 200, "{body}");
+    refused(edit_project(&host, 1, &clone.path().join("app"), url).await);
+    for path in [link, linked, bare] {
+        let (status, body) = edit_project(&host, 1, &path, url).await;
+        assert_eq!(status, 200, "{body}");
+    }
 }
 
 #[tokio::test]
@@ -7049,6 +7166,32 @@ async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alon
 }
 
 #[tokio::test]
+async fn retry_stage_without_the_worktree_folder_names_the_folder() {
+    let failed = json!({"verify": {"outcome": {"status": "failed", "summary": "No."}}});
+    for farm in [
+        TriageFarm::held(failed).await,
+        TriageFarm::with_setup("script", "exit 1", json!({})).await,
+    ] {
+        assert_eq!(farm.work().await.0, 200);
+        farm.until_run_is("paused").await;
+        let first = farm.inbox_of(1).await[0]["id"].clone();
+        let folder = farm.worktree().canonicalize().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+        let raised = |s: &Value| s["inbox"][0]["id"].is_i64() && s["inbox"][0]["id"] != first;
+        let snapshot = snapshot_until(&farm.host, raised).await;
+        let body = snapshot["inbox"][0]["body"].as_str().unwrap();
+        assert!(
+            body.contains("worktree folder of this run is gone"),
+            "{body}"
+        );
+        assert!(body.contains(folder.to_str().unwrap()), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn git_refuses_a_branch_that_another_worktree_has_checked_out() {
     let farm = TriageFarm::stopped().await;
     std::fs::remove_dir_all(farm.worktree()).unwrap();
@@ -10058,8 +10201,12 @@ async fn a_cut_off_start_on_azure_devops_gives_back_the_owner_the_state_and_the_
     let undone = then(az_patch(5, &undo, 200, &json!({})), "taken.json");
     runs.farm.host.script(&scenario(&untagged, &[undone]));
 
-    let has_notice = |s: &Value| s["inbox"].as_array().unwrap().len() == 1;
-    let notice = snapshot_until(&runs.farm.host, has_notice).await["inbox"][0].clone();
+    // Until the first good poll the inbox can hold the Notice of a failed one.
+    let not_started = |s: &Value| {
+        let inbox = s["inbox"].as_array().unwrap();
+        inbox.len() == 1 && inbox[0]["reason"] == "not started"
+    };
+    let notice = snapshot_until(&runs.farm.host, not_started).await["inbox"][0].clone();
     let body = notice["body"].as_str().unwrap();
     assert!(body.contains("assigned to octocat"), "{notice}");
     assert_eq!(runs.writes(), [json!(undo)]);

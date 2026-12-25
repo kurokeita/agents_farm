@@ -20,6 +20,7 @@ import {
 } from "./fixtures";
 import {
 	type NoticeEntry,
+	navigate,
 	type Poll,
 	type Run,
 	useFarm,
@@ -72,6 +73,7 @@ function show(
 			farmhands: { limit: 12, busy: [] },
 		},
 		inbox: [],
+		feedbackDrafts: {},
 	});
 	render(<App reconnect={() => {}} />);
 }
@@ -1695,6 +1697,34 @@ test("the feedback box sends to the latest run, or interrupts its agent", async 
 		["/api/runs/3/feedback", { text: "Use S3.", now: false }],
 		["/api/runs/3/feedback", { text: "Skip the docs.", now: true }],
 	]);
+});
+
+test("typed feedback outlives the pane, for its own run only, until it is sent", async () => {
+	show(item(), { run: running });
+	pollBrings({
+		workItems: [item(), item({ number: 8, title: "Add a greeting" })],
+		runs: { "7": [running], "8": [{ ...running, id: 4 }] },
+	});
+	const close = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	const open = (number: number) => {
+		act(() => navigate(`/projects/1/work-items/${number}`));
+		openTranscriptTab();
+	};
+	openTranscriptTab();
+	type("Use S3.");
+	close();
+	expect(screen.queryByRole("dialog")).toBeNull();
+	open(8);
+	expect(feedbackBox()).toHaveValue("");
+	open(7);
+	expect(feedbackBox()).toHaveValue("Use S3.");
+
+	fireEvent.submit(feedbackBox());
+	close();
+	await act(async () => {});
+	open(7);
+	expect(feedbackBox()).toHaveValue("");
 });
 
 test("refused feedback says why and stays in the box", async () => {

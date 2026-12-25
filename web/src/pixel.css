@@ -365,6 +365,7 @@ textarea.pixel-input {
 .path-row {
 	display: flex;
 	gap: 8px;
+	min-width: 0;
 }
 
 .path-row > :is(.field, .pixel-input) {

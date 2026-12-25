@@ -110,7 +110,7 @@ Settled when the first GitHub project shipped:
 
 - A GitHub Tracker URL is `https://github.com/<owner>/<repo>`, with an optional trailing slash.
 - The two read calls are `gh issue list --repo <owner>/<repo> --state all --limit 1 --json number` for the tracker scope and `gh repo view <owner>/<repo> --json nameWithOwner` for the repo named by the clone's `origin`.
-- A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved.
+- A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved. So is a folder inside a clone, because a worktree holds the whole repository. The error names the root of the clone.
 - Tests script the fake `gh` with a JSON file named by `AGENTS_FARM_FAKE_SCENARIO`: `{"gh": [{"args": [...], "stdout": "", "stderr": "", "exit": 0}]}`. A call replays the entry whose args match exactly; any other call exits 99.
 - There is no router library. The open project is the path `/projects/<id>`, kept with `history.pushState`.
 - With no project and a live stream, the dialog stays open on Escape, because the screen has nothing else to show.
@@ -2233,7 +2233,7 @@ The pane shows:
 - **Inbox tab:** the inbox entries of this work item. See Inbox.
 - **Transcript tab:** the transcript of each agent of the run. A Resume or a Retry stage adds to the transcript of its stage: a line says that the stage resumed or was retried, and what the agents before it did stays above. See Backend for a transcript opened late and a deleted transcript.
 - **Time since the agent's last event.**
-- **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. A paused or waiting run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
+- **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. The page keeps an unsent text for its run until a reload. A paused or waiting run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.

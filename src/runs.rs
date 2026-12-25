@@ -2281,6 +2281,13 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
+        // Before the spawn, whose error for it reads as if the program were missing.
+        if !run.worktree.is_dir() {
+            return Err(format!(
+                "The worktree folder of this run is gone: {}. Put it back and retry the stage, or stop the run and start a new one.",
+                run.worktree.display()
+            ));
+        }
         let silent = tokio::select! {
             silent = silent_port(state, run) => silent,
             () = &mut halt => return Ok(Outcome::interrupted()),

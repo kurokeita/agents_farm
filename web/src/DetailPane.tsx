@@ -470,7 +470,6 @@ function PaneTabs({
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
-	const [draft, setDraft] = useState("");
 	const paneTab = useFarm((s) => s.paneTab);
 	const readOnly = item?.owner === "other";
 	return (
@@ -564,9 +563,7 @@ function PaneTabs({
 									agent={shown.agents[shown.place]}
 								/>
 							)}
-							{latest && (
-								<FeedbackBox run={run} draft={draft} onDraft={setDraft} />
-							)}
+							{latest && <FeedbackBox run={run} />}
 						</Fragment>
 					);
 				})}
