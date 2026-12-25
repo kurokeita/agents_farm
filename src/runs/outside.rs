@@ -103,8 +103,10 @@ pub async fn stop_edited(state: &Arc<AppState>, id: i64, begun: Vec<Begun>) {
                 None
             }
         };
-        // A run that is just ending or going on is refused, and the next poll finds it again.
+        // A run that is just ending or going on is refused, and the next poll finds it again. One that
+        // the dev stopped since can have a teardown now, which `end_early` would cut off.
         if let Some(edit) = edit
+            && state.unfinished_runs(id).contains_key(&number)
             && let Err((_, Json(e))) = end_early(state.clone(), run, Stop::Outside(edit)).await
         {
             eprintln!("could not stop run {run}: {e}");

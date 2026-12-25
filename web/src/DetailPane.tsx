@@ -511,7 +511,8 @@ function PaneTabs({
 									<RunActions
 										run={run.id}
 										actions={runActions(run, runs, inbox).filter(
-											(action) => !(readOnly && action === "setup"),
+											(action) =>
+												!readOnly || action === "pause" || action === "stop",
 										)}
 										interrupted={run.interrupted}
 										note={latest ? note : undefined}

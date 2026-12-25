@@ -554,7 +554,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
-- A work item owned by another person is read-only: it takes no command, Run setup again and Delete transcripts included. One exception: Tear down still works on the kept worktree of a work item that went to another assignee.
+- A work item owned by another person is read-only: it takes no command, Run setup again, Resume, Retry stage and Delete transcripts included. Tear down still works on the kept worktree of a work item that went to another assignee, and Pause and Stop work until the next poll stops its run.
 - The Hide others' items filter removes work items owned by others from view. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
 
@@ -1372,6 +1372,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A Stop by the dev raises no Notice.
 - Continuing after Stop means a new run.
 - An outside edit of the work item also stops its run. The run stops and keeps its worktree when the work item becomes Done or Hidden, goes to another assignee, or gains `ready-for-human`.
+- "Another assignee" is anyone but the account that the tracker's CLI is logged in as. So a login as another account also stops the runs whose work items belong to the first one.
 - When the work item of a working or rework run becomes Done or Hidden, the only inbox entry is the teardown Notice, which says the run was stopped and why. The other two outside edits post a "stopped outside" Notice, which the dev dismisses. See Inbox.
 - A triage run has no teardown Notice, so any outside edit that stops it, Done and Hidden included, posts the "stopped outside" Notice.
 - A triage run does not stop for `wontfix` or `ready-for-human`: its own agent sets the triage tags, and the tracker does not tell who set one.

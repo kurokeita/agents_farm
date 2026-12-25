@@ -620,6 +620,18 @@ test("a work item that someone else took stays readable and offers nothing but T
 	expect(tearDown()).not.toHaveAttribute("aria-disabled", "true");
 });
 
+test("a paused run on a work item that someone else took offers only Stop", () => {
+	const paused: Run = { ...withApp, state: "paused" };
+	show(item({ state: "working", owner: "mine" }), { run: paused });
+	openTranscriptTab();
+	expect(screen.getByRole("button", { name: "Retry stage" })).toBeVisible();
+
+	pollBrings({ workItems: [item({ state: "working", owner: "other" })] });
+
+	expect(screen.queryByRole("button", { name: "Retry stage" })).toBeNull();
+	expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+});
+
 test("Tear down still works when the check for unsaved work fails", async () => {
 	show(item({ state: "done" }));
 	pollBrings(idleWorktree);

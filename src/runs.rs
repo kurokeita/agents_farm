@@ -408,6 +408,7 @@ impl AppState {
         run: &Run,
         note: &str,
     ) -> Result<oneshot::Receiver<Farmhand>, Failure> {
+        self.check_not_others(run.project.id, run.number)?;
         // Held to the end, so that a Pause or a Stop finds the run in the line or not waiting at all.
         let _planting = self.planting.lock().unwrap();
         if let Some(chore) = self.chores.lock().unwrap().get(&run.of()) {

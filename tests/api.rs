@@ -9817,6 +9817,73 @@ async fn a_teardown_notice_from_before_the_run_does_not_hide_why_the_run_was_sto
 }
 
 #[tokio::test]
+async fn a_work_item_that_is_open_again_before_its_run_stopped_still_gets_the_notice() {
+    let stages = working(json!({"implement": {"stuck": true}}));
+    let scenario = triage_scenario(facts(&[], &["kurokeita"]), &[RELEASE], stages);
+    let farm = TriageFarm::start(&scenario).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(2).await;
+    farm.show(closed("COMPLETED"));
+    wait_for(|| !farm.host.calls("interrupt").is_empty()).await;
+
+    farm.show(facts(&[], &["kurokeita"]));
+
+    farm.until_run_is("stopped").await;
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("It is done."), "{body}");
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn an_edit_that_is_read_late_leaves_the_teardown_of_a_stopped_run_alone() {
+    let stages = working(json!({"implement": {"until": "/never"}}));
+    let scenario = triage_scenario(facts(&[], &["kurokeita"]), &[RELEASE], stages);
+    let farm = TriageFarm::start(&scenario).await;
+    let [read, go] = ["read", "go"].map(|f| farm.fake_file(f));
+    let script = format!("until [ -e '{go}' ]; do sleep 0.1; done; rm -rf \"$PWD\"");
+    assert_eq!(farm.save_settings(teardown_script(&script)).await.0, 200);
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(2).await;
+    let mut slow = triage_scenario(closed("COMPLETED"), &[], working(json!({})));
+    let calls = slow["gh"].as_array_mut().unwrap();
+    let is_the_read = |call: &&mut Value| call["args"].to_string().contains("OneIssue\"");
+    calls.iter_mut().find(is_the_read).unwrap()["until"] = read.clone().into();
+    farm.host.script(&slow);
+    wait_for(|| std::path::Path::new(&format!("{read}.asked")).exists()).await;
+
+    farm.show(closed("COMPLETED"));
+    farm.stop_run(1).await;
+    assert_eq!(farm.tear_down().await.0, 200);
+    std::fs::write(&read, "").unwrap();
+    farm.polled(&closed("COMPLETED")).await;
+    std::fs::write(&go, "").unwrap();
+
+    wait_for(|| !farm.worktree().exists()).await;
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_does_not_go_on_with_a_work_item_that_someone_else_took() {
+    let farm = TriageFarm::at_implement(true).await;
+    // No poll brings the new owner, only the dev's Refresh.
+    let mut unlisted = triage_scenario(taken(), &[RELEASE], working(json!({})));
+    unlisted["gh"][0]["exit"] = 1.into();
+    farm.host.script(&unlisted);
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+    let refresh = format!("/api/projects/1/work-items/{TRIAGED}/refresh");
+    let answer = send(reqwest::Method::POST, &farm.host, &refresh, &json!({})).await;
+    assert_eq!(answer.0, 200, "{answer:?}");
+
+    let (status, body) = farm.command("retry", &json!({})).await;
+
+    assert_eq!(status, 409, "{body}");
+    farm.until_run_is("paused").await;
+    assert_eq!(farm.host.calls("claude").len(), 2);
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+}
+
+#[tokio::test]
 async fn a_work_item_that_someone_else_took_keeps_a_read_only_plot_until_its_worktree_goes() {
     let farm = TriageFarm::at_implement(false).await;
     farm.show(taken());
