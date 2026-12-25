@@ -33,7 +33,7 @@ use crate::stages::{self, Stage, Subject, Work};
 use crate::stream::{CriterionResult, Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
-use crate::work_items::{Edit, Owner, READY_FOR_HUMAN, State as LocalState, WorkItem};
+use crate::work_items::{Edit, READY_FOR_HUMAN, State as LocalState, WorkItem};
 
 pub mod clip;
 pub mod outside;
@@ -1393,10 +1393,13 @@ async fn prepare_run(
         let item = tracker.read_one(number, on_board).await.map_err(failed)?;
         let why = match item {
             Some(item) if item.can_start(triages) => return Ok(item),
-            Some(item) if item.is_done() => ": it is done",
-            Some(item) if item.owner == Owner::Other => ": it is assigned to someone else",
-            Some(_) => " in its present state",
-            None => ": it is no longer on the board",
+            Some(item) if item.is_done() => ": it is done".into(),
+            Some(item) => item
+                .taken_by()
+                .map_or(" in its present state".into(), |other| {
+                    format!(": it is assigned to {other}")
+                }),
+            None => ": it is no longer on the board".into(),
         };
         let done = if triages { "triaged" } else { "worked on" };
         let message = format!("#{number} cannot be {done}{why}");

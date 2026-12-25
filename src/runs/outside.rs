@@ -10,7 +10,7 @@ use crate::inbox::STOPPED_OUTSIDE;
 use crate::poll;
 use crate::projects::{AppState, Failure, refuse};
 use crate::stages::Stage;
-use crate::work_items::{Edit, Owner, READY_FOR_HUMAN, WorkItem};
+use crate::work_items::{Edit, READY_FOR_HUMAN, WorkItem};
 
 pub struct Begun {
     run: i64,
@@ -60,8 +60,8 @@ impl AppState {
     }
 
     pub fn check_not_others(&self, project_id: i64, number: i64) -> Result<(), Failure> {
-        if poll::owner(self, project_id, number) == Some(Owner::Other) {
-            let message = format!("#{number} is assigned to someone else");
+        if let Some(other) = poll::taken_by(self, project_id, number) {
+            let message = format!("#{number} is assigned to {other}");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         Ok(())

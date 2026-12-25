@@ -2197,7 +2197,7 @@ async fn a_waiting_seed_that_was_closed_or_taken_starts_nothing_and_says_why() {
     for (now, why) in [
         (closed, "it is done"),
         (hidden, "no longer on the board"),
-        (taken, "assigned to someone else"),
+        (taken, "assigned to someone-else"),
     ] {
         let farm = TriageFarm::full().await;
         assert_eq!(farm.plant().await.0, 200);
@@ -9688,7 +9688,7 @@ async fn a_cut_off_plant_that_cannot_start_leaves_nothing_behind_or_says_what() 
         (
             "someone-else",
             &START_WRITES[..],
-            "assigned to someone else",
+            "assigned to someone-else",
         ),
         ("kurokeita", &[], "could not be taken back"),
     ] {
@@ -9808,7 +9808,7 @@ async fn a_cut_off_start_on_azure_devops_gives_back_the_owner_the_state_and_the_
     let has_notice = |s: &Value| s["inbox"].as_array().unwrap().len() == 1;
     let notice = snapshot_until(&runs.farm.host, has_notice).await["inbox"][0].clone();
     let body = notice["body"].as_str().unwrap();
-    assert!(body.contains("assigned to someone else"), "{notice}");
+    assert!(body.contains("assigned to octocat"), "{notice}");
     assert_eq!(runs.writes(), [json!(undo)]);
     assert_eq!((runs.worktrees(), runs.branches()), (0, String::new()));
 }
@@ -10359,9 +10359,10 @@ async fn a_paused_run_does_not_go_on_with_a_work_item_that_someone_else_took() {
     let answer = send(reqwest::Method::POST, &farm.host, &refresh, &json!({})).await;
     assert_eq!(answer.0, 200, "{answer:?}");
 
-    let (status, body) = farm.command("retry", &json!({})).await;
+    let refused = farm.command("retry", &json!({})).await;
 
-    assert_eq!(status, 409, "{body}");
+    let why = json!({"error": "#41 is assigned to someone-else"});
+    assert_eq!(refused, (409, why));
     farm.until_run_is("paused").await;
     assert_eq!(farm.host.calls("claude").len(), 2);
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);

@@ -244,10 +244,10 @@ pub fn status(state: &AppState, id: i64) -> Option<Status> {
     state.polls.lock().unwrap().get(&id).map(|p| p.status)
 }
 
-pub fn owner(state: &AppState, id: i64, number: i64) -> Option<Owner> {
+pub fn taken_by(state: &AppState, id: i64, number: i64) -> Option<String> {
     let polls = state.polls.lock().unwrap();
     let mut items = polls.get(&id)?.work_items.iter().flatten();
-    Some(items.find(|w| w.number == number)?.owner.clone())
+    items.find(|w| w.number == number)?.taken_by()
 }
 
 /// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker

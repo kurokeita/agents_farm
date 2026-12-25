@@ -228,6 +228,11 @@ impl WorkItem {
         self.state == State::Done
     }
 
+    /// Who has it, when that is not the dev.
+    pub fn taken_by(&self) -> Option<String> {
+        (self.owner == Owner::Other).then(|| self.assignees.join(", "))
+    }
+
     /// A triage run sets the triage tags itself, so none of them ends it. `was_for_human` is whether
     /// `ready-for-human` was there when the run started.
     pub fn edit_that_ends_a_run(&self, triages: bool, was_for_human: bool) -> Option<Edit> {
@@ -239,8 +244,8 @@ impl WorkItem {
         };
         let what = if let Some(over) = over {
             over.into()
-        } else if self.owner == Owner::Other {
-            format!("It is assigned to {} now.", self.assignees.join(", "))
+        } else if let Some(other) = self.taken_by() {
+            format!("It is assigned to {other} now.")
         } else if !triages && !was_for_human && self.has_label(READY_FOR_HUMAN) {
             format!("It has the tag `{READY_FOR_HUMAN}` now.")
         } else {
