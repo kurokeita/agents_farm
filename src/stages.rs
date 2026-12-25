@@ -583,6 +583,13 @@ Before anything else, read these instruction files of the project in full, and f
 
 /// For an agent that writes its own outcome file. Each agent has another path, a resumed one too.
 pub fn outcome_request(stage: Stage, file: &Path) -> String {
+    let clip = match stage {
+        Stage::FinalBrowserCheck => format!(
+            "\n- clip: the path of one video of the app. Once every criterion holds, record one short walk that shows each of them, and save it as `{}`, outside the worktree. The endings .mp4 and .mov are fine too. The factory posts it on the pull request, so upload it nowhere yourself, and show no password, token or personal data in it. When you cannot record it, leave `clip` out, say why in the summary, and still end done.",
+            file.with_extension("webm").display()
+        ),
+        _ => String::new(),
+    };
     let extra = match stage {
         Stage::DraftPr => "\n- pullRequest: the link of the pull request.",
         Stage::Fix => {
@@ -597,7 +604,7 @@ pub fn outcome_request(stage: Stage, file: &Path) -> String {
         "
 As the last thing you do, write your outcome file with the Write tool. Its path is `{}`, outside the worktree, and only this path counts. It holds one JSON object:
 - status: done when your stage finished its work; blocked when something other than an answer stops you, such as missing access or a broken default branch; failed when the stage went wrong.
-- summary: Markdown, a few sentences, for the next stage.{extra}
+- summary: Markdown, a few sentences, for the next stage.{extra}{clip}
 ",
         file.display()
     )

@@ -92,12 +92,13 @@ pub const SETUP_FAILED: &str = "setup failed";
 const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
+const CLIP_FAILED: &str = "clip failed";
 
 /// The commands a Notice offers as buttons, or `dismiss` when it just informs.
 fn actions(reason: &str) -> &'static [&'static str] {
     match reason {
         "failed" | "blocked" | "missing skill" => &["retry", "stop"],
-        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED => &["dismiss"],
+        RUN_FINISHED | SETUP_FAILED | PORT_IN_USE | NOT_STARTED | CLIP_FAILED => &["dismiss"],
         TEARDOWN_DUE => &["teardown"],
         _ => &[],
     }
@@ -175,6 +176,17 @@ pub fn insert_not_started_notice(
 ) -> rusqlite::Result<()> {
     let title = "Run not started";
     insert_without_run(db, project, work_item, title, body, NOT_STARTED)
+}
+
+/// It names no run, so a later stage of the run does not close it.
+pub fn insert_clip_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let title = "Clip failed";
+    insert_without_run(db, project, work_item, title, body, CLIP_FAILED)
 }
 
 fn insert_without_run(
@@ -359,8 +371,15 @@ pub async fn dismiss(
     // Unread: only a JSON request makes the browser stop another site from sending it.
     _: Json<Value>,
 ) -> Result<Json<Value>, Failure> {
-    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5)";
-    let dismissible = params![id, RUN_FINISHED, SETUP_FAILED, PORT_IN_USE, NOT_STARTED];
+    let delete = "DELETE FROM inbox WHERE id = ?1 AND reason IN (?2, ?3, ?4, ?5, ?6)";
+    let dismissible = params![
+        id,
+        RUN_FINISHED,
+        SETUP_FAILED,
+        PORT_IN_USE,
+        NOT_STARTED,
+        CLIP_FAILED
+    ];
     let deleted = state
         .db
         .lock()

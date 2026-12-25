@@ -113,6 +113,8 @@ impl AppState {
         // And for one from before the waiting line.
         let _ = db.execute("ALTER TABLE runs ADD COLUMN requested_at INTEGER", []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN note TEXT", []);
+        // And for one from before clips.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN clip TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,6 +141,7 @@ impl AppState {
             .expect("tie runs to their tracker");
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
             .expect("free the farmhands of paused runs");
+        runs::clip::give_up_on_cut_off_posts(&db).expect("give up on cut off clip posts");
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,

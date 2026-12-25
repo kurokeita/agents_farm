@@ -15,7 +15,7 @@ Run everything from the root of the checkout that holds the change.
    target/release/agents_farm
    ```
 
-   `<tmp>/bin` holds symlinks to `fakes/gh`, `fakes/az` and `fakes/claude`. `startFarm` and its `addProject` in `e2e/farm.ts` show the whole setup: scenario, clone, local remote and first project. The binary prints its address.
+   `<tmp>/bin` holds symlinks to `fakes/gh`, `fakes/az` and `fakes/claude`, and to `fakes/curl` for a clip on Azure DevOps. `startFarm` and its `addProject` in `e2e/farm.ts` show the whole setup: scenario, clone, local remote and first project. The binary prints its address.
 3. Use a workflow to find edge cases. Give each agent its own factory from step 2 and its own Playwright script, since the browser tools share one page. A `.cjs` script in `<tmp>` finds `@playwright/test` when you run it with `NODE_PATH=$PWD/node_modules`. Use the changed feature as a user would, then try to break it:
    - odd or huge titles, bodies and agent output
    - Pause, Stop or a closed pane halfway, and the same button twice

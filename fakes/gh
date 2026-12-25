@@ -2,15 +2,16 @@
 // Fake `gh`. Put it first on PATH and point AGENTS_FARM_FAKE_SCENARIO at a JSON file:
 //   {"gh": [{"args": ["repo", "view", "a/b"], "stdout": "{}", "stderr": "", "exit": 0}]}
 // A call replays the first entry whose args equal its own, exactly. Any other call exits 99.
-// Every `gh issue edit`, `gh label create`, `gh pr create` and `gh pr ready` also lands in calls.jsonl
-// beside the scenario, so a test can read the writes.
-import { appendFileSync, readFileSync } from "node:fs";
+// An entry with `"until": "/path/to/file"` holds its answer back until that file exists.
+// Every `gh issue edit`, `gh label create`, `gh pr create`, `gh pr ready` and `gh pr comment` also lands
+// in calls.jsonl beside the scenario, so a test can read the writes.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const scenario = process.env.AGENTS_FARM_FAKE_SCENARIO;
 const argv = process.argv.slice(2);
 const calls = scenario ? (JSON.parse(readFileSync(scenario, "utf8")).gh ?? []) : [];
-if (scenario && ["edit", "create", "ready"].includes(argv[1])) {
+if (scenario && ["edit", "create", "ready", "comment"].includes(argv[1])) {
 	appendFileSync(join(dirname(scenario), "calls.jsonl"), `${JSON.stringify({ gh: argv })}\n`);
 }
 const hit = calls.find((c) => JSON.stringify(c.args) === JSON.stringify(argv));
@@ -18,6 +19,10 @@ const hit = calls.find((c) => JSON.stringify(c.args) === JSON.stringify(argv));
 if (!hit) {
 	process.stderr.write(`fake gh: unscripted call: gh ${argv.join(" ")}\n`);
 	process.exit(99);
+}
+// It gives up after a minute, since nobody ends the one of a factory that was killed.
+for (let tries = 0; hit.until && !existsSync(hit.until) && tries < 3000; tries++) {
+	await new Promise((resolve) => setTimeout(resolve, 20));
 }
 process.stdout.write(hit.stdout ?? "");
 process.stderr.write(hit.stderr ?? "");

@@ -387,7 +387,28 @@ function StageTranscript({ stage, agent }: { stage: Stage; agent: number }) {
 	const status = useTranscript((s) =>
 		s.agent === agent ? s.status : "loading",
 	);
-	if (status === "ready") return <TranscriptList key={agent} stage={stage} />;
+	const hasClip = useTranscript((s) => {
+		const last = s.entries.at(-1);
+		const outcome = last?.type === "stage-end" ? last.outcome : undefined;
+		return outcome?.status === "done" && outcome.clip !== undefined;
+	});
+	if (status === "ready")
+		return (
+			<>
+				{stage === "final-browser-check" && hasClip && (
+					<video
+						key={`clip-${agent}`}
+						className="clip"
+						aria-label="Clip of the final browser check"
+						src={`/api/agents/${agent}/clip`}
+						controls
+						muted
+						preload="metadata"
+					/>
+				)}
+				<TranscriptList key={agent} stage={stage} />
+			</>
+		);
 	return (
 		<p>
 			{status === "loading" && "Loading the transcript…"}

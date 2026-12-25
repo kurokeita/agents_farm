@@ -3,7 +3,10 @@ import { request } from "./store";
 
 export type AgentEvent =
 	| { type: "stage-start" }
-	| { type: "stage-end"; outcome: { status: string; summary: string } }
+	| {
+			type: "stage-end";
+			outcome: { status: string; summary: string; clip?: string };
+	  }
 	| { type: "text"; text: string }
 	| { type: "message"; role: string; text: string }
 	| { type: "thinking"; text: string }

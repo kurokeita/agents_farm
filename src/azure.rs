@@ -1,6 +1,7 @@
 //! Azure DevOps through `az`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::de::DeserializeOwned;
@@ -26,6 +27,8 @@ const BATCH: usize = 200;
 const PULL_REQUESTS: usize = 100;
 /// How often an update starts over because someone else changed the work item.
 const ATTEMPTS: usize = 3;
+/// What a token is for: the id of Azure DevOps, the same in every organization.
+const AZURE_DEVOPS: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 
 const URL_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -171,6 +174,70 @@ impl Repo {
             &self.name,
         ];
         az::<Value>(&self.organization, &args, None).await.map(drop)
+    }
+
+    /// The thread is closed, so a policy on open comments does not hold the pull request up.
+    pub async fn post_clip(
+        &self,
+        pull_request: u64,
+        text: &str,
+        clip: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        if !tracker_writes::allow(&format!("the clip on pull request {pull_request}")) {
+            return Ok(());
+        }
+        let url = self.attach(pull_request, clip, name).await?;
+        let content = format!("{text}\n\n[{name}]({url})");
+        let comment = json!({"parentCommentId": 0, "content": content, "commentType": "text"});
+        let thread = json!({"comments": [comment], "status": "closed"});
+        let project = format!("project={}", self.project);
+        let repository = format!("repositoryId={}", self.name);
+        let pull_request = format!("pullRequestId={pull_request}");
+        let mut args = vec!["devops", "invoke", "--area", "git"];
+        args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
+        args.extend(["--route-parameters", &project, &repository, &pull_request]);
+        az::<Value>(&self.organization, &args, Some(thread))
+            .await
+            .map(drop)
+    }
+
+    /// The address of the attachment. `az` can only send text, so `curl` sends the file with the
+    /// login of `az`. It reads the token from stdin, since every process can read its arguments.
+    async fn attach(&self, pull_request: u64, clip: &Path, name: &str) -> Result<String, String> {
+        let mut args = vec!["account", "get-access-token", "--resource", AZURE_DEVOPS];
+        args.extend(["--query", "accessToken", "-o", "tsv"]);
+        let token = run_with_input("az", &args, "").await?;
+        let login = format!("header = \"Authorization: Bearer {}\"\n", token.trim());
+        let url = format!(
+            "{}/{}/_apis/git/repositories/{}/pullRequests/{pull_request}/attachments/{}?api-version=7.1",
+            organization_url(&self.organization),
+            encoded(&self.project),
+            encoded(&self.name),
+            encoded(name),
+        );
+        let clip = clip.display().to_string();
+        let mut args = vec!["--config", "-", "--silent", "--show-error", "--globoff"];
+        args.extend(["--request", "POST"]);
+        args.extend(["--header", "Content-Type: application/octet-stream"]);
+        args.extend([
+            "--upload-file",
+            &clip,
+            "--write-out",
+            "\n%{http_code}",
+            &url,
+        ]);
+        let out = run_with_input("curl", &args, &login).await?;
+        let (body, code) = out.rsplit_once('\n').unwrap_or_default();
+        let attached: Value = serde_json::from_str(body).unwrap_or_default();
+        let answer = Answer {
+            code: code.parse().unwrap_or_default(),
+            body: body.into(),
+        };
+        // A login that it does not take gets a whole sign-in page.
+        let refused = || answer.error().chars().take(500).collect();
+        let url = attached["url"].as_str().map(String::from);
+        url.ok_or_else(refused)
     }
 }
 
