@@ -37,9 +37,9 @@ export function useNotifications(onOpen: OpenEntry) {
 
 	useEffect(() => {
 		if (!on) return;
-		return useFarm.subscribe(({ live, inbox, farm }, before) => {
+		return useFarm.subscribe(({ inbox, farm }, before) => {
 			// The first snapshot of a stream arrives before the stream counts as live.
-			if (!live || !document.hidden) return;
+			if (!before.live || !document.hidden) return;
 			for (const { id, kind, project, workItem } of inbox) {
 				if (before.inbox.some((e) => e.id === id)) continue;
 				const name = farm.projects.find((p) => p.id === project)?.name;
