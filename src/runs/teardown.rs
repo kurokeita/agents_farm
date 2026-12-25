@@ -207,14 +207,22 @@ impl AppState {
 /// nothing would keep a new run out of it.
 // shortcut: only teardowns, until the restart recovery ticket ends every agent that is left over.
 pub async fn end_left_over(state: &AppState) {
-    let started = "SELECT id, run_id, pid, pid_started FROM agents
-         WHERE stage = 'teardown' AND pid IS NOT NULL";
-    let started: Vec<(i64, i64, u32, String)> = state.rows(started, [], |r| {
+    let last = "SELECT id, run_id, pid, pid_started FROM agents
+         WHERE stage = 'teardown' AND pid IS NOT NULL
+            AND id IN (SELECT MAX(id) FROM agents GROUP BY run_id)";
+    let last: Vec<(i64, i64, u32, String)> = state.rows(last, [], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
     });
-    for (agent, run, pid, started) in started {
-        if !AgentFiles::of(state, run, agent).outcome.exists() {
-            kill_tree(pid, &started).await;
+    for (agent, run, pid, started) in last {
+        if AgentFiles::of(state, run, agent).outcome.exists() {
+            continue;
+        }
+        kill_tree(pid, &started).await;
+        let Some(run) = state.run(run) else { continue };
+        let latest = state.last_working_run(run.project.id, run.number);
+        if run.worktree.exists() && latest.is_some_and(|latest| latest.id == run.id) {
+            let body = "The factory restarted before the teardown ended, so the worktree may be torn down in part.";
+            state.report_teardown(&run, body);
         }
     }
 }

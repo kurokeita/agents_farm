@@ -6737,6 +6737,11 @@ async fn a_restart_ends_the_teardown_script_that_was_under_way() {
 
     wait_for(|| !runs()).await;
     assert!(farm.worktree().exists());
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("restarted"),
+        "{notice}"
+    );
 }
 
 #[tokio::test]
