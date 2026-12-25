@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useRemembered } from "./remembered";
 import { type InboxEntry, useFarm } from "./store";
 
@@ -15,16 +15,42 @@ const KIND: Record<InboxEntry["kind"], string> = {
 };
 
 export function useNotifications(onOpen: OpenEntry) {
-	const [wanted, setWanted] = useRemembered("desktopNotifications", {
+	const [turnedOff, setTurnedOff] = useRemembered("desktopNotificationsOff", {
 		everyTab: true,
 	});
-	const [asked, setAsked] = useState(false);
+	const [unanswered, setUnanswered] = useState(false);
 	const supported = "Notification" in window;
 	const [permission, setPermission] = useState(
 		supported ? Notification.permission : undefined,
 	);
-	const on = wanted && permission === "granted";
+	const on = !turnedOff && permission === "granted";
+	const waiting = !turnedOff && permission === "default" && !unanswered;
 	const open = useEffectEvent(onOpen);
+
+	const asking = useRef(false);
+	async function ask() {
+		if (asking.current) return;
+		asking.current = true;
+		const answer = await Notification.requestPermission();
+		asking.current = false;
+		setPermission(answer);
+		setUnanswered(answer === "default");
+	}
+	const askOnce = useEffectEvent(ask);
+
+	useEffect(() => {
+		if (!waiting) return;
+		// Firefox shows its question only after a click or a key press on the page.
+		const onGesture = () => {
+			if (navigator.userActivation.isActive) askOnce();
+		};
+		window.addEventListener("click", onGesture);
+		window.addEventListener("keydown", onGesture);
+		return () => {
+			window.removeEventListener("click", onGesture);
+			window.removeEventListener("keydown", onGesture);
+		};
+	}, [waiting]);
 
 	useEffect(() => {
 		if (!supported) return;
@@ -61,24 +87,20 @@ export function useNotifications(onOpen: OpenEntry) {
 		});
 	}, [on]);
 
-	async function turn(on: boolean) {
-		setAsked(on);
-		if (on) {
-			const answer = await Notification.requestPermission();
-			setPermission(answer);
-			if (answer !== "granted") return;
-		}
-		setWanted(on);
+	function turn(on: boolean) {
+		setTurnedOff(!on);
+		if (on) ask();
 	}
 
-	let offBecause = "";
+	let missing = "";
 	if (permission === "denied") {
-		offBecause =
+		missing =
 			"The browser blocks notifications from this page. Allow them in its site settings.";
-	} else if (permission === "default" && (wanted || asked)) {
-		offBecause =
-			"Not allowed by the browser yet. Answer its question, or turn this on to be asked again.";
+	} else if (waiting) {
+		missing = "Not allowed by the browser yet. Answer its question.";
+	} else if (unanswered && permission === "default") {
+		missing = "Not allowed by the browser yet. Turn this on to be asked again.";
 	}
 
-	return { supported, on, offBecause, turn };
+	return { supported, checked: on || waiting, missing, turn };
 }

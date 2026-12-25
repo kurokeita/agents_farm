@@ -214,9 +214,9 @@ export function InboxPanel({
 				</Button>
 				<Tick
 					label="Desktop notifications"
-					checked={notifications.on}
+					checked={notifications.checked}
 					onChange={notifications.turn}
-					hint={`${notifications.offBecause || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
+					hint={`${notifications.missing ||"Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
 					disabledBecause={
 						notifications.supported
 							? undefined

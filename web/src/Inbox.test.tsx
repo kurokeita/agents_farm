@@ -576,6 +576,7 @@ class FakeNotification {
 function stubNotifications(answer: NotificationPermission = "granted") {
 	Object.assign(FakeNotification, { permission: "default", answer, shown: [] });
 	vi.stubGlobal("Notification", FakeNotification);
+	vi.stubGlobal("navigator", { userActivation: { isActive: true } });
 	return vi.spyOn(document, "hasFocus").mockReturnValue(false);
 }
 
@@ -587,11 +588,16 @@ async function flipSwitch() {
 	await act(async () => {});
 }
 
-async function showSwitchedOn(...inbox: InboxEntry[]) {
-	const hasFocus = stubNotifications();
+/** The click that opens the inbox makes the browser ask. */
+async function showAsked(inbox: InboxEntry[]) {
 	show(inbox);
 	openInbox(inbox.length);
-	await flipSwitch();
+	await act(async () => {});
+}
+
+async function showSwitchedOn(...inbox: InboxEntry[]) {
+	const hasFocus = stubNotifications();
+	await showAsked(inbox);
 	return hasFocus;
 }
 
@@ -601,15 +607,16 @@ const arrive = (...inbox: InboxEntry[]) =>
 const shown = () =>
 	FakeNotification.shown.map(({ title, options }) => [title, options]);
 
-test("a new entry notifies a page without the focus once the switch is on, and only a new one", async () => {
+test("the first click asks for the permission, and only a new entry then notifies", async () => {
 	stubNotifications();
 	show([farewell]);
-	openInbox(1);
-	expect(notifySwitch()).not.toBeChecked();
 	arrive(farewell, paused);
+	expect(FakeNotification.permission).toBe("default");
 	expect(shown()).toEqual([]);
 
-	await flipSwitch();
+	fireEvent.click(document.body);
+	await act(async () => {});
+	openInbox(2);
 	expect(notifySwitch()).toBeChecked();
 	arrive(farewell, paused, greeting);
 	expect(shown()).toEqual([
@@ -923,11 +930,30 @@ test("a click on a project-level notification opens a pinned inbox that was clos
 	expect(screen.getByRole("dialog", { name: "Add a farewell" })).toBeVisible();
 });
 
-test("the switch stays off and says why when the dev refuses, also after a reload", async () => {
+test("a key press asks too, but not one that is no gesture to the browser", async () => {
+	stubNotifications();
+	const ask = vi.spyOn(FakeNotification, "requestPermission");
+	show([]);
+	Object.assign(navigator.userActivation, { isActive: false });
+	fireEvent.keyDown(document.body, { key: "Escape" });
+	expect(ask).not.toHaveBeenCalled();
+	Object.assign(navigator.userActivation, { isActive: true });
+	fireEvent.keyDown(document.body, { key: "Tab" });
+	fireEvent.click(document.body);
+	await act(async () => {});
+	expect(ask).toHaveBeenCalledOnce();
+});
+
+test("the switch is on while the browser's question is open, and flips off when the dev refuses", async () => {
 	stubNotifications("denied");
 	show([]);
-	const inbox = openInbox(0);
-	expect(inbox).toHaveTextContent("Nothing arrives when the tab is closed.");
+	openInbox(0);
+	expect(notifySwitch()).toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(
+		"Not allowed by the browser yet. Answer its question. Nothing arrives when the tab is closed.",
+	);
+	await act(async () => {});
+	expect(notifySwitch()).not.toBeChecked();
 	await flipSwitch();
 	expect(notifySwitch()).not.toBeChecked();
 	expect(notifySwitch()).toHaveAccessibleDescription(
@@ -935,38 +961,53 @@ test("the switch stays off and says why when the dev refuses, also after a reloa
 	);
 	arrive(farewell);
 	expect(shown()).toEqual([]);
-
-	cleanup();
-	FakeNotification.permission = "granted";
-	show([]);
-	openInbox(0);
-	expect(notifySwitch()).not.toBeChecked();
 });
 
-test("the switch stays off and says why when the browser's question gets no answer", async () => {
+test("a question that is closed without an answer flips the switch off until a reload", async () => {
 	stubNotifications("default");
-	show([]);
-	openInbox(0);
+	const ask = vi.spyOn(FakeNotification, "requestPermission");
+	await showAsked([]);
+	expect(notifySwitch()).not.toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(
+		/^Not allowed.*Turn this on/,
+	);
+	fireEvent.click(screen.getByRole("dialog", { name: "Inbox" }));
+	expect(ask).toHaveBeenCalledOnce();
+	await flipSwitch();
+	expect(ask).toHaveBeenCalledTimes(2);
+
+	cleanup();
+	await showAsked([]);
+	expect(ask).toHaveBeenCalledTimes(3);
+});
+
+test("a switch that the dev turned off asks nothing until it is turned on", async () => {
+	await showSwitchedOn();
+	await flipSwitch();
+	cleanup();
+	FakeNotification.permission = "default";
+	const ask = vi.spyOn(FakeNotification, "requestPermission");
+	await showAsked([]);
+	expect(notifySwitch()).not.toBeChecked();
 	expect(notifySwitch()).toHaveAccessibleDescription(
 		"Your system settings must allow them too. Nothing arrives when the tab is closed.",
 	);
+	expect(ask).not.toHaveBeenCalled();
 	await flipSwitch();
-	expect(notifySwitch()).not.toBeChecked();
-	expect(notifySwitch()).toHaveAccessibleDescription(/^Not allowed/);
+	expect(ask).toHaveBeenCalledOnce();
+	expect(notifySwitch()).toBeChecked();
 });
 
 test("the switch follows a permission that is taken away and given back", async () => {
 	const status = new EventTarget();
-	vi.stubGlobal("navigator", {
-		...navigator,
-		permissions: { query: async () => status },
-	});
 	const change = (permission: NotificationPermission) =>
 		act(() => {
 			FakeNotification.permission = permission;
 			status.dispatchEvent(new Event("change"));
 		});
-	await showSwitchedOn();
+	stubNotifications();
+	Object.assign(navigator, { permissions: { query: async () => status } });
+	await showAsked([]);
 
 	change("denied");
 	expect(notifySwitch()).not.toBeChecked();
@@ -974,7 +1015,6 @@ test("the switch follows a permission that is taken away and given back", async 
 	arrive(farewell);
 	expect(shown()).toEqual([]);
 	change("default");
-	expect(notifySwitch()).not.toBeChecked();
 	expect(notifySwitch()).toHaveAccessibleDescription(/Not allowed/);
 	change("granted");
 	expect(notifySwitch()).toBeChecked();
@@ -1001,32 +1041,32 @@ const otherTabWrote = (key: string | null, newValue: string | null) =>
 		window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
 	});
 
-test("the switch follows another tab at once, and cleared site data turns it off", async () => {
+test("the switch follows another tab at once, and cleared site data turns it on", async () => {
 	await showSwitchedOn();
-	otherTabWrote("desktopNotifications", null);
+	otherTabWrote("desktopNotificationsOff", "true");
 	expect(notifySwitch()).not.toBeChecked();
 	arrive(farewell);
 	expect(shown()).toEqual([]);
 
-	otherTabWrote("desktopNotifications", "true");
+	otherTabWrote("desktopNotificationsOff", null);
 	expect(notifySwitch()).toBeChecked();
 	arrive(farewell, greeting);
 	expect(FakeNotification.shown).toHaveLength(1);
 
+	otherTabWrote("desktopNotificationsOff", "true");
 	otherTabWrote("inboxPinned", null);
-	expect(notifySwitch()).toBeChecked();
-	otherTabWrote(null, null);
 	expect(notifySwitch()).not.toBeChecked();
+	otherTabWrote(null, null);
+	expect(notifySwitch()).toBeChecked();
 });
 
 test("following another tab writes nothing back, so two quick flips settle", async () => {
 	await showSwitchedOn();
-	localStorage.removeItem("desktopNotifications");
 	act(() => {
-		const late = { key: "desktopNotifications", newValue: "true" };
+		const late = { key: "desktopNotificationsOff", newValue: "true" };
 		window.dispatchEvent(new StorageEvent("storage", late));
 	});
-	expect(localStorage.getItem("desktopNotifications")).toBeNull();
+	expect(localStorage.getItem("desktopNotificationsOff")).toBeNull();
 });
 
 test("the inbox pin stays as it is when another tab changes it", () => {
