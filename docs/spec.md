@@ -1861,6 +1861,11 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - `rust-embed` embeds the bundle. See Frontend stack for the build steps.
 - The backend serves the bundled frontend files from the same port as the API and the event stream.
 - The released factory runs as an installed binary, never from the clone. After the first release this repo is the first project set up in the factory, and agents that edit it in their worktrees must not be able to change or restart the factory that runs them.
+- GitHub Actions builds the binary for four platforms: Linux x64, Linux ARM, macOS Apple silicon and macOS Intel.
+- Pushing a version tag starts the build. It stops when the tag is not `v` plus the version in `Cargo.toml`.
+- The build makes a draft release with one archive per platform and their checksums. The dev publishes it by hand.
+- Publishing the release pushes a formula with the same archives to the Homebrew tap `kurokeita/homebrew-brew`. Not earlier: nobody can download the archives of a draft.
+- The macOS binaries are not signed or notarized, so macOS blocks a downloaded copy until the dev allows it.
 - No crate is chosen for SQLite or for server-sent events.
 
 **Unverified:** no Rust crate was checked for SQLite or server-sent events, and `rust-embed` was checked in its registry and docs only, never run.
