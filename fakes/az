@@ -5,8 +5,8 @@
 // one, equals the JSON that the call got. Any other call exits 99.
 // An entry with `"then": "next.json"` puts that file in place of the scenario when it is replayed, so
 // a write can change what the next reads find.
-// Every `update`, `create` and `batch` also lands in calls.jsonl beside the scenario, with its
-// stdin as `input`, so a test can read the writes.
+// Every `update`, `create`, `batch` and `pullRequestThreads` also lands in calls.jsonl beside the
+// scenario, with its stdin as `input`, so a test can read the writes.
 import { appendFileSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -15,7 +15,8 @@ const scenario = process.env.AGENTS_FARM_FAKE_SCENARIO;
 const argv = process.argv.slice(2);
 const input = readFileSync(0, "utf8");
 const calls = scenario ? (JSON.parse(readFileSync(scenario, "utf8")).az ?? []) : [];
-if (scenario && ["update", "create", "batch"].some((write) => argv.includes(write))) {
+const writes = ["update", "create", "batch", "pullRequestThreads"];
+if (scenario && writes.some((write) => argv.includes(write))) {
 	const call = { az: argv, input: input ? JSON.parse(input) : null };
 	appendFileSync(join(dirname(scenario), "calls.jsonl"), `${JSON.stringify(call)}\n`);
 }

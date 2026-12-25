@@ -215,7 +215,7 @@ The facts below come from the official documentation, the local help output and 
 | Return to draft | `az repos pr update --id P --draft true` | `gh pr ready P --undo` |
 | Open a linked draft pull request | `az repos pr create --draft true --work-items N` | `gh pr create --draft` with `Fixes #N` in the body |
 | Read review threads | REST pull request threads endpoint through `az devops invoke`, field `status` | `gh api graphql`, field `isResolved` |
-| Post the clip | Pull request attachment endpoint, linked from a thread comment | `gh pr comment --attach` |
+| Post the clip | Pull request attachment endpoint through `curl`, linked from a closed thread | `gh pr comment --attach` |
 
 Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline and Rework.
 
@@ -361,7 +361,12 @@ Draft state and status:
 Review threads and the clip:
 
 - Each pull request thread has a `status` on the REST threads endpoint, reachable with `az devops invoke`. The factory reads it to tell resolved from unresolved review threads. See Rework.
-- The clip is uploaded through the pull request attachment endpoint and linked from a thread comment. See Pipeline.
+- The clip is uploaded through the pull request attachment endpoint and linked from the comment of a new thread with the status `closed`. See Pipeline.
+- `az` cannot send a file that is not text: `az devops invoke` reads its `--in-file` as JSON, and `az rest` as text. So `curl` uploads the clip, with a token from `az account get-access-token` that it reads from stdin. A login through `az devops login` alone has no such token.
+- That token is for the tenant of the default subscription. When Azure DevOps refuses the login (401, 403 or a sign-in page), or `az` has no token for that tenant, the host tries each other tenant of `az account list` once, as the azure-devops extension does. Any other refusal ends the upload. When every tenant fails, the Notice shows the first error.
+- `curl` does not read `~/.curlrc`. Its proxy settings come from the environment.
+
+**Unverified:** the upload of an attachment and the thread that links it, with the repository named by its name and not by its id, and how a refused login is answered; all are from the documentation and were not run live.
 
 **Unverified:** the thread `status` field; it is from the documentation and was not tested live.
 
@@ -1174,18 +1179,21 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ### The clip
 
-- Final browser check records the clip.
+- Final browser check records the clip. Its prompt asks for one short walk that shows every criterion, and names the place for it: `agent-<agent id>.report.webm` in the run's folder, outside the worktree.
+- The outcome file holds the clip's path. An agent chose that path, so the host takes only a regular file that is inside the run's folder after every link and `..` is resolved, with the ending `.mp4`, `.webm` or `.mov`. An empty file is no clip.
+- A check that passed without a usable clip is still done, and the run goes on. A Notice says why there is no clip, with the summary of the check.
 - The clip is kept as a run file until the dev deletes the work item's transcripts. It plays in the detail pane. See Backend.
 - The clip goes on the pull request as a comment, on both trackers. It never goes on the work item.
-- The host posts the clip. No agent uploads it.
-- In a first run the host posts the clip when Draft PR ends, because Final browser check runs before the pull request exists.
-- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks.
-- GitHub: `gh pr comment --attach`. `gh` 2.106.1 uploads the clip with `--attach`, and it renders as a player.
+- The host posts the clip. No agent uploads it. The host takes the pull request from the outcome of Draft PR, and only when it is in the run's own repository. When a link to GitHub does not match the clone's origin, the host asks `gh repo view` for the present address of the origin and compares with that, since the repository can have been renamed or transferred.
+- In a first run the host posts the clip when Draft PR ends done, because Final browser check runs before the pull request exists. The run goes on to Summary and does not wait for the upload.
+- In a rework run the host posts the clip after the run's push succeeds, so the clip never shows a commit the pull request lacks. This is not built yet.
+- The host tries to post the clip of a run once, whatever happens to the run after that: Pause, Resume, Retry stage or a restart of the factory. It stores that it begins before it uploads. A factory that ends during the upload cannot know how far it came, so the next start raises a Notice and posts nothing: a missing clip is better than the same one twice.
+- GitHub: `gh pr comment --attach`. The clip renders as a player. It gets no alt text, which `gh` refuses for a video. `gh` 2.108.0 takes the three endings, refuses an empty file and a video over 100 MB, and posts no comment when the upload fails.
 - **Unverified:** the size limit of `gh --attach`, assumed to match the web editor's 10 MB in a free-plan owner's repo and 100 MB in a paid-plan owner's repo.
-- Azure DevOps: a pull request attachment, linked from a thread comment.
+- Azure DevOps: a pull request attachment named `run-<run id>` with the clip's ending, linked from the comment of a new thread. The thread is closed, so a policy that requires resolved comments does not block the pull request.
 - **Unverified:** the Azure DevOps pull request attachment size limit, and whether the clip plays inline there or only downloads.
 - Each run adds a new comment with its own clip. Earlier comments are never edited or deleted.
-- A failed or oversized upload raises a Notice with the reason, and the run goes on to Summary.
+- The host does not check the size of a clip first. It tries the upload, and a failed one raises a Notice with the tracker's own error.
 - The factory does no re-encoding and uses no fallback host.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7804553706), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7828626465), [Project configuration schema, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/11#issuecomment-7829004316), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Autonomy and consent boundaries, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/13#issuecomment-7828650622), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7803245804), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834)
@@ -1559,7 +1567,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
-| The clip upload fails or the clip is oversized | clip failed | the reason | Dismiss | the dev dismisses it |
+| A final browser check passed without a usable clip, the upload of the clip fails, or the factory ended during the upload | clip failed | the reason, with the tracker's own error for a failed upload | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 
@@ -1648,6 +1656,7 @@ The SQLite file holds:
 - The instruction files ticked when the run started.
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
+- Whether the post of each run's clip has begun, and how it ended. See Pipeline.
 - Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
@@ -1681,7 +1690,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. A working run's is `work-<project id>-<owner>_<repo>-<work item number>`, on the run's new branch from there.
 - See Agent runner for what the host writes to the stream log.
 - The report file path that the host gives an agent points into the run's folder, outside the worktree.
-- The clip of a run is kept as a run file. The detail pane plays it from there.
+- The clip of a run is kept as a run file. The detail pane plays it from there. The outcome file of its Final browser check holds `clip`, the path inside the run's folder, or `clipFailed`, why there is none.
+- The route of a clip is `GET /api/agents/{agent}/clip`. It checks the path again, serves no other file and answers 404 without a clip. It answers a range request with only that part, so the player can jump.
 - Run files outlive the teardown of the worktree.
 
 ### Event stream
@@ -1714,8 +1724,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started or waits for a farmhand. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way.
 - The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
-- Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log, and `bytes`, the size of those logs.
-- Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs.
+- Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
+- Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop`, `/retry` and `/continue`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. `/continue` does the same as `/retry`, for a run whose Notice has the action `continue`. When no farmhand is free, `/retry` returns once the run waits. `/stop` on a waiting Plant is the un-plant. A run in the wrong state for the action answers 409, and so does `/pause` on a waiting Plant.
@@ -1809,7 +1819,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - The action is refused while the work item has an unfinished run (running, paused or waiting), so resume and live transcripts never break.
 - A confirmation shows how many runs and how many MB will go.
 - The action works the same on a Done work item opened from the warehouse.
-- The action deletes stream logs and the runs' clip files. The copy of a clip on the pull request stays. Outcome files stay, the run stays listed with its stages and results, and parked findings stay in the Fix dialog.
+- The action deletes stream logs and every video in the runs' folders, also one that no outcome names. The copy of a clip on the pull request stays. Outcome files stay, the run stays listed with its stages and results, and parked findings stay in the Fix dialog.
 - What a setup or teardown script printed is not a transcript, so its `agent-<agent id>.output.log` stays.
 - Where the transcript was, the detail pane shows "transcript deleted". Stream logs removed by hand from the data folder show the same text.
 - The factory leaves the Claude CLI's own session store alone. A deleted transcript may still exist there until the CLI prunes it.
@@ -2153,7 +2163,7 @@ The pane shows:
 - **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
-- Playback of the clip from the run files.
+- **Clip:** the Transcript tab plays the clip of a run from its run files, above the transcript of its Final browser check, with the browser's own controls. It never starts by itself.
 - **Delete transcripts:** one action that deletes the transcripts of every finished run of the work item, at the top of the Transcript tab, above the runs. It shows only when there is a run, and is disabled while one is unfinished. See Backend.
 
 ### Farmhands pane
@@ -2290,6 +2300,7 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
 | How work item comments report threading. | Trackers, Farm view |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
+| The upload of a pull request attachment, and the closed thread that links it. | Trackers, Pipeline |
 | The size limit of a pull request attachment, and whether a clip plays inline there. | Trackers, Pipeline |
 | Whether any `az` command surfaces the rate limit headers. | Trackers |
 | A completed pull request still has its `lastMergeSourceCommit` after its branch is deleted. | Trackers, Run lifecycle |

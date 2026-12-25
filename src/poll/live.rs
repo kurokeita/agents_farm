@@ -6,8 +6,8 @@ use tokio::sync::Mutex;
 use super::*;
 use crate::live::recording::{self, OWNER};
 use crate::live::{
-    can_write, finding, is_restored, names_to_check, place, reads_as_logged_out, replace_fixture,
-    require_opt_in, undone,
+    MARK, can_write, finding, is_restored, names_to_check, place, reads_as_logged_out,
+    replace_fixture, require_opt_in, undone,
 };
 use crate::projects::{auth_check, run_command};
 
@@ -80,6 +80,42 @@ async fn a_run_start_claims_and_untags_and_its_undo_takes_both_back() {
         is_restored(&seed, &now().await?)
     };
     let writes = format!("the claim and the labels of {}", seed.url);
+    undone(&writes, case, undo).await;
+}
+
+/// GitHub keeps the uploaded file itself, which no `gh` command deletes.
+#[tokio::test]
+#[ignore = "live"]
+async fn a_clip_goes_on_the_standing_draft_as_one_comment() {
+    if !can_write() || standing_issue().await.is_none() {
+        return;
+    }
+    let draft = place("AGENTS_FARM_LIVE_GITHUB_PULL_REQUEST").unwrap();
+    let repo = repo();
+    let comments = format!("repos/{}/issues", repo.path());
+    let list = format!("{comments}/{draft}/comments");
+    let ours = format!(".[] | select(.body | contains(\"{MARK}\")) | .id");
+    let posted = async || -> Result<Vec<String>, String> {
+        let read = gh(&["api", "--paginate", &list, "--jq", &ours]).await?;
+        Ok(read.lines().map(String::from).collect())
+    };
+    let case = async {
+        let clip = crate::live::clip();
+        let number = draft.parse().unwrap();
+        repo.post_clip(number, MARK, &clip).await.unwrap();
+        assert_eq!(posted().await.unwrap().len(), 1);
+    };
+    let undo = async {
+        for id in posted().await? {
+            let comment = format!("{comments}/comments/{id}");
+            write(&["api", "--method", "DELETE", &comment]).await?;
+        }
+        let left = posted().await?.len();
+        (left == 0)
+            .then_some(())
+            .ok_or(format!("{left} comments are still there"))
+    };
+    let writes = format!("a comment with {MARK} on {URL}/pull/{draft}");
     undone(&writes, case, undo).await;
 }
 

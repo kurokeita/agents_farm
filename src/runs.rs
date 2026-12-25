@@ -35,6 +35,7 @@ use crate::tracker_writes;
 use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, State as LocalState, WorkItem};
 
+pub mod clip;
 pub mod restart;
 pub mod teardown;
 mod undo;
@@ -63,7 +64,8 @@ pub const TABLES: &str = "
         requested_at INTEGER,
         note TEXT,
         begun TEXT,
-        teardown_asked INTEGER
+        teardown_asked INTEGER,
+        clip TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -739,6 +741,7 @@ impl AppState {
     /// Hands the run on to the fresh agents of `stage`. One goes on with a farmhand of the run, unless
     /// a lower limit has to be reached first, and the others have to ask for theirs.
     fn enter_stage(self: &Arc<Self>, run: &Run, stage: Stage) -> Result<Run, String> {
+        clip::leave(self, run);
         let agents = match stage {
             Stage::Review => run.settings.reviewer_count(),
             _ => 1,
@@ -2033,11 +2036,14 @@ fn failed(summary: String) -> Outcome {
 /// Reads the outcome file that the agent of a writing stage has to leave.
 fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, String> {
     let written = std::fs::read(file).map_err(|_| "the agent wrote no outcome file")?;
+    let mut clip = None;
     let outcome = serde_json::from_slice(&written).and_then(|mut written: Value| {
         // Only the read-only stages have findings, and only a browser check has criteria. The agent
         // may use the names for something else.
         if let Some(fields) = written.as_object_mut() {
             fields.remove("findings");
+            fields.remove("clipFailed");
+            clip = fields.remove("clip");
             // A check that could not check anything has a reason to show, which a bad entry must not hide.
             let readable = |c: &Value| Vec::<CriterionResult>::deserialize(c).is_ok();
             let is_done = fields.get("status") == Some(&json!(Status::Done));
@@ -2049,6 +2055,12 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
         serde_json::from_value::<Outcome>(written)
     });
     let mut outcome = outcome.map_err(|e| format!("the agent's outcome file is not valid: {e}"))?;
+    if stage == Stage::FinalBrowserCheck {
+        match clip::named_by_agent(file, clip) {
+            Ok(clip) => outcome.clip = Some(clip),
+            Err(why) => outcome.clip_failed = Some(why),
+        }
+    }
     let failing = outcome.failing_criteria();
     if !failing.is_empty() && outcome.status != Status::Interrupted {
         // Whatever the agent made of it: no later stage may go on from here.

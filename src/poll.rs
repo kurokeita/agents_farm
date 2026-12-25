@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -532,6 +533,27 @@ impl Repo {
         let mut args = vec!["issue", "edit", &number, "--repo", &repo];
         args.extend(change);
         write(&args).await
+    }
+
+    /// Where GitHub has it now, since a renamed or transferred repository still answers to its old name.
+    pub async fn present(&self) -> Result<Repo, String> {
+        let path = self.path();
+        let url = gh(&["repo", "view", &path, "--json", "url", "--jq", ".url"]).await?;
+        Repo::of(url.trim()).ok_or_else(|| format!("unexpected gh output: {url}"))
+    }
+
+    // No alt text: `gh` refuses one on a video.
+    pub async fn post_clip(
+        &self,
+        pull_request: u64,
+        text: &str,
+        clip: &Path,
+    ) -> Result<(), String> {
+        let (number, repo) = (pull_request.to_string(), self.path());
+        let clip = clip.display().to_string();
+        let mut args = vec!["pr", "comment", &number, "--repo", &repo];
+        args.extend(["--body", text, "--attach", &clip]);
+        write(&args).await.map(drop)
     }
 }
 

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -13,6 +13,7 @@ struct Host {
     child: Child,
     base: String,
     fakes: tempfile::TempDir,
+    errors: Arc<Mutex<String>>,
 }
 
 impl Host {
@@ -65,8 +66,15 @@ impl Host {
             .spawn()
             .expect("start host");
         // Printed again from here, the host's errors show only under a test that fails.
-        let errors = BufReader::new(child.stderr.take().unwrap()).lines();
-        std::thread::spawn(|| errors.map_while(Result::ok).for_each(|e| eprintln!("{e}")));
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let errors = Arc::new(Mutex::new(String::new()));
+        let log = errors.clone();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                eprintln!("{line}");
+                *log.lock().unwrap() += &(line + "\n");
+            }
+        });
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -76,7 +84,12 @@ impl Host {
             .strip_prefix("listening on ")
             .unwrap_or_else(|| panic!("unexpected first line: {line:?}"))
             .to_string();
-        Host { child, base, fakes }
+        Host {
+            child,
+            base,
+            fakes,
+            errors,
+        }
     }
 
     /// The fake rereads its scenario on every call; a rename swaps it in whole.
@@ -7223,6 +7236,477 @@ async fn only_a_browser_check_reports_criteria() {
 
     farm.until_run_is("finished").await;
     assert!(farm.prompts_of("simplify")[0].contains("Built it."));
+}
+
+/// Stands in for a recording. The host never looks inside one.
+const CLIP: &[u8] = b"0123456789";
+/// Of a run without reviewers.
+const FINAL_CHECK: i64 = 5;
+
+fn clipped(clip: &Value) -> Value {
+    let mut check = browser_outcome("done", json!([criterion("The pane opens", true, "Seen.")]));
+    check["outcome"]["clip"] = clip.clone();
+    check
+}
+
+/// The final browser check names `walk.webm`, unless `stages` says otherwise.
+fn clip_scenario(stages: Value) -> Value {
+    let mut all = json!({"final-browser-check": clipped(&"walk.webm".into())});
+    let stages = stages.as_object().unwrap().clone();
+    all.as_object_mut().unwrap().extend(stages);
+    TriageFarm::held_scenario(all)
+}
+
+impl TriageFarm {
+    fn put_run_file(&self, name: &str) {
+        std::fs::create_dir_all(self.run_file("")).unwrap();
+        std::fs::write(self.run_file(name), CLIP).unwrap();
+    }
+
+    async fn with_a_clip(stages: Value) -> TriageFarm {
+        let farm = TriageFarm::held(json!({})).await;
+        farm.put_run_file("walk.webm");
+        farm.host.script(&clip_scenario(stages));
+        farm
+    }
+
+    async fn check_in_the_browser(&self) {
+        let skill = json!({"browserSkill": BROWSER_SKILL});
+        self.work_with_browser_checks(skill, 0).await;
+    }
+
+    async fn clip(&self, agent: i64, range: Option<&str>) -> reqwest::Response {
+        let url = format!("{}/api/agents/{agent}/clip", self.host.base);
+        let mut request = reqwest::Client::new().get(url);
+        if let Some(range) = range {
+            request = request.header("range", range);
+        }
+        request.send().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_clip_of_the_final_browser_check_plays_from_any_point() {
+    let farm = TriageFarm::with_a_clip(json!({})).await;
+
+    farm.check_in_the_browser().await;
+
+    farm.until_run_is("finished").await;
+    let whole = farm.clip(FINAL_CHECK, None).await;
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "video/webm");
+    assert_eq!(whole.headers()["accept-ranges"], "bytes");
+    assert_eq!(whole.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(whole.bytes().await.unwrap(), CLIP);
+    let part = farm.clip(FINAL_CHECK, Some("bytes=3-5")).await;
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], "bytes 3-5/10");
+    assert_eq!(part.bytes().await.unwrap(), &CLIP[3..=5]);
+    assert_eq!(
+        farm.clip(FINAL_CHECK, Some("bytes=20-")).await.status(),
+        416
+    );
+    for agent in [FINAL_CHECK - 1, 99] {
+        assert_eq!(farm.clip(agent, None).await.status(), 404);
+    }
+
+    let path = format!("/api/agents/{FINAL_CHECK}/transcript");
+    let events = farm.get(&path).await["events"].clone();
+    let last = events.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["event"]["outcome"]["clip"], "walk.webm");
+
+    let place = farm.run_file("").canonicalize().unwrap();
+    let place = format!("`{}/agent-{FINAL_CHECK}.report.webm`", place.display());
+    assert!(farm.prompts_of("final-browser-check")[0].contains(&place));
+    assert!(!farm.prompts_of("browser-check")[0].contains("clip"));
+    assert_eq!(farm.tear_down().await.0, 200);
+    wait_for(|| !farm.worktree().exists()).await;
+    assert_eq!(farm.clip(FINAL_CHECK, None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn a_final_check_without_a_usable_clip_is_done_and_says_why_in_a_notice() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("walk.webm");
+    std::fs::write(&outside, CLIP).unwrap();
+    for (named, why) in [
+        (json!(outside), "is outside the run's folder"),
+        (json!("gone.webm"), "cannot find"),
+        (Value::Null, "named no clip"),
+        (json!({"path": "walk.webm"}), "named no clip"),
+    ] {
+        let check = json!({"final-browser-check": clipped(&named)});
+        let farm = TriageFarm::with_a_clip(check).await;
+
+        farm.check_in_the_browser().await;
+
+        farm.until_run_is("finished").await;
+        assert_eq!(farm.clip(FINAL_CHECK, None).await.status(), 404);
+        assert_eq!(farm.host.calls("gh"), [Value::Null; 0], "{named}");
+        let notices = farm.inbox_of(2).await;
+        assert_eq!(notices[0]["reason"], "clip failed");
+        assert_eq!(notices[0]["workItem"], TRIAGED);
+        assert_eq!(notices[0]["actions"], json!(["dismiss"]));
+        let body = notices[0]["body"].as_str().unwrap();
+        assert!(body.contains(why), "{body}");
+        assert!(body.contains("What the check found."), "{body}");
+        let path = format!("/api/inbox/{}/dismiss", notices[0]["id"]);
+        let dismissed = send(reqwest::Method::POST, &farm.host, &path, &json!({})).await;
+        assert_eq!(dismissed.0, 200);
+        assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+    }
+}
+
+const CLIP_TEXT: &str = "The final browser check of this branch, recorded by the factory.";
+
+impl TriageFarm {
+    /// The `gh` call that posts `walk.webm`. `answer` has the fields of how it ends.
+    fn clip_comment(&self, answer: &Value) -> Value {
+        let clip = self.run_file("walk.webm").canonicalize().unwrap();
+        let mut call = json!({"args": ["pr", "comment", "7", "--repo", "kurokeita/agents_farm",
+            "--body", CLIP_TEXT, "--attach", clip]});
+        let answer = answer.as_object().unwrap().clone();
+        call.as_object_mut().unwrap().extend(answer);
+        call
+    }
+
+    async fn posting(stages: Value, answer: &Value) -> TriageFarm {
+        TriageFarm::posting_to("kurokeita/agents_farm", stages, answer).await
+    }
+
+    /// `now` is the present name of the origin's repository on GitHub.
+    async fn posting_to(now: &str, stages: Value, answer: &Value) -> TriageFarm {
+        let farm = TriageFarm::with_a_clip(json!({})).await;
+        let mut scenario = clip_scenario(stages);
+        let gh = scenario["gh"].as_array_mut().unwrap();
+        let mut comment = farm.clip_comment(answer);
+        comment["args"][4] = now.into();
+        gh.push(comment);
+        gh.push(json!({"stdout": format!("https://github.com/{now}\n"),
+            "args": ["repo", "view", "kurokeita/agents_farm", "--json", "url", "--jq", ".url"]}));
+        farm.host.script(&scenario);
+        farm.check_in_the_browser().await;
+        farm
+    }
+}
+
+#[tokio::test]
+async fn the_clip_goes_on_the_pull_request_once_whatever_happens_to_the_summary() {
+    let broken = json!({"outcome": {"status": "failed", "summary": "It broke."}});
+    let farm = TriageFarm::posting(json!({"summary": broken}), &json!({})).await;
+    farm.until_run_is("paused").await;
+    let comment = json!({"gh": farm.clip_comment(&json!({}))["args"]});
+    wait_for(|| farm.host.calls("gh").len() == 1).await;
+    assert_eq!(farm.host.calls("gh"), std::slice::from_ref(&comment));
+
+    farm.host.script(&TriageFarm::held_scenario(json!({})));
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.host.calls("gh"), [comment]);
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+}
+
+async fn clip_notice(host: &Host) -> String {
+    let is_it = |entry: &&Value| entry["reason"] == "clip failed";
+    let find = |s: &Value| s["inbox"].as_array().unwrap().iter().find(is_it).cloned();
+    let snapshot = snapshot_until(host, |s| find(s).is_some()).await;
+    find(&snapshot).unwrap()["body"].as_str().unwrap().into()
+}
+
+#[tokio::test]
+async fn a_refused_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes_on() {
+    let refused = json!({"stderr": "no comment was posted: file too large", "exit": 1});
+    let farm = TriageFarm::posting(json!({}), &refused).await;
+
+    farm.until_run_is("finished").await;
+
+    let body = clip_notice(&farm.host).await;
+    assert!(body.contains("file too large"), "{body}");
+    assert_eq!(farm.host.calls("gh").len(), 1);
+}
+
+#[tokio::test]
+async fn the_clip_goes_on_no_pull_request_of_another_repository() {
+    for link in [
+        "https://github.com/acme/widgets/pull/7",
+        "https://github.com/kurokeita/agents_farm/pull/7 --repo acme/widgets",
+    ] {
+        let done = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+        let farm = TriageFarm::posting(json!({"draft-pr": {"outcome": done}}), &json!({})).await;
+
+        farm.until_run_is("finished").await;
+
+        let body = clip_notice(&farm.host).await;
+        assert!(body.contains("is not a pull request of"), "{body}");
+        assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
+    }
+}
+
+#[tokio::test]
+async fn the_clip_follows_a_repository_that_was_renamed_on_github() {
+    let link = "https://github.com/acme/renamed/pull/7";
+    let done = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+    let stages = json!({"draft-pr": {"outcome": done}});
+
+    let farm = TriageFarm::posting_to("acme/renamed", stages, &json!({})).await;
+
+    farm.until_run_is("finished").await;
+    wait_for(|| farm.host.calls("gh").len() == 1).await;
+    assert_eq!(farm.host.calls("gh")[0]["gh"][4], "acme/renamed");
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+}
+
+#[tokio::test]
+async fn with_tracker_writes_off_the_skipped_clip_is_logged() {
+    let farm = TriageFarm::with_a_clip(json!({})).await;
+    std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    farm.check_in_the_browser().await;
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+    let skipped = "tracker writes are off, skipped: the post of the clip of run 1";
+    assert!(farm.host.errors.lock().unwrap().contains(skipped));
+}
+
+#[tokio::test]
+async fn a_slow_upload_holds_nothing_up_and_a_restart_in_it_does_not_post_again() {
+    let farm = TriageFarm::posting(json!({}), &json!({"until": "/never"})).await;
+    farm.until_run_is("finished").await;
+    wait_for(|| farm.host.calls("gh").len() == 1).await;
+    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+    let body = clip_notice(&farm.host).await;
+    assert!(body.contains("ended while it posted the clip"), "{body}");
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+    farm.inbox_of(2).await;
+    assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn a_draft_pr_that_got_done_while_the_factory_was_down_still_gets_its_clip_once() {
+    let farm = TriageFarm::posting(json!({"draft-pr": {"stuck": true}}), &json!({})).await;
+    let agent = FINAL_CHECK + 1;
+    farm.until_agent_spoke(agent).await;
+    let report = json!({"status": "done", "summary": "Opened.", "pullRequest": PULL_REQUEST});
+    let file = farm.run_file(&format!("agent-{agent}.report.json"));
+    std::fs::write(file, report.to_string()).unwrap();
+    let mut scenario = clip_scenario(json!({}));
+    let comment = farm.clip_comment(&json!({}));
+    scenario["gh"].as_array_mut().unwrap().push(comment.clone());
+
+    let farm = farm.restarted(scenario.clone());
+
+    farm.restart_notice("summary", "continue").await;
+    wait_for(|| farm.host.calls("gh").len() == 1).await;
+    assert_eq!(farm.host.calls("gh")[0]["gh"], comment["args"]);
+    let posted = "SELECT clip = 'posted' FROM runs";
+    let db = farm.db();
+    wait_for(|| db.query_row(posted, [], |r| r.get(0)).unwrap()).await;
+    let farm = farm.restarted(scenario);
+    assert_eq!(farm.command("continue", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn the_clips_of_a_work_item_go_with_its_transcripts() {
+    let farm = TriageFarm::posting(json!({}), &json!({})).await;
+    farm.until_run_is("finished").await;
+    std::fs::create_dir(farm.run_file("raw")).unwrap();
+    farm.put_run_file("raw/first take.mp4");
+    let logs = |agents: std::ops::RangeInclusive<i64>| -> u64 {
+        let log = |agent| std::fs::metadata(farm.run_file(&format!("agent-{agent}.jsonl")));
+        agents.map(|agent| log(agent).unwrap().len()).sum()
+    };
+    let bytes = logs(1..=7) + 2 * CLIP.len() as u64;
+    let size = json!({"runs": 1, "bytes": bytes});
+    let of_the_work_item = format!("/api/projects/1/work-items/{TRIAGED}/transcripts");
+    assert_eq!(farm.get(&of_the_work_item).await, size);
+    assert_eq!(farm.get("/api/projects/1/transcripts").await, size);
+
+    assert_eq!(farm.delete_transcripts().await.0, 200);
+
+    assert!(!farm.run_file("walk.webm").exists());
+    assert!(!farm.run_file("raw/first take.mp4").exists());
+    assert!(farm.run_file("agent-5.outcome.json").exists());
+    assert_eq!(farm.clip(FINAL_CHECK, None).await.status(), 404);
+    let nothing = json!({"runs": 0, "bytes": 0});
+    assert_eq!(farm.get(&of_the_work_item).await, nothing);
+    farm.until_run_is("finished").await;
+}
+
+impl AzureRuns {
+    /// A run with a clip that ends finished. `uploaded` is what `curl` prints with the login of each
+    /// tenant, the default one first: the answer and its code.
+    async fn finished_with_a_clip(uploaded: &[&str], tracker_writes: &str) -> AzureRuns {
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
+        let url = runs.remote.path().to_str().unwrap();
+        let clone = runs.farm.clone.path();
+        git(clone, &["remote", "set-url", "origin", AZURE_ORIGIN]);
+        let skill = json!({"browserSkill": BROWSER_SKILL});
+        assert_eq!(
+            runs.farm.save(reqwest::Method::PUT, "/1", skill).await.0,
+            200
+        );
+        git(clone, &["remote", "set-url", "origin", url]);
+        let folder = runs.farm.data.path().join("runs/1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("walk.webm"), CLIP).unwrap();
+        let clip = folder.join("walk.webm").canonicalize().unwrap();
+
+        let link = format!("{AZURE_URL}/_git/agents-farm/pullrequest/1");
+        let opened = json!({"status": "done", "summary": "Opened.", "pullRequest": link});
+        let claude = working(json!({
+            "final-browser-check": clipped(&"walk.webm".into()),
+            "draft-pr": {"outcome": opened},
+        }));
+        let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+        let mut writes = vec![
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            az_patch(4, &[set_tags("")], 200, &json!({})),
+            runs.clip_thread(),
+        ];
+        let attachments = "https://dev.azure.com/acme/agents-farm/_apis/git/repositories/agents-farm/pullRequests/1/attachments";
+        let mut uploads = vec![];
+        // `expired` has no login any more, and each tenant has two subscriptions.
+        let mut tenants = String::from("expired\n");
+        for (at, answer) in uploaded.iter().enumerate() {
+            let mut token = vec!["account", "get-access-token", "--resource"];
+            token.push("499b84ac-1321-427f-aa17-267ca6975798");
+            token.extend(["--query", "accessToken", "-o", "tsv"]);
+            let tenant = format!("tenant-{at}");
+            if at > 0 {
+                token.extend(["--tenant", &tenant]);
+            }
+            writes.push(json!({"args": token, "stdout": format!("s3cret-{at}\n")}));
+            uploads.push(
+                json!({"stdout": answer, "input": AzureRuns::login(at), "args": [
+                    "--disable", "--config", "-", "--silent", "--show-error", "--globoff",
+                    "--request", "POST", "--header", "Content-Type: application/octet-stream",
+                    "--upload-file", clip, "--write-out", "\n%{http_code}",
+                    format!("{attachments}/run-1.webm?api-version=7.1"),
+                ]}),
+            );
+            tenants += &format!("{tenant}\n{tenant}\n");
+        }
+        let default = ["account", "show", "--query", "tenantId", "-o", "tsv"];
+        writes.push(json!({"args": default, "stdout": "tenant-0\n"}));
+        let all = ["account", "list", "--query", "[].tenantId", "-o", "tsv"];
+        writes.push(json!({"args": all, "stdout": tenants}));
+        let mut scenario = azure_run_scenario(&seed, &writes, &claude);
+        scenario["curl"] = uploads.into();
+        runs.farm.host.script(&scenario);
+        // Only here, since the fake agents of other tests call the host with the real one.
+        let fake_curl = Path::new(env!("CARGO_MANIFEST_DIR")).join("fakes/curl");
+        std::os::unix::fs::symlink(fake_curl, runs.fake_file("curl")).unwrap();
+        let line = format!("AGENTS_FARM_TRACKER_WRITES={tracker_writes}\n");
+        std::fs::write(runs.fake_file(".env"), line).unwrap();
+        let mut settings = run_settings();
+        settings["browserChecks"] = true.into();
+        let (status, body) = runs.command("work", &settings).await;
+        assert_eq!(status, 200, "{body}");
+        runs.until_run_is("finished").await;
+        runs
+    }
+
+    fn clip_thread(&self) -> Value {
+        let content = format!("{CLIP_TEXT}\n\n[run-1.webm](https://dev.azure.com/acme/clip/1)");
+        let comment = json!({"parentCommentId": 0, "content": content, "commentType": "text"});
+        let args = ["devops", "invoke", "--area", "git"];
+        let thread = ["--resource", "pullRequestThreads", "--api-version", "7.1"];
+        let route = ["--route-parameters", "project=agents-farm"];
+        let of_pull_request = ["repositoryId=agents-farm", "pullRequestId=1"];
+        let args = [&args[..], &thread, &route, &of_pull_request].concat();
+        let body = json!({"comments": [comment], "status": "closed"});
+        az_call(&args, body, &json!({"id": 1}))
+    }
+
+    fn threads(&self) -> Vec<Value> {
+        let mut calls = self.farm.host.calls("az");
+        calls.retain(|call| call["az"].to_string().contains("pullRequestThreads"));
+        calls
+    }
+
+    /// What `curl` reads from stdin with the login of a tenant.
+    fn login(tenant: usize) -> String {
+        format!("header = \"Authorization: Bearer s3cret-{tenant}\"\n")
+    }
+
+    fn logins(&self) -> Vec<Value> {
+        let uploads = self.farm.host.calls("curl");
+        uploads.iter().map(|call| call["input"].clone()).collect()
+    }
+}
+
+const ATTACHED: &str = "{\"url\": \"https://dev.azure.com/acme/clip/1\"}\n201";
+
+#[tokio::test]
+async fn an_azure_devops_clip_is_attached_and_linked_from_one_closed_thread() {
+    let runs = AzureRuns::finished_with_a_clip(&[ATTACHED], "on").await;
+
+    wait_for(|| !runs.threads().is_empty()).await;
+    let thread = runs.clip_thread();
+    let expected = json!({"az": thread["args"], "input": thread["stdin"]});
+    assert_eq!(runs.threads(), [expected]);
+    let login = [AzureRuns::login(0)];
+    assert_eq!(runs.logins(), login, "the token is no argument");
+    let snapshot = snapshot_until(&runs.farm.host, |_| true).await;
+    assert_eq!(snapshot["inbox"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_clip_goes_to_an_organization_in_another_tenant_of_the_login() {
+    let sign_in = "<html>Sign in</html>\n203";
+    let refused = "{\"message\": \"Not in this tenant.\"}\n401";
+    let answers = [sign_in, refused, ATTACHED];
+
+    let runs = AzureRuns::finished_with_a_clip(&answers, "on").await;
+
+    wait_for(|| !runs.threads().is_empty()).await;
+    assert_eq!(runs.logins(), [0, 1, 2].map(AzureRuns::login));
+}
+
+#[tokio::test]
+async fn a_clip_that_no_tenant_may_attach_shows_the_first_error() {
+    let [first, second] =
+        ["first", "second"].map(|n| format!("{{\"message\": \"The {n}.\"}}\n403"));
+
+    let runs = AzureRuns::finished_with_a_clip(&[&first, &second], "on").await;
+
+    let body = clip_notice(&runs.farm.host).await;
+    assert!(body.contains("The first."), "{body}");
+    assert_eq!(runs.logins(), [0, 1].map(AzureRuns::login));
+    assert_eq!(runs.threads(), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn a_clip_that_azure_devops_refuses_raises_a_notice_and_opens_no_thread() {
+    let refused = "{\"message\": \"The attachment is too large.\"}\n413";
+
+    let runs = AzureRuns::finished_with_a_clip(&[refused, ATTACHED], "on").await;
+
+    let body = clip_notice(&runs.farm.host).await;
+    assert!(body.contains("The attachment is too large."), "{body}");
+    assert_eq!(runs.logins().len(), 1);
+    assert_eq!(runs.threads(), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn with_tracker_writes_off_no_clip_goes_to_azure_devops() {
+    let runs = AzureRuns::finished_with_a_clip(&[ATTACHED], "off").await;
+
+    assert_eq!(runs.farm.host.calls("curl"), [Value::Null; 0]);
+    assert_eq!(runs.threads(), [Value::Null; 0]);
+    let snapshot = snapshot_until(&runs.farm.host, |_| true).await;
+    assert_eq!(snapshot["inbox"].as_array().unwrap().len(), 1);
+    let skipped = "tracker writes are off, skipped: the post of the clip of run 1";
+    assert!(runs.farm.host.errors.lock().unwrap().contains(skipped));
 }
 
 /// A setup script that waits while the worktree has a file named `hold`.

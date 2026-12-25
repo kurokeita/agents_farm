@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -20,6 +20,8 @@ pub mod recording;
 
 const OPT_IN: &str = "AGENTS_FARM_LIVE";
 const PRIVATE_NAMES: &str = "AGENTS_FARM_LIVE_PRIVATE_NAMES";
+/// In what a case writes, so its undo finds it again.
+pub const MARK: &str = "agents-farm-live-suite";
 
 fn opted_in(value: Option<&str>) -> bool {
     value == Some("1")
@@ -66,6 +68,11 @@ pub fn can_write() -> bool {
         skipped("tracker writes are off");
     }
     on
+}
+
+/// A second of plain green, made with ffmpeg, since a tracker may refuse bytes that are no video.
+pub fn clip() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fakes/fixtures/clip.webm")
 }
 
 /// All that an agent used, as the last result in its stream log counts it.
@@ -193,7 +200,9 @@ mod tests {
     /// Programs that only leave a mark, in place of all that a case or the script could start.
     fn marking_programs(folder: &Path) -> std::path::PathBuf {
         let mark = folder.join("started");
-        for program in ["claude", "gh", "az", "git", "bash", "ps", "kill", "cargo"] {
+        for program in [
+            "claude", "gh", "az", "curl", "git", "bash", "ps", "kill", "cargo",
+        ] {
             let file = folder.join(program);
             let script = format!("#!/bin/sh\necho {program} >> '{}'\n", mark.display());
             std::fs::write(&file, script).unwrap();
