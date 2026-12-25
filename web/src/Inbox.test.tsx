@@ -837,15 +837,22 @@ test.each([null, "Auth check failed: HTTP 404"])(
 	},
 );
 
-test("a save that fails under the warning still lets the dev choose", async () => {
-	await showEditedProject(greeting);
-	const answer = holdSave();
-	clickNotification();
-	await answer({ error: "gh: HTTP 502" }, 502);
-	leave("Cancel");
-	expect(nameField()).toHaveValue("Gizmos");
-	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
-});
+test.each([
+	["changed", "Gizmos"],
+	["unchanged", "Widgets"],
+])(
+	"a save that fails under the warning still lets the dev choose (%s project)",
+	async (_, name) => {
+		await showEditedProject(greeting);
+		rename(name);
+		const answer = holdSave();
+		clickNotification();
+		await answer({ error: "gh: HTTP 502" }, 502);
+		leave("Cancel");
+		expect(nameField()).toHaveValue(name);
+		expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
+	},
+);
 
 test("a project that was just saved needs no warning", async () => {
 	await showEditedProject(greeting);

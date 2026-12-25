@@ -258,7 +258,7 @@ function ProjectForm({
 	};
 	const typed = JSON.stringify(settings);
 	const [stored, setStored] = useState(typed);
-	const asking = leaving && (saving || typed !== stored);
+	const asking = leaving && (saving || error !== undefined || typed !== stored);
 	// No button opens the warning. Left empty, the focus returns to where it was in the dialog.
 	const noTrigger = useRef<HTMLButtonElement>(null);
 	useEffect(() => {
