@@ -191,7 +191,7 @@ export type ReplyEntry = EntryBase & {
 	/** Of the review thread, whose first comment is the `body`. */
 	url: string;
 	reply: string;
-	/** The factory ended during a post, so the thread can have it already. */
+	/** A post failed or the factory ended during it, so the thread can have it already. */
 	mayBePosted: boolean;
 };
 

@@ -9071,6 +9071,24 @@ const OLD_TABLES: &str = "
     ALTER TABLE projects ADD COLUMN settings TEXT;
     ALTER TABLE projects ADD COLUMN scope TEXT;
     ALTER TABLE runs ADD COLUMN run_settings TEXT;
+    CREATE TABLE inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        project_id INTEGER NOT NULL,
+        work_item INTEGER,
+        run_id INTEGER,
+        stage TEXT,
+        agent_id INTEGER,
+        created_at INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        options TEXT,
+        multi_select INTEGER,
+        request_id TEXT,
+        reason TEXT
+    );
+    INSERT INTO inbox VALUES
+        (6, 'notice', 2, 41, 3, 'triage', NULL, 1, 'Run finished', 'Fine.', NULL, NULL, NULL, 'run finished');
     INSERT INTO projects VALUES
         (2, 'Widgets', 'github', 'https://github.com/acme/widgets', '/w', 'https://github.com/acme/widgets', '{}', '{}'),
         (5, 'Gadgets', 'github', 'https://github.com/acme/gadgets', '/g', 'https://github.com/acme/gadgets', NULL, NULL);
@@ -9099,7 +9117,7 @@ fn rows_of(db: &rusqlite::Connection, table: &str) -> Rows {
 
 #[tokio::test]
 async fn a_file_from_before_ids_were_kept_for_good_keeps_every_row_and_is_changed_once() {
-    const TABLES: [&str; 3] = ["projects", "runs", "agents"];
+    const TABLES: [&str; 4] = ["projects", "runs", "agents", "inbox"];
     let data = tempfile::tempdir().unwrap();
     let open = || rusqlite::Connection::open(data.path().join("agents_farm.sqlite")).unwrap();
     open().execute_batch(OLD_TABLES).unwrap();
@@ -11117,14 +11135,17 @@ async fn a_reply_that_is_not_posted_stays_and_says_why_until_the_dev_skips_it() 
 
     let why = json!({"error": "gh: Could not resolve to a node"});
     assert_eq!(refused, (502, why));
-    assert_eq!(proposed(&farm.host, 1).await[0], reply);
+    // An error says nothing about whether the tracker took the reply before it.
+    let mut doubtful = reply.clone();
+    doubtful["mayBePosted"] = true.into();
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
     let blank = act_on(&farm.host, &reply, "post", " \n").await;
     assert_eq!(blank.0, 400, "{blank:?}");
 
     std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
     let off = act_on(&farm.host, &reply, "post", "Mine.").await;
     assert_eq!(off, (409, json!({"error": "Tracker writes are off"})));
-    assert_eq!(proposed(&farm.host, 1).await[0], reply);
+    assert_eq!(proposed(&farm.host, 1).await[0], doubtful);
 
     // Neither Dismiss nor a skip of a Notice takes the place of the other.
     assert_eq!(act_on(&farm.host, &reply, "dismiss", "").await.0, 409);
@@ -11207,10 +11228,19 @@ async fn a_reply_whose_post_a_restart_cut_off_says_so_and_is_not_posted_unasked(
 async fn a_new_reply_takes_the_place_of_the_unsent_one_in_the_same_thread() {
     let (farm, old) = TriageFarm::with_a_reply().await;
     let results = json!([fixed_with("Closed it for good.")]);
-    farm.script_rework(json!({
+    let stages = json!({
         "rework": {"run": COMMIT, "outcome": reworked(&results)},
         "push": {"run": push()},
-    }));
+    });
+    let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
+    // Its first comment is deleted, and the thread takes its link from the next one.
+    let mut thread = review_thread("a", false);
+    let comments = thread["comments"]["nodes"].as_array_mut().unwrap();
+    comments.remove(0);
+    let threads = review_threads(PULL_REQUEST, &[&[thread]]);
+    scenario["gh"].as_array_mut().unwrap().insert(0, threads);
+    farm.host.script(&scenario);
+    farm.until_unresolved(1.into()).await;
 
     farm.fixes_a().await;
 
@@ -11218,6 +11248,7 @@ async fn a_new_reply_takes_the_place_of_the_unsent_one_in_the_same_thread() {
     let new = proposed(&farm.host, 1).await.remove(0);
     assert_eq!(new["reply"], "Closed it for good.");
     assert_ne!(new["id"], old["id"]);
+    assert_ne!(new["url"], old["url"]);
     assert_eq!(act_on(&farm.host, &old, "post", "Old.").await.0, 409);
 
     // A later push proposes nothing again.
@@ -11386,6 +11417,7 @@ async fn a_reply_goes_into_its_azure_devops_thread_and_changes_nothing_else_ther
     let off = act_on(host, &reply, "post", EDITED).await;
     assert_eq!(off, (409, json!({"error": "Tracker writes are off"})));
     std::fs::remove_file(env).unwrap();
+    assert_eq!(proposed(host, 1).await[0], reply);
     assert!(host.calls("az").is_empty());
 
     let mut refused = azure_reply(EDITED);
@@ -11396,7 +11428,7 @@ async fn a_reply_goes_into_its_azure_devops_thread_and_changes_nothing_else_ther
     assert_eq!(status, 502, "{body}");
     let error = body["error"].as_str().unwrap();
     assert!(error.contains("TF401027"), "{error}");
-    assert_eq!(proposed(host, 1).await[0], reply);
+    assert_eq!(proposed(host, 1).await[0]["mayBePosted"], true);
 
     script(Some(azure_reply(EDITED)));
     let (status, body) = act_on(host, &reply, "post", EDITED).await;

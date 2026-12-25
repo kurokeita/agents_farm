@@ -93,7 +93,7 @@ enum KindFields {
         /// Of the review thread, whose first comment is the `body`.
         url: String,
         reply: String,
-        /// The factory ended during a post, so the thread can have it already.
+        /// A post failed or the factory ended during it, so the thread can have it already.
         may_be_posted: bool,
     },
 }

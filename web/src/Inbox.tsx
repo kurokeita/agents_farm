@@ -114,8 +114,8 @@ function Reply({ entry }: { entry: ReplyEntry }) {
 			<TrackerLink url={entry.url} />
 			{entry.mayBePosted && (
 				<p>
-					The factory ended while it posted this, so the reply may be in the
-					thread already. Look there before you post it again.
+					An earlier Post did not end well, so the reply may be in the thread
+					already. Look there before you post it again.
 				</p>
 			)}
 			<TextField

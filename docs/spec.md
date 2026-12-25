@@ -1580,7 +1580,7 @@ A Proposed reply adds:
 
 - the review thread's link and excerpt: the first 300 characters of its first comment, as the entry's body
 - the reply text, which the dev can edit
-- whether it may be in the thread already, after a restart during its Post
+- whether it may be in the thread already, after a Post that failed or that a restart cut off
 
 Its title names the thread's file and line, or the pull request. The page keeps an edit until a reload.
 
@@ -1595,7 +1595,7 @@ Its title names the thread's file and line, or the pull request. The page keeps 
   - What the run does after a canceled or lost question: see Run lifecycle.
 - **Notice:** closes when its condition ends: the run is retried, continued or stopped, the poll succeeds, or the worktree is gone. A Notice that just informs closes on Dismiss.
 - **Proposed reply:** closes on Post or Skip. Skip sends nothing and stores nothing. What Post sends: see Commands and consent.
-  - A Post that fails keeps the entry and shows the tracker's error.
+  - A Post that fails keeps the entry and shows the tracker's error. The tracker can have taken the reply before the error, for example when the connection was lost, so from then on the entry says that the reply may be in the thread already. A Post that is refused while tracker writes are off changes nothing.
   - While a Post is on its way, a second Post and a Skip are refused, so a double click or another tab posts once.
   - When the factory ends during a Post, nobody knows whether the thread got the reply. The factory never posts it again by itself: after the restart the entry says that the reply may be in the thread already, and the dev looks there, then posts or skips.
   - A restart and Delete transcripts leave an unsent reply as it is.

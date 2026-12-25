@@ -42,11 +42,12 @@ pub(super) fn propose(
         (Some(file), Value::Null) => file.into(),
         (Some(file), line) => format!("{file}:{line}"),
     };
-    // By its link too, since another tracker can have a thread with the same id.
-    let old = "DELETE FROM inbox WHERE thread = ?1 AND url = ?2
-        AND project_id = (SELECT project_id FROM runs WHERE id = ?3)";
-    let url = text(&thread["url"]);
-    tx.execute(old, params![id, url, run])?;
+    // By its pull request too, since threads of two can have the same id. Not by its own link, which
+    // changes when the first comment is deleted.
+    let old = "DELETE FROM inbox WHERE thread = ?1 AND run_id IN (
+        SELECT old.id FROM runs old JOIN runs new USING (project_id)
+        WHERE new.id = ?2 AND old.rework ->> 'pull_request' = new.rework ->> 'pull_request')";
+    tx.execute(old, params![id, run])?;
     let insert = format!(
         "INSERT INTO inbox (kind, project_id, work_item, run_id, stage, created_at, title, body,
             thread, url, reply)
@@ -61,7 +62,7 @@ pub(super) fn propose(
             format!("Proposed reply on {place}"),
             excerpt(&text(&thread["comments"][0]["body"])),
             id,
-            url,
+            text(&thread["url"]),
             reply,
         ],
     )?;
@@ -78,7 +79,7 @@ fn excerpt(comment: &str) -> String {
 struct Posting {
     run: i64,
     thread: String,
-    /// What the entry goes back to when the post fails.
+    /// What the entry goes back to when nothing was sent.
     before: Option<String>,
 }
 
@@ -143,11 +144,12 @@ pub async fn post(
         let sent = state.send_reply(&posting, &reply).await;
         let stored = {
             let db = state.db.lock().unwrap();
-            if matches!(sent, Ok(true)) {
-                db.execute("DELETE FROM inbox WHERE id = ?1", [entry])
-            } else {
-                let back = "UPDATE inbox SET posting = ?1 WHERE id = ?2";
-                db.execute(back, params![posting.before, entry])
+            let back = "UPDATE inbox SET posting = ?1 WHERE id = ?2";
+            match sent {
+                Ok(true) => db.execute("DELETE FROM inbox WHERE id = ?1", [entry]),
+                Ok(false) => db.execute(back, params![posting.before, entry]),
+                // The tracker can have taken the reply before the error, such as a lost connection.
+                Err(_) => db.execute(back, params!["cut off", entry]),
             }
         };
         let _ = state.changes.send(());
