@@ -11,6 +11,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import {
 	choose,
+	gadgets,
 	item,
 	pausedNotice,
 	pollBrings,
@@ -1102,6 +1103,76 @@ test("a start that fails after the pane is closed shows its error on the farm", 
 	expect(screen.getByRole("alert")).toHaveTextContent(
 		"Start work failed. #7: gh: HTTP 502",
 	);
+});
+
+test.each([
+	["Start work", "working"],
+	["Move", "ready-for-agent"],
+	["Plant", "ready-for-agent"],
+] as const)("a failed %s shows only in its project", async (what, state) => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	const seven = item({ state, owner: "mine" });
+	show(seven, what === "Plant" ? { path: "/projects/1" } : {});
+	useFarm.setState(({ farm }) => {
+		const polls = { ...farm.polls, "2": farm.polls["1"] };
+		return { farm: { ...farm, projects: [widgets, gadgets], polls } };
+	});
+	const press = (name: string | RegExp) =>
+		fireEvent.click(screen.getAllByRole("button", { name })[0]);
+	if (what === "Move") {
+		fireEvent.click(screen.getByRole("button", { name: "Move to… #7" }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: "New" }));
+	} else {
+		if (what === "Plant") press("Seed bag · 1");
+		press(what === "Plant" ? /^Plant.* #7$/ : what);
+		press("Start run");
+	}
+	act(() => navigate("/projects/2/work-items/7"));
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.queryByRole("alert")).toBeNull();
+	act(() => navigate("/projects/2"));
+	expect(screen.queryByRole("alert")).toBeNull();
+	act(() => navigate("/projects/1"));
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		`${what} failed. #7: gh: HTTP 502`,
+	);
+});
+
+test.each([
+	["Start work", "working"],
+	["Plant", "ready-for-agent"],
+	["Move", "ready-for-agent"],
+] as const)("a new run ends the error of a start: %s", async (what, state) => {
+	loaded = () => Promise.reject(new Error("The factory has ended"));
+	const earlier: Run = { ...running, state: "finished" };
+	const plant = what === "Plant";
+	show(item({ state, owner: "mine" }), {
+		run: earlier,
+		path: plant ? "/projects/1" : undefined,
+	});
+	const press = (name: string | RegExp) =>
+		fireEvent.click(screen.getAllByRole("button", { name })[0]);
+	if (what === "Move") {
+		press("Move to… #7");
+		fireEvent.click(await screen.findByRole("menuitem", { name: "New" }));
+	} else {
+		if (plant) press("Seed bag · 1");
+		press(plant ? /^Plant.* #7$/ : what);
+		press("Start run");
+	}
+	const says = `${what} failed. #7: Could not reach the factory.`;
+	expect(await screen.findByText(says)).toBeVisible();
+	pollBrings({ runs: { "7": [{ ...earlier, lastEventAt: 9 }] } });
+	expect(screen.getByText(says)).toBeVisible();
+
+	const taken: Run = { ...running, id: earlier.id + 1 };
+	pollBrings({ runs: { "7": [taken, earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
+	pollBrings({ runs: { "7": [earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
 });
 
 test.each([
