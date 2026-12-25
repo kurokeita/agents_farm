@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -286,15 +288,16 @@ impl WorkItem {
     }
 
     /// Rows 4 and 5 of the rule list. Rows 0 to 3 are hard evidence and come first. `pending` and
-    /// `active` are the state that a run start still on its way, and an unfinished run, give.
-    pub fn with_run(mut self, pending: Option<State>, active: Option<State>) -> WorkItem {
+    /// `active` are the state that a run start still on its way, and an unfinished run, give. One
+    /// that waits for its first farmhand gives none.
+    pub fn with_run(mut self, pending: Option<State>, active: Option<Option<State>>) -> WorkItem {
         self.pending = pending.is_some();
         self.agent_active = active.is_some();
         let outranked = matches!(
             self.state,
             State::Done | State::ReadyForMerge | State::Drafted
         );
-        if let Some(state) = active.or(pending)
+        if let Some(state) = active.flatten().or(pending)
             && !outranked
         {
             self.state = state;
@@ -303,15 +306,18 @@ impl WorkItem {
     }
 }
 
-pub fn plot_holders(items: &[WorkItem]) -> Vec<i64> {
+/// `torn_down` are the work items whose teardown waits or runs. None of them is a seed.
+pub fn plot_holders(items: &[WorkItem], torn_down: &BTreeSet<i64>) -> Vec<i64> {
     items
         .iter()
-        .filter(|w| {
-            w.owner != Owner::Other
-                && matches!(
-                    w.state,
-                    State::Triaging | State::Working | State::Drafted | State::ReadyForMerge
-                )
+        .filter(|w| match w.state {
+            State::Triaging | State::Working | State::Drafted | State::ReadyForMerge => {
+                w.owner != Owner::Other
+            }
+            State::New | State::NeedsInfo | State::ReadyForAgent | State::ReadyForHuman => {
+                torn_down.contains(&w.number)
+            }
+            State::Done => false,
         })
         .map(|w| w.number)
         .collect()
@@ -541,7 +547,7 @@ mod tests {
             let with_run = |issue: Issue| {
                 let item = derive(issue.facts("me"))
                     .unwrap()
-                    .with_run(None, Some(of_run));
+                    .with_run(None, Some(Some(of_run)));
                 assert!(item.agent_active);
                 item.state
             };

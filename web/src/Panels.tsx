@@ -1,13 +1,17 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, useState } from "react";
+import { CommandButton } from "./CommandButton";
 import { FilterBar, useFilter } from "./Filters";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { MoveMenu } from "./MoveMenu";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
+	commandRun,
+	isWaitingPlant,
 	type MoveAction,
+	type Poll,
 	type Project,
 	postCommand,
 	type RunSettings,
@@ -127,18 +131,20 @@ function Card({
 export function SeedBag({
 	project,
 	items,
+	runs,
 	onOpenItem,
 	error,
 	onError,
 	onMove,
 	...props
 }: PanelProps & {
+	runs: Poll["runs"] | undefined;
 	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
 	onError: (error: string | undefined) => void;
 	onMove: (number: number, action: MoveAction) => void;
 }) {
-	const filtering = useFilter(project?.id, "seed-bag", items.filter(isSeed));
+	const filtering = useFilter(project?.id, "seed-bag", items);
 	const [asking, setAsking] = useState<WorkItem>();
 	if (asking && !props.open) setAsking(undefined);
 
@@ -172,27 +178,44 @@ export function SeedBag({
 								{label} · {seeds.length}
 							</h3>
 							<ul className="cards">
-								{seeds.map((seed) => (
-									<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
-										{seed.pending && <small>Writing to tracker…</small>}
-										{seed.owner !== "other" && !seed.pending && (
-											<span ref={passFocusOn} className="card-actions">
-												<Button
-													className="pixel-button go tiny"
-													aria-label={`${plant} #${seed.number}`}
-													onClick={() => setAsking(seed)}
-												>
-													{plant}
-												</Button>
-												<MoveMenu
-													onAzure={project?.tracker === "azure_devops"}
-													item={seed}
-													onMove={(action) => onMove(seed.number, action)}
-												/>
-											</span>
-										)}
-									</Card>
-								))}
+								{seeds.map((seed) => {
+									const waiting = runs?.[seed.number]?.find(isWaitingPlant);
+									const canPlant =
+										seed.owner !== "other" && !seed.pending && !waiting;
+									return (
+										<Card key={seed.number} item={seed} onOpenItem={onOpenItem}>
+											{seed.pending && <small>Writing to tracker…</small>}
+											{waiting && (
+												<>
+													<small>
+														<span aria-hidden="true">⏳ </span>
+														<span>Waiting for a farmhand</span>
+													</small>
+													<CommandButton
+														label={`Un-plant #${seed.number}`}
+														send={() => commandRun(waiting.id, "stop", {})}
+													/>
+												</>
+											)}
+											{canPlant && (
+												<span ref={passFocusOn} className="card-actions">
+													<Button
+														className="pixel-button go tiny"
+														aria-label={`${plant} #${seed.number}`}
+														onClick={() => setAsking(seed)}
+													>
+														{plant}
+													</Button>
+													<MoveMenu
+														onAzure={project?.tracker === "azure_devops"}
+														item={seed}
+														onMove={(action) => onMove(seed.number, action)}
+													/>
+												</span>
+											)}
+										</Card>
+									);
+								})}
 							</ul>
 						</section>
 					);
@@ -219,14 +242,12 @@ export function Warehouse({
 	onOpenItem,
 	...props
 }: PanelProps) {
-	const done = items
-		.filter((w) => w.state === "done")
-		.sort((a, b) => b.number - a.number);
-	const filtering = useFilter(project?.id, "warehouse", done);
+	const newestFirst = items.toSorted((a, b) => b.number - a.number);
+	const filtering = useFilter(project?.id, "warehouse", newestFirst);
 	return (
 		<Panel
 			icon="🏚"
-			title={`Warehouse · ${done.length} done items`}
+			title={`Warehouse · ${items.length} done items`}
 			close="Close the warehouse"
 			className="warehouse"
 			{...props}

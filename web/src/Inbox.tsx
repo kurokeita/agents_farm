@@ -109,6 +109,11 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 	const item = useFarm((s) =>
 		s.farm.polls[entry.project]?.workItems?.find((w) => w.number === workItem),
 	);
+	const waits = useFarm((s) =>
+		s.farm.polls[entry.project]?.runs[workItem ?? 0]?.some(
+			(r) => r.id === run && r.state === "waiting",
+		),
+	);
 	return (
 		<li
 			ref={passFocusOn}
@@ -140,9 +145,9 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 			{entry.kind === "notice" && run !== null && (
 				<RunActions
 					run={run}
-					actions={entry.actions.filter(
-						(action) => action !== "dismiss" && action !== "teardown",
-					)}
+					actions={entry.actions
+						.filter((action) => action !== "dismiss" && action !== "teardown")
+						.filter((action) => !waits || action !== "retry")}
 				/>
 			)}
 			{entry.kind === "notice" &&

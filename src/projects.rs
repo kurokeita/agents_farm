@@ -16,6 +16,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
+use crate::farmhands::{self, Line};
 use crate::feedback::{self, Message};
 use crate::filters;
 use crate::inbox::{self, Asked};
@@ -27,10 +28,8 @@ use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
-pub const FARMHAND_LIMIT: i64 = 12;
-
-// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts,
-// then removing.
+// Lock order: polls, planting, asked or listeners, chores, moving, line, then db or halts, then
+// removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -48,8 +47,10 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
-    /// The last one got free last. In memory only: after a restart nobody is still walking back.
-    pub freed_farmhands: Mutex<Vec<i64>>,
+    /// Who has a farmhand and who waits for one.
+    pub line: Mutex<Line>,
+    /// The highest farmhand limit that the dev can set.
+    pub max_farmhands: i64,
     /// By agent and request id.
     pub asked: Mutex<BTreeMap<(i64, String), Asked>>,
     /// Ends the live agents of a run, by run.
@@ -68,6 +69,7 @@ impl AppState {
         data_dir: PathBuf,
         poll_interval: Duration,
         grace: Duration,
+        max_farmhands: i64,
     ) -> Arc<AppState> {
         db.execute_batch(runs::TABLES).expect("create run tables");
         db.execute_batch(runs::teardown::TABLE)
@@ -79,6 +81,8 @@ impl AppState {
             .expect("create run defaults table");
         db.execute_batch(tab_title::TABLE)
             .expect("create tab title table");
+        db.execute_batch(farmhands::TABLE)
+            .expect("create farmhand limit table");
         db.execute_batch(filters::TABLES)
             .expect("create filter tables");
         // For a file from before agents had farmhands. On any other file the column is there.
@@ -106,6 +110,9 @@ impl AppState {
         // And for one from before a stage had several agents.
         let place = "ALTER TABLE agents ADD COLUMN place INTEGER NOT NULL DEFAULT 0";
         let _ = db.execute(place, []);
+        // And for one from before the waiting line.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN requested_at INTEGER", []);
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN note TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,7 +150,8 @@ impl AppState {
             moving: Mutex::default(),
             chores: Mutex::default(),
             removing: Mutex::default(),
-            freed_farmhands: Mutex::default(),
+            line: Mutex::default(),
+            max_farmhands,
             asked: Mutex::default(),
             halts: Mutex::default(),
             listeners: Mutex::default(),
@@ -210,11 +218,12 @@ impl AppState {
             "farm": {
                 "projects": self.list(),
                 "polls": polls,
-                "farmhands": {"limit": FARMHAND_LIMIT, "busy": self.busy_farmhands()},
+                "farmhands": {"limit": self.farmhand_limit(), "busy": self.busy_farmhands()},
             },
             "inbox": self.inbox(),
             "trackerWrites": tracker_writes::are_on(),
             "runDefaults": self.run_defaults(),
+            "maxFarmhands": self.max_farmhands,
             "tabTitlePrefix": self.tab_title_prefix(),
             "hideOthers": self.hides_others(),
             "filters": self.filters(),

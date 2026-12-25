@@ -12,7 +12,9 @@ import {
 	choose,
 	gadgets,
 	item,
+	pollBrings,
 	runDefaults,
+	running,
 	runSettings,
 	widgets,
 } from "./fixtures";
@@ -21,6 +23,7 @@ import {
 	type NoticeEntry,
 	type Poll,
 	type Project,
+	type Run,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -1065,6 +1068,64 @@ test("a Plant that fails after the seed bag is closed shows the error on the far
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
+const NO_FREE_FARMHAND = /^No farmhand is free/;
+
+test("the run settings say that the run will wait only while no farmhand is free", () => {
+	const bag = openSeedBag(workItem(2, "needs-info"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant for triage #2" }));
+	expect(screen.queryByText(NO_FREE_FARMHAND)).toBeNull();
+
+	const busy = { workItem: 7, project: 1, waitingOnDev: false, planted: true };
+	const full = { limit: 1, busy: [{ ...busy, farmhand: 0 }] };
+	act(() => useFarm.setState({ farm: { ...farm(), farmhands: full } }));
+	const ask = screen.getByRole("dialog", { name: "Triage #2" });
+	expect(within(ask).getByText(NO_FREE_FARMHAND)).toBeVisible();
+	expect(within(ask).getByRole("button", { name: "Start run" })).toBeEnabled();
+});
+
+test("a waiting seed is marked and leaves the line by the keyboard", async () => {
+	const fetchMock = stubFetch(409, { error: "The run is starting" });
+	const seed = { ...workItem(2, "needs-info"), agentActive: true };
+	const bag = openSeedBag(seed);
+	const waiting: Run = { ...running, id: 9, stages: [], state: "waiting" };
+	pollBrings({ runs: { "2": [waiting] } });
+	expect(bag.getByText("Waiting for a farmhand")).toBeVisible();
+	expect(bag.queryByRole("button", { name: /^Plant/ })).toBeNull();
+	expect(bag.queryByRole("button", { name: /^Pause/ })).toBeNull();
+
+	const popup = screen.getByRole("dialog", { name: /^Seed bag/ });
+	await waitFor(() => expect(popup).toContainElement(focused()));
+	const unPlant = bag.getByRole("button", { name: "Un-plant #2" });
+	act(() => unPlant.focus());
+	expect(unPlant).toHaveFocus();
+	// What a browser sends for Enter on a focused button.
+	fireEvent.click(unPlant, { detail: 0 });
+	expect(await bag.findByRole("alert")).toHaveTextContent("is starting");
+	expect(sentTo(fetchMock, "/api/runs/9/stop")).toEqual({
+		method: "POST",
+		body: {},
+	});
+	expect(unPlant).toHaveFocus();
+
+	pollBrings({
+		runs: { "2": [{ ...waiting, state: "stopped" }] },
+		workItems: [workItem(2, "needs-info")],
+	});
+	expect(bag.queryByText("Waiting for a farmhand")).toBeNull();
+	expect(
+		bag.getByRole("button", { name: "Plant for triage #2" }),
+	).toBeEnabled();
+	expect(popup).toHaveFocus();
+});
+
+test("a work item on a plot is no seed, whatever its state is", () => {
+	polled([workItem(2, "needs-info"), workItem(3, "new")], "ok", [2]);
+	fireEvent.click(toolbarButton("Seed bag · 1"));
+	const bag = screen.getByRole("dialog", { name: /^Seed bag · 1 / });
+	expect(bag).toHaveTextContent("Item 3");
+	expect(bag).not.toHaveTextContent("Item 2");
+});
+
 test("the warehouse lists Done work items, newest first, linked to the tracker", () => {
 	polled([
 		workItem(3, "done"),
@@ -1460,6 +1521,40 @@ test("the Farmhands pane saves Hide others' items by itself, and stays open when
 		body: { hideOthers: true },
 	});
 	expect(toolbarButton("Seed bag · 0")).toBeVisible();
+});
+
+test("the Farmhands pane saves the farmhand limit by itself, and stays open when only that fails", async () => {
+	const fetchMock = stubFetch(200, {});
+	const range = "The farmhand limit is a whole number from 1 to 30";
+	fetchMock.mockImplementation(async (url) =>
+		url === "/api/farmhand-limit"
+			? Response.json({ error: range }, { status: 400 })
+			: Response.json({}),
+	);
+	useFarm.setState({ maxFarmhands: 30 });
+	polled([]);
+	fireEvent.click(toolbarButton("Farmhands"));
+	const pane = screen.getByRole("dialog", { name: "Farmhands" });
+	const field = screen.getByRole("spinbutton", { name: "Farmhand limit" });
+	expect(field).toHaveValue(12);
+	expect(field).toHaveAttribute("min", "1");
+	expect(field).toHaveAttribute("max", "30");
+
+	fireEvent.change(field, { target: { value: "31" } });
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(await screen.findByRole("alert")).toHaveTextContent(range);
+	expect(field).toHaveValue(31);
+	expect(sentTo(fetchMock, "/api/run-defaults").method).toBe("PUT");
+
+	fetchMock.mockClear();
+	fetchMock.mockImplementation(async () => Response.json({}));
+	fireEvent.change(field, { target: { value: "2" } });
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	expect(sentTo(fetchMock, "/api/farmhand-limit")).toEqual({
+		method: "PUT",
+		body: { farmhandLimit: 2 },
+	});
 });
 
 test("the Farmhands pane opens only once the factory's run defaults are known", () => {

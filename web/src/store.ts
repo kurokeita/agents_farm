@@ -66,7 +66,8 @@ export type Run = {
 	stages: { stage: Stage; agents: number[] }[];
 	/** 0 leaves Review, Judge and Fix out. */
 	reviewers: number;
-	state: "running" | "paused" | "stopped" | "finished";
+	/** A waiting run waits for a farmhand. */
+	state: "waiting" | "running" | "paused" | "stopped" | "finished";
 	/** The dev's Pause or Stop ended an agent, so a paused run goes on with Resume. */
 	interrupted: boolean;
 	lastEventAt: number | null;
@@ -78,6 +79,9 @@ export type Run = {
 
 export const isOver = (run: Run) =>
 	run.state === "stopped" || run.state === "finished";
+
+export const isWaitingPlant = (run: Run) =>
+	run.state === "waiting" && run.stages.length === 0;
 
 /** Work that is only in the worktree or the clone, one line each. */
 export type Unsaved = {
@@ -122,8 +126,11 @@ export type Poll = {
 	plots: (number | null)[];
 	/** The runs by work item number, newest first. Known before the first poll returns. */
 	runs: Record<string, Run[]>;
-	/** The work items that have a worktree of a working run. */
-	worktrees: Record<string, { tearingDown: boolean }>;
+	/**
+	 * The work items that have a worktree of a working run, or a teardown that is not over.
+	 * `waiting` is that teardown's wait for a farmhand.
+	 */
+	worktrees: Record<string, { tearingDown: boolean; waiting: boolean }>;
 	/** Why the project cannot be removed yet, one line each. */
 	removalBlockers: string[];
 };
@@ -179,6 +186,7 @@ export type Snapshot = {
 	/** The oldest first. */
 	inbox: InboxEntry[];
 	trackerWrites: boolean;
+	maxFarmhands: number;
 	runDefaults: RunDefaults;
 	tabTitlePrefix: string;
 	hideOthers: boolean;
@@ -215,6 +223,7 @@ export const useFarm = create<FarmState>(() => ({
 	farm: { projects: [], polls: {}, farmhands: { limit: 0, busy: [] } },
 	inbox: [],
 	trackerWrites: true,
+	maxFarmhands: 24,
 	runDefaults: {
 		reviewerCount: 3,
 		browserChecks: false,

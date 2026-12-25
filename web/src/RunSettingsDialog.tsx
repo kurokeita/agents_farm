@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
+import { freeFarmhands } from "./farmhands";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { type RunSettings, type StartCommand, useFarm } from "./store";
 
@@ -18,6 +19,7 @@ export function RunSettingsDialog({
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
+	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
 	const [command, setCommand] = useState(only ?? "triage");
 	const [settings, setSettings] = useState<RunSettings>({
 		...useFarm.getState().runDefaults,
@@ -80,6 +82,11 @@ export function RunSettingsDialog({
 								/>
 							))}
 						</fieldset>
+					)}
+					{allBusy && (
+						<p role="status">
+							No farmhand is free, so the run will wait for one.
+						</p>
 					)}
 					<div className="form-actions">
 						<Button className="pixel-button" onClick={onClose}>

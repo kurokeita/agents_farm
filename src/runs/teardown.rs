@@ -13,10 +13,12 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-use super::{Chore, Halt, OF_ITS_TRACKER, Planting, Run, git, is_worktree, run_chore, worktree_of};
+use super::{
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, run_chore, worktree_of,
+};
+use crate::farmhands::Farmhand;
 use crate::inbox;
 use crate::poll;
 use crate::processes::kill_tree;
@@ -94,10 +96,13 @@ impl AppState {
         worked_on.into_iter().filter(has_worktree).collect()
     }
 
-    pub fn is_tearing_down(&self, project_id: i64, number: i64) -> bool {
+    /// The work items whose teardown waits or runs.
+    pub fn torn_down(&self, project_id: i64) -> BTreeSet<i64> {
         let chores = self.chores.lock().unwrap();
-        let chore = chores.get(&(project_id, number));
-        chore.is_some_and(|chore| chore.stage == Stage::Teardown)
+        let teardowns = chores.iter().filter(|((project, _), chore)| {
+            *project == project_id && chore.stage == Stage::Teardown
+        });
+        teardowns.map(|((_, number), _)| *number).collect()
     }
 
     /// Whether the merge is a past one. `None` is a new merge.
@@ -180,27 +185,58 @@ impl AppState {
             run: run.id,
             stage: Stage::Teardown,
             agent: None,
-            farmhand: None,
         };
         chores.insert((project, number), chore);
         Ok(())
     }
 
-    /// Turns the claim into the project's own teardown, with what ends that one early. `None` when
-    /// the project has no teardown of its own.
+    /// Gives the run the teardown that the project has now, and waits for a farmhand if that one
+    /// needs any. The dev can change it during the wait. The other one is what a click agreed to lose,
+    /// and is there only after a wait.
+    async fn farmhand_for_teardown(
+        self: &Arc<Self>,
+        run: &mut Run,
+        asked: bool,
+    ) -> (Option<Farmhand>, Option<Unsaved>) {
+        self.take_latest_teardown(run);
+        if !run.needs_farmhand(Stage::Teardown) {
+            return (None, None);
+        }
+        let mut farmhand = self.ask_for_farmhand(run.request(false));
+        poll::refresh(self, run.project.id);
+        if let Ok(farmhand) = farmhand.try_recv() {
+            return (Some(farmhand), None);
+        }
+        // When this check fails, so did the one in the confirm, and the dev went on without it.
+        let agreed = if asked {
+            unsaved_now(run).await.ok()
+        } else {
+            None
+        };
+        let farmhand = farmhand.await.ok();
+        self.take_latest_teardown(run);
+        let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
+        (farmhand, agreed)
+    }
+
+    fn take_latest_teardown(&self, run: &mut Run) {
+        let project = self.project(run.project.id);
+        run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
+    }
+
+    /// Turns the claim into the project's own teardown. `None` when the project has none.
     fn start_own_teardown(
         &self,
         run: &mut Run,
-    ) -> Result<Option<mpsc::UnboundedReceiver<Halt>>, Failure> {
-        let project = self.project(run.project.id);
-        let Some(entry) = project.and_then(|p| p.settings.worktree_teardown) else {
+        farmhand: Option<Farmhand>,
+    ) -> Result<Option<OwnChore>, String> {
+        if run.project.settings.worktree_teardown.is_none() {
             return Ok(None);
-        };
-        run.project.settings.worktree_teardown = Some(entry);
-        let planting = self.planting.lock().unwrap();
+        }
         let mut chores = self.chores.lock().unwrap();
-        self.start_chore(&planting, &mut chores, run, Stage::Teardown)
-            .map(Some)
+        let own = self.start_chore(&mut chores, run, Stage::Teardown, farmhand);
+        own.map(Some)
+            .map_err(|e| format!("the teardown could not start: not saved: {e}"))
     }
 
     fn report_teardown(&self, run: &Run, body: &str) {
@@ -322,14 +358,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
 }
 
 async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {
+    // Before the check, since work can come into the worktree while the teardown waits.
+    let (farmhand, _) = state.farmhand_for_teardown(&mut run, false).await;
     let unsaved = in_time(unsaved_in(&run, &merged)).await;
     let not_started = match unsaved {
-        Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run) {
+        Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run, farmhand) {
             Ok(own) => return tear_down(&state, run, own, false).await,
-            Err((_, Json(refusal))) => {
-                let why = refusal["error"].as_str().unwrap_or_default();
-                format!("the teardown could not start: {why}")
-            }
+            Err(e) => e,
         },
         Ok(unsaved) => format!(
             "the worktree holds work that is nowhere else.{}",
@@ -344,16 +379,11 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<Strin
 
 /// Takes the project's own teardown, or else the plain one, and ends the claim. `asked` is after the
 /// dev's click, which takes uncommitted work along. Unasked, a check has just found no unsaved work.
-async fn tear_down(
-    state: &Arc<AppState>,
-    run: Run,
-    own: Option<mpsc::UnboundedReceiver<Halt>>,
-    asked: bool,
-) {
+async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked: bool) {
     let run = &Arc::new(run);
     poll::refresh(state, run.project.id);
-    let (problem, halts) = if let Some(commands) = own {
-        let (outcome, halts) = run_chore(state, run, commands).await;
+    let (problem, halts) = if let Some(own) = own {
+        let (outcome, halts) = run_chore(state, run, own).await;
         let problem = match outcome.status {
             Status::Done => format!(
                 "The teardown ended well, but the worktree is still there, in `{}`.",
@@ -554,6 +584,23 @@ async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
     .await
 }
 
+async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), String> {
+    let Some(agreed) = agreed else { return Ok(()) };
+    let mut new = unsaved_now(run).await.map_err(|e| {
+        format!("the factory could not check the worktree for unsaved work again: {e}")
+    })?;
+    new.uncommitted.retain(|l| !agreed.uncommitted.contains(l));
+    new.lost.retain(|l| !agreed.lost.contains(l));
+    new.commits.retain(|l| !agreed.commits.contains(l));
+    if new.is_empty() {
+        return Ok(());
+    }
+    let new = new.described();
+    Err(format!(
+        "work came into the worktree while the teardown waited for a farmhand.{new}"
+    ))
+}
+
 /// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
 // shortcut: such a command is left to end by itself; kill it once they pile up.
 async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
@@ -590,9 +637,19 @@ pub async fn start(
 ) -> Result<Json<Value>, Failure> {
     let mut run = run_with_worktree(&state, project_id, number)?;
     state.claim_worktree(&run)?;
-    let own = state
-        .start_own_teardown(&mut run)
-        .inspect_err(|_| state.end_chore(&run))?;
-    tokio::spawn(async move { tear_down(&state, run, own, true).await });
+    tokio::spawn(async move {
+        let (farmhand, agreed) = state.farmhand_for_teardown(&mut run, true).await;
+        let started = match nothing_new_since(&run, agreed).await {
+            Ok(()) => state.start_own_teardown(&mut run, farmhand),
+            Err(e) => Err(e),
+        };
+        match started {
+            Ok(own) => tear_down(&state, run, own, true).await,
+            Err(e) => {
+                state.report_teardown(&run, &format!("Nothing was torn down: {e}"));
+                state.end_chore(&run);
+            }
+        }
+    });
     Ok(Json(json!({})))
 }

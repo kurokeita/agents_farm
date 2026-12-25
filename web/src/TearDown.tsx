@@ -113,6 +113,9 @@ export function TearDown({
 	if (error && worktree?.tearingDown) setError(undefined);
 
 	if (!worktree) return null;
+	const underWay = worktree.waiting
+		? "Teardown waits for a farmhand"
+		: "Tearing down…";
 	return (
 		<>
 			<span ref={passFocusOn}>
@@ -123,7 +126,7 @@ export function TearDown({
 					focusableWhenDisabled
 					onClick={() => setAsking(true)}
 				>
-					{worktree.tearingDown ? "Tearing down…" : "Tear down"}
+					{worktree.tearingDown ? underWay : "Tear down"}
 				</Button>
 			</span>
 			<FormError error={error} />

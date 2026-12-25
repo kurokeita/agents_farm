@@ -521,7 +521,7 @@ There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, 
 - Only open linked pull requests count. A merged pull request on a still-open work item does not make it Done. The item falls back to its other evidence.
 - A work item whose pull requests are open stays Drafted or Ready-for-merge while a rework run works on it, because rows 2 and 3 come before row 4.
 - Only a run in a stage counts for rows 4 and 5. A run that is paused stays in its stage, so the work item keeps its local state: Triaging or Working, or Drafted or Ready-for-merge for a rework run. Nothing rolls back.
-- A work item whose run is waiting for a farmhand stays in the seed bag. See Run lifecycle.
+- A work item whose Plant waits for a farmhand stays in the seed bag. A run that has already started and waits stays in its stage, as a paused one does. See Run lifecycle.
 - A run that ended or was stopped no longer counts. The work item derives from what is left.
 - A triage run on a Needs-info item makes it Triaging by row 5 while the `needs-info` tag is still on it. A triage run that stops with no outcome leaves the item Needs-info.
 - `needs-triage` gets no state of its own. `needs-triage` asks for evaluation and `needs-info` means waiting on the reporter. Needs-info exists because it is the only thing in the seed bag that tells a never-triaged item from one that waits on the reporter.
@@ -1280,7 +1280,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 | State | Meaning |
 | - | - |
-| Waiting | The dev started the run and it has not begun, because no farmhand is free. |
+| Waiting | The run needs a farmhand and none is free. It is a Plant that has not begun, or a started run whose next agent has to wait. |
 | Running | The run has a farmhand and is in a stage. A run with an open Question is still Running, and its work item shows the "waiting on you" flag. |
 | Paused | The run has stopped at a stage, by the dev's Pause or by a failed or blocked stage, and waits for the dev to resume, retry, continue or stop it. |
 | Stopped | The run was ended by Stop. A stopped run counts as finished. |
@@ -1300,6 +1300,9 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### The waiting line
 
 - The factory has one waiting line for all farms.
+- The farmhand limit is a whole number from 1 to 24 and starts at 12. An override sets another highest number. See Backend.
+- A new limit applies at once. A higher one starts the requests that wait.
+- A lower limit interrupts nobody. No agent starts until fewer than the new limit run, and that includes the next stage of a run that is at work.
 - When a farmhand frees up, the oldest request starts first, across every farm.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
 - Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
@@ -1307,15 +1310,15 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
-- Until the waiting line is built, the reviewers that did not fit take over the farmhands of this run's own reviewers as those end.
-- The farmhands of a parallel stage stay with the run until the stage ends.
-- A rework run or a teardown skill's agent started at the limit waits in the same line. The line serves the oldest request first, whatever its kind.
-- Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant. A Waiting run has no Pause.
+- The farmhands of a parallel stage stay with the run until the stage ends. While reviewers of the run still wait, the farmhand of a reviewer that ends goes back to the line instead.
+- A rework run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
+- Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant.
+- A waiting Plant has no Pause. Pause on a waiting Resume or Retry stage takes it out of the line and puts the run back to paused, with its Notice, its queued feedback and its session. A note that the dev typed for it is dropped.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
+- Just before a waiting Plant starts, the host reads its work item again. When the dev could no longer plant it, for example because it was closed or given to another person, the run ends with a Notice that says why. Nothing is written to the tracker, and the farmhand goes to the next request.
 - A run that pauses, for whatever reason, gives its farmhand back at once. It holds none and does not count against the farmhand limit.
 - A run with an open Question keeps its farmhand and counts against the limit, because its agent is still alive.
-- Resume and Retry stage take a free farmhand, which can be another one than before. When none is free they wait in the line, ahead of every waiting Plant.
-- Until the waiting line is built, Resume and Retry stage are refused when no farmhand is free. The run stays paused, with its Notice, its queued feedback and its session, so the dev can try again.
+- Resume and Retry stage take a free farmhand, which can be another one than before. When none is free they wait in the line, ahead of every waiting Plant. The run keeps its Notice, its queued feedback and its session until it starts.
 - See Backend for how the line is stored.
 
 ### A stage that ends failed or blocked
@@ -1452,8 +1455,9 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
 - The script runs in the worktree, as a setup script does: with its arguments, with the port in `WORKTREE_PORT` and with no other variable. It may delete the folder it runs in.
 - The skill's agent runs in the worktree too. It may not push. When it removes its own worktree, its next Bash call can fail once. This was checked with Claude CLI 2.1.358 on 2026-12-25.
-- **No free farmhand for a teardown skill:** until the waiting line exists, an unasked teardown raises the Notice with that reason, and the dev's click is refused with it.
-- A teardown is a stage of the work item's latest working run, `teardown`, beside the stages the run already has. The run stays finished or stopped. The plot does not change, the stage's chip opens its transcript, and what a script printed stays in the run files. Plain teardown has no agent and no chip.
+- **No free farmhand for a teardown skill:** the teardown waits in the waiting line, unasked or after the dev's click. An unasked one looks for uncommitted and unpushed work after the wait. One that the dev clicked looks for such work that came during the wait. When there is any, or when the check fails, nothing is deleted and the teardown Notice says why. When the check already failed at the click, the teardown goes on without it.
+- A work item whose teardown waits or runs is no seed, and Plant is refused until the teardown ends. See Farm view for its plot.
+- A teardown is a stage of the work item's latest working run, `teardown`, beside the stages the run already has. The run stays finished or stopped. The stage's chip opens its transcript, and what a script printed stays in the run files. Plain teardown has no agent and no chip.
 - Pause and Stop both end a teardown under way. The Notice then says that the dev stopped it.
 - See Commands and consent for what the factory never does.
 - **Port check:** Plain teardown stops nothing, which is why the port check exists. See Pipeline for the running app at teardown and the port check after it.
@@ -1535,6 +1539,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A stage ends failed: an error result, a missing or invalid outcome file, or an outcome file that says failed | failed | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
 | A stage ends blocked, including a browser stage that finds nothing answering on the run's port | blocked | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
 | A stage's agent did not load a skill the stage's prompt names | missing skill | the name of the missing skill | Retry stage, Stop | the run is retried or stopped |
+| A waiting Plant cannot start when its turn comes | not started | why, such as that the work item was closed | Dismiss | the dev dismisses it |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
@@ -1636,6 +1641,7 @@ The SQLite file holds:
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
 - Hide others' items, as one row for the whole factory.
+- The farmhand limit, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry.
@@ -1683,23 +1689,23 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 ### Commands
 
-- Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored.
+- Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored. When no farmhand is free, they return once the Waiting run is stored. Both answer with the run's id as `run`.
 - The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
-- Save in the Farmhands pane sends three requests, one per setting. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. `PUT /api/hide-others` has `hideOthers`, true or false, and the snapshot carries it under the same name. When one of them fails, the pane stays open with the error, and what the others saved stays saved.
+- Save in the Farmhands pane sends four requests, one per setting. `PUT /api/farmhand-limit` has the `farmhandLimit`, and answers 400 for anything but a whole number in the range. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. `PUT /api/hide-others` has `hideOthers`, true or false, and the snapshot carries it under the same name. When one of them fails, the pane stays open with the error, and what the others saved stays saved.
 - A filter is saved with `PUT /api/projects/{id}/filters/{panel}`, where the panel is `seed-bag` or `warehouse`. The body is the whole filter: `tags`, `match` (`or` or `and`) and `id`. It answers 404 for an unknown project and 409 for one that is being removed. The snapshot carries the saved ones as `filters`, by project id and then by panel.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
 - A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry or is gone.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
-- Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way or when a teardown skill finds no free farmhand.
+- Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started or waits for a farmhand. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way.
 - The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
-- A poll in the snapshot carries `worktrees`: every work item with a factory worktree, keyed by its number, each with `tearingDown`. It is known before the first poll returns.
+- A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log, and `bytes`, the size of those logs.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
-- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. A run in the wrong state for the action answers 409, and so does `/retry` when no farmhand is free.
+- The run actions are `POST /api/runs/{id}/pause`, `/stop` and `/retry`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. When no farmhand is free, `/retry` returns once the run waits. `/stop` on a waiting Plant is the un-plant. A run in the wrong state for the action answers 409, and so does `/pause` on a waiting Plant.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
@@ -1718,7 +1724,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Removing a project stops its polling. A poll that was reading at that moment stores nothing and raises no Notice.
 - On GitHub a poll is one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. They are there from the start, so a stored run's transcript opens before the first poll returns.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
 ### Refresh of one work item
@@ -1753,6 +1759,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
+| Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 
 - The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
@@ -1964,7 +1971,8 @@ The farm is the v1 view of a project.
 - Before the first poll returns, a stored plot shows no crop, and its sign shows the work item number and "Waiting for the tracker".
 - A bubble with a `!` above a plot means the run waits on the dev: it is paused, or its agent has an open Question.
 - The sign of a paused run says "paused" after the local state, as in "Triaging · paused", since no farmhand stands on its plot to show it.
-- A rework run that waits for a farmhand shows as waiting on its plot.
+- A run that has already started and waits for a farmhand says "waiting for a farmhand" after the local state. A rework run that waits shows the same.
+- The sign of a seed whose teardown is not over says "Teardown waits for a farmhand" or "Being torn down". Its plot shows no crop.
 - Clicking a plot's soil or its sign opens the detail pane for that work item.
 
 ### Plot lifecycle
@@ -1975,6 +1983,7 @@ The farm is the v1 view of a project.
 - A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
 - On the first poll of a project, plots are placed in order of work item id.
 - A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag.
+- One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
 - A paused run keeps its plot.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
 - An empty plot between two crops stays for reuse.
@@ -2022,7 +2031,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The seed value is the farmhand's number, from 0 up to the limit. The look and its colors follow from that number alone, so no look is stored.
 - The factory gives each agent a free number when it starts, and stores the number with the agent. The agents of a run hand their number on through a stage change.
 - The factory gives out the number that got free last, so a farmhand still walking back is used first.
-- The snapshot carries the limit and one entry per busy farmhand: its number, project, work item, whether its agent waits on the dev, and whether it fetches the seed of a Plant. A paused run has no entry.
+- The snapshot carries the limit and one entry per busy farmhand: its number, project, work item, whether its agent waits on the dev, and whether it fetches the seed of a Plant. A paused run has no entry. The highest limit is beside it as `maxFarmhands`.
 
 - A hat alone must tell two farmhands apart. Every hat reads as distinct from every other hat at scene size.
 - The lists below are final. The dev settled them on a sheet that draws every hat and extra at scene size.
@@ -2068,9 +2077,10 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
 - It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
+- A work item that stands on a plot never shows in the seed bag, whatever its local state is.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
-- A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. It can be un-planted there. It gets no plot until a farmhand fetches it.
+- A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
 
@@ -2122,12 +2132,12 @@ The pane shows:
 - **Inbox tab:** the inbox entries of this work item. See Inbox.
 - **Transcript tab:** the transcript of each agent of the run. A Resume or a Retry stage adds to the transcript of its stage: a line says that the stage resumed or was retried, and what the agents before it did stays above. See Backend for a transcript opened late and a deleted transcript.
 - **Time since the agent's last event.**
-- **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. A paused run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
+- **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. A paused or waiting run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button that opens the Fix dialog. See Rework.
-- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way, the button is disabled and says so. See Run lifecycle.
+- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - Playback of the clip from the run files.
@@ -2139,7 +2149,7 @@ The Farmhands toolbar button opens the Farmhands pane. Its settings are one set 
 
 | Setting | Detail |
 | - | - |
-| Farmhand limit | The most agents dispatched at once. Starts at 12. |
+| Farmhand limit | The most agents dispatched at once. From 1 to 24, unless an override sets another highest number. Starts at 12. |
 | Hide others' items | On or off |
 | Default reviewer count | Fills the run settings dialog |
 | Default browser checks | On or off |

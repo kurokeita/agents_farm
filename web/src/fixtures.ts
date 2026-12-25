@@ -1,6 +1,14 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
-import type { Project, RunDefaults, RunSettings, WorkItem } from "./store";
+import {
+	type Poll,
+	type Project,
+	type Run,
+	type RunDefaults,
+	type RunSettings,
+	useFarm,
+	type WorkItem,
+} from "./store";
 
 export const widgets: Project = {
 	id: 1,
@@ -31,6 +39,28 @@ export const runSettings: RunSettings = {
 	...runDefaults,
 	instructionFiles: [],
 };
+
+export const running: Run = {
+	id: 3,
+	stage: "triage",
+	stages: [{ stage: "triage", agents: [5] }],
+	reviewers: 0,
+	state: "running",
+	interrupted: false,
+	lastEventAt: null,
+	port: null,
+	feedback: [],
+};
+
+export const pollBrings = (changes: Partial<Poll>) =>
+	act(() =>
+		useFarm.setState((s) => ({
+			farm: {
+				...s.farm,
+				polls: { "1": { ...s.farm.polls["1"], ...changes } },
+			},
+		})),
+	);
 
 export async function choose(label: string, option: string) {
 	fireEvent.click(screen.getByRole("combobox", { name: label }));
