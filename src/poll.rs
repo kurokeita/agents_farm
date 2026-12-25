@@ -50,7 +50,7 @@ pub struct PollResult {
     removal_blockers: Vec<String>,
 }
 
-#[derive(Serialize, Clone, PartialEq, Default)]
+#[derive(Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ListedWorktree {
     tearing_down: bool,
@@ -206,10 +206,7 @@ fn record(
         Err(_) => next.status = Status::Failed,
     }
     // Only so that a folder which came or went counts as a change.
-    let there = state.worktrees(id).into_iter();
-    let idle = |number| (number, ListedWorktree::default());
-    next.worktrees = there.map(idle).collect();
-    next.removal_blockers = state.removal_blockers(id);
+    next.removal_blockers = state.worktree_folders(id);
     if *poll != next {
         *poll = next;
         let _ = state.changes.send(());
