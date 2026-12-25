@@ -8642,8 +8642,16 @@ impl TriageFarm {
         let children = self.host.calls("child").into_iter();
         let mut pids: Vec<_> = children.map(|c| c["child"].clone()).collect();
         pids.push(self.host.calls("claude").last().unwrap()["pid"].clone());
+        self.until_stored(pids.last().unwrap()).await;
         assert!(pids.iter().all(is_alive));
         pids
+    }
+
+    /// The process runs before the factory has its id, and a restart in between cannot find it.
+    async fn until_stored(&self, pid: &Value) {
+        let stored = "SELECT EXISTS (SELECT 1 FROM agents WHERE pid = ?1)";
+        let db = self.db();
+        wait_for(|| db.query_row(stored, [pid.as_i64()], |r| r.get(0)).unwrap()).await;
     }
 
     fn session(&self, agent: usize) -> String {
@@ -8834,6 +8842,7 @@ async fn a_setup_cut_off_by_a_restart_is_retried_from_the_beginning() {
     let farm = TriageFarm::with_setup("script", &script, json!({})).await;
     assert_eq!(farm.work().await.0, 200);
     let pid = farm.pids_in("script.pid", 1).await.remove(0);
+    farm.until_stored(&pid).await;
 
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
 
