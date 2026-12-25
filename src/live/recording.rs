@@ -14,7 +14,14 @@ pub const OWNER: &str = "kurokeita";
 /// Stands in for the scratch organization.
 pub const ORGANIZATION: &str = "acme";
 const EMAIL: &str = "dev@example.com";
-pub const HOME: &str = "/work/dev";
+const HOME: &str = "/work/dev";
+/// Stand in for the real list in a Claude recording: the ones that the stages need.
+pub const SKILLS: [&str; 4] = [
+    "mattpocock-skills:triage",
+    "mattpocock-skills:implement",
+    "simplify",
+    "code-review",
+];
 
 /// What to put in place of each private name.
 pub type Names = [(String, String)];
@@ -230,12 +237,12 @@ pub fn only(value: &Value, fields: &[&str]) -> Value {
 
 /// A line with only the fields listed here, so what a later CLI adds never reaches a fixture. `None`
 /// is a line of no use to it, such as a hook's, a rate limit or the text of a skill.
-fn kept(line: &Value, skills: &[&str]) -> Option<Value> {
+fn kept(line: &Value) -> Option<Value> {
     let part = |field: &str, fields: &[&str]| json!({ field: only(&line[field], fields) });
     let (fields, part): (&[&str], _) = match line["type"].as_str()? {
         "system" if line["subtype"] == "init" => (
             &["subtype", "cwd", "session_id", "model", "permissionMode"],
-            json!({ "skills": skills }),
+            json!({ "skills": SKILLS }),
         ),
         "user" => {
             let mut blocks = line["message"]["content"].as_array().into_iter().flatten();
@@ -270,12 +277,12 @@ fn kept(line: &Value, skills: &[&str]) -> Option<Value> {
     Some(kept)
 }
 
-/// The recording of the stream log of one agent. `skills` is made up: the ones the stages need.
-pub fn stripped(log: &str, skills: &[&str], names: &Names) -> String {
+/// The recording of the stream log of one agent.
+pub fn stripped(log: &str, names: &Names) -> String {
     let lines = log
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok());
-    let mut lines: Vec<Value> = lines.filter_map(|line| kept(&line, skills)).collect();
+    let mut lines: Vec<Value> = lines.filter_map(|line| kept(&line)).collect();
     for (places, text) in streamed(&lines) {
         let clean = cleaned(&text, names);
         if clean == text {
@@ -482,7 +489,7 @@ mod tests {
         let cut = log(&[&[start], &pieces[..]].concat());
         assert_eq!(leaks(&cut, &[]), ["line 2 holds a home path"]);
 
-        let clean = stripped(&cut, &[], &[]);
+        let clean = stripped(&cut, &[]);
 
         assert_eq!(leaks(&clean, &[]), [""; 0]);
         assert_eq!(clean.lines().count(), 4, "each piece keeps its line");
@@ -518,7 +525,7 @@ mod tests {
         ]);
         let names = [("/tmp/repo".into(), "/work/widgets".into())];
 
-        let clean = stripped(&recorded, &["simplify"], &names);
+        let clean = stripped(&recorded, &names);
 
         assert_eq!(leaks(&clean, &["Initech".into(), "/tmp".into()]), [""; 0]);
         for gone in ["c2VjcmV0", "skill text", "msg_1", "mcp"] {
@@ -526,7 +533,7 @@ mod tests {
         }
         assert!(clean.contains("/work/widgets/README.md"));
         let expected = [
-            "loaded simplify",
+            &format!("loaded {}", SKILLS.join(", ")),
             "call Read",
             "result, error false",
             "Done",
@@ -537,17 +544,11 @@ mod tests {
     #[test]
     fn stripping_keeps_all_that_the_host_reads() {
         let committed = include_str!("../../fakes/fixtures/claude-triage.jsonl");
-        let skills = [
-            "mattpocock-skills:triage",
-            "mattpocock-skills:implement",
-            "simplify",
-            "code-review",
-        ];
         let read = |recording: &str| -> Vec<Line> {
             let lines = recording.lines().map(|line| parse(line.as_bytes()));
             lines.filter(|line| *line != Line::Events(vec![])).collect()
         };
-        assert_eq!(read(&stripped(committed, &skills, &[])), read(committed));
+        assert_eq!(read(&stripped(committed, &[])), read(committed));
     }
 
     #[test]

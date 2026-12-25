@@ -38,17 +38,21 @@ async fn work_items(board: &Board) -> Vec<WorkItem> {
 
 /// One that a run start claims, moves and untags. An earlier case that left something behind makes it
 /// unfit, so no case builds on that.
-async fn seed(board: &Board) -> Option<WorkItem> {
+async fn seed() -> Option<(Board, WorkItem)> {
+    if !can_write() {
+        return None;
+    }
+    let board = board()?;
     let is_seed = |item: &WorkItem| {
         let is_proposed = place(item).is_ok_and(|at| at.category == Category::Proposed);
         let is_ready = item.can_start(false) && !item.ready_tags().is_empty();
         is_proposed && is_ready && item.owner == Owner::Unassigned
     };
-    let seed = work_items(board).await.into_iter().find(is_seed);
+    let seed = work_items(&board).await.into_iter().find(is_seed);
     if seed.is_none() {
         skipped("the scratch project has no unassigned, proposed work item with a ready tag");
     }
-    seed
+    Some((board, seed?))
 }
 
 async fn now(board: &Board, item: &WorkItem) -> Result<WorkItem, String> {
@@ -122,8 +126,7 @@ async fn the_auth_check_passes_and_names_a_missing_repo() {
 #[ignore = "live"]
 async fn whether_the_time_of_day_counts_in_a_changed_date() {
     let Some(board) = board() else { return };
-    let items = work_items(&board).await;
-    let id = items.first().expect("a work item").number;
+    let id = board.page("", 0, 1).await.unwrap()[0];
     let body = json!({"ids": [id], "fields": ["System.ChangedDate"]});
     let read: List<Value> = board
         .invoke("workItemsBatch", &[], Some(body))
@@ -151,25 +154,16 @@ async fn whether_the_time_of_day_counts_in_a_changed_date() {
 #[ignore = "live"]
 async fn a_completed_pull_request_keeps_its_last_commit_after_its_branch_is_gone() {
     let Some(board) = board() else { return };
-    let project = ["--project", &board.project];
-    let args = ["repos", "pr", "list", "--status", "completed"];
-    let args = [&args[..], &project].concat();
+    let mut args = vec!["repos", "pr", "list", "--status", "completed"];
+    args.extend(["--project", &board.project]);
     let completed: Vec<Value> = az(&board.organization, &args, None).await.unwrap();
     let mut checked = 0;
     for pr in &completed {
         let branch = pr["sourceRefName"].as_str().unwrap();
         let repo = pr["repository"]["id"].as_str().unwrap();
         let filter = branch.trim_start_matches("refs/");
-        let args = [
-            "repos",
-            "ref",
-            "list",
-            "--repository",
-            repo,
-            "--filter",
-            filter,
-        ];
-        let args = [&args[..], &project].concat();
+        let mut args = vec!["repos", "ref", "list", "--repository", repo];
+        args.extend(["--filter", filter, "--project", &board.project]);
         let refs: Vec<Value> = az(&board.organization, &args, None).await.unwrap();
         if refs.iter().any(|found| found["name"] == branch) {
             continue;
@@ -208,11 +202,7 @@ async fn a_login_error_is_told_from_another_failure() {
 #[tokio::test]
 #[ignore = "live"]
 async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back() {
-    if !can_write() {
-        return;
-    }
-    let Some(board) = board() else { return };
-    let Some(seed) = seed(&board).await else {
+    let Some((board, seed)) = seed().await else {
         return;
     };
     let written = Mutex::new(StartWrites::default());
@@ -239,11 +229,7 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
 #[tokio::test]
 #[ignore = "live"]
 async fn a_refused_state_leaves_the_work_item_as_it_was() {
-    if !can_write() {
-        return;
-    }
-    let Some(board) = board() else { return };
-    let Some(seed) = seed(&board).await else {
+    let Some((board, seed)) = seed().await else {
         return;
     };
     let mut wrong = seed.clone();
@@ -267,11 +253,7 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
 #[tokio::test]
 #[ignore = "live"]
 async fn an_old_revision_is_refused_and_tags_are_added_by_add_and_removed_by_replace() {
-    if !can_write() {
-        return;
-    }
-    let Some(board) = board() else { return };
-    let Some(seed) = seed(&board).await else {
+    let Some((board, seed)) = seed().await else {
         return;
     };
     let tries = Cell::new(0);
@@ -327,11 +309,7 @@ fn the_comment_command_is_cut_whole_out_of_the_prompt() {
 #[tokio::test]
 #[ignore = "live"]
 async fn the_comment_command_of_the_triage_prompt_posts_markdown() {
-    if !can_write() {
-        return;
-    }
-    let Some(board) = board() else { return };
-    let Some(seed) = seed(&board).await else {
+    let Some((board, seed)) = seed().await else {
         return;
     };
     let project = format!("project={}", board.project);
@@ -525,16 +503,14 @@ async fn refresh_the_azure_devops_poll() {
 
     let recorded = recorded(&kinds, &mine, &items, &prs).unwrap_or_else(|e| panic!("{e}"));
 
-    let is_real = |(name, instead): &(&String, &str)| !name.eq_ignore_ascii_case(instead);
-    let real = [
+    for (name, instead) in [
         (&board.organization, ORGANIZATION),
         (&board.project, PROJECT),
-    ];
-    private_names.extend(
-        real.iter()
-            .filter(|n| is_real(n))
-            .map(|(name, _)| name.to_string()),
-    );
+    ] {
+        if !name.eq_ignore_ascii_case(instead) {
+            private_names.push(name.clone());
+        }
+    }
     let text = as_fixture(recorded, &board);
     replace_fixture("azure-poll.json", &text, &private_names);
 }

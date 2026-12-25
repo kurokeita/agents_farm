@@ -10,9 +10,8 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 use crate::azure::Scope;
-use crate::live::{
-    finding, names_to_check, recording, replace_fixture, require_opt_in, skipped, tokens,
-};
+use crate::live::recording::{self, SKILLS};
+use crate::live::{finding, names_to_check, replace_fixture, require_opt_in, skipped, tokens};
 use crate::poll::Tracker;
 use crate::processes::{kill_tree, start_time};
 use crate::projects::run_command;
@@ -21,12 +20,6 @@ use crate::run_settings::Model;
 use crate::runs::{CONTINUE, new_uuid};
 use crate::stages::{Subject, Work, instructions, outcome_request};
 
-const SKILLS: [&str; 4] = [
-    "mattpocock-skills:triage",
-    "mattpocock-skills:implement",
-    "simplify",
-    "code-review",
-];
 const BRANCH: &str = "feat/7-add-a-farewell";
 const END: &str = "Then end with the outcome as structured output: status done, and as the summary";
 /// Longer than any case waits. It ends by itself, so a case leaves no process behind for good.
@@ -42,27 +35,25 @@ struct Ground {
     session: String,
 }
 
-struct Agent<'a> {
+struct Agent {
     stage: Stage,
     model: Model,
-    prompt: &'a str,
-    skill: Option<&'a str>,
+    prompt: String,
+    skill: Option<&'static str>,
     resume: bool,
     /// To every question. `None` leaves them open.
-    answer: Option<&'a str>,
+    answer: Option<&'static str>,
 }
 
-impl Default for Agent<'_> {
-    /// Triage ends with structured output and may change no file.
-    fn default() -> Self {
-        Agent {
-            stage: Stage::Triage,
-            model: Model::Haiku,
-            prompt: "",
-            skill: None,
-            resume: false,
-            answer: None,
-        }
+/// Triage ends with structured output and may change no file.
+fn agent(prompt: impl Into<String>) -> Agent {
+    Agent {
+        stage: Stage::Triage,
+        model: Model::Haiku,
+        prompt: prompt.into(),
+        skill: None,
+        resume: false,
+        answer: None,
     }
 }
 
@@ -157,18 +148,13 @@ impl Ground {
             std::fs::write(file, text).unwrap();
         }
         self.git(&["add", "."]).await;
-        let mut args = vec![
-            "-c",
+        let settings = [
             "user.name=Dev One",
-            "-c",
             "user.email=dev@example.com",
-        ];
-        args.extend([
-            "-c",
             "commit.gpgsign=false",
-            "-c",
             "core.hooksPath=/dev/null",
-        ]);
+        ];
+        let mut args: Vec<&str> = settings.iter().flat_map(|s| ["-c", s]).collect();
         args.extend(["commit", "-q", "-m", "feat: add widgets"]);
         self.git(&args).await;
     }
@@ -193,7 +179,7 @@ impl Ground {
     }
 
     /// As a run does it. The agent is halted when `beside` returns.
-    async fn run(&self, agent: Agent<'_>, beside: impl AsyncFnOnce(&Live)) -> Ended {
+    async fn run(&self, agent: Agent, beside: impl AsyncFnOnce(&Live)) -> Ended {
         let mut child = self.spawn(&agent);
         let pid = child.id().unwrap();
         let (feedback, receiver) = mpsc::unbounded_channel();
@@ -230,7 +216,7 @@ impl Ground {
             ten_minutes,
             converse(
                 &mut child,
-                agent.prompt,
+                &agent.prompt,
                 agent.skill,
                 log,
                 handlers,
@@ -300,11 +286,10 @@ async fn assert_it_outlives(ended: &Ended, app: u32) {
 async fn a_question_is_answered_over_stdin() {
     let ground = Ground::new(&[]).await;
     let agent = Agent {
-        prompt: &format!(
-            "Ask me with the AskUserQuestion tool whether I want tea or coffee. {END} my answer."
-        ),
         answer: Some("Coffee"),
-        ..Agent::default()
+        ..agent(format!(
+            "Ask me with the AskUserQuestion tool whether I want tea or coffee. {END} my answer."
+        ))
     };
 
     let ended = ground.run(agent, nothing_beside).await;
@@ -318,12 +303,9 @@ async fn a_question_is_answered_over_stdin() {
 #[ignore = "live"]
 async fn a_background_process_outlives_a_graceful_exit() {
     let ground = Ground::new(&[]).await;
-    let agent = Agent {
-        prompt: &run_once(&format!("{SLEEP} > /dev/null 2>&1 & echo $! > app.pid")),
-        ..Agent::default()
-    };
+    let command = format!("{SLEEP} > /dev/null 2>&1 & echo $! > app.pid");
 
-    let ended = ground.run(agent, nothing_beside).await;
+    let ended = ground.run(agent(run_once(&command)), nothing_beside).await;
 
     assert_eq!(ended.outcome().status, Status::Done);
     assert!(ended.by_itself);
@@ -337,10 +319,6 @@ async fn a_background_process_outlives_a_graceful_exit() {
 async fn a_background_process_outlives_a_hangup() {
     let ground = Ground::new(&[]).await;
     let command = format!("{SLEEP} > /dev/null 2>&1 & echo $! > app.pid; {SLEEP}");
-    let agent = Agent {
-        prompt: &run_once(&command),
-        ..Agent::default()
-    };
 
     let hang_up = async |live: &Live| {
         ground.process("app.pid").await;
@@ -348,7 +326,7 @@ async fn a_background_process_outlives_a_hangup() {
         run_command("kill", &["-HUP", "--", &group]).await.unwrap();
         pending().await
     };
-    let ended = ground.run(agent, hang_up).await;
+    let ended = ground.run(agent(run_once(&command)), hang_up).await;
 
     assert!(ended.by_itself, "the agent went on");
     assert_it_outlives(&ended, ground.process("app.pid").await).await;
@@ -358,20 +336,11 @@ async fn a_background_process_outlives_a_hangup() {
 #[ignore = "live"]
 async fn a_background_task_of_the_cli_outlives_a_graceful_exit() {
     let ground = Ground::new(&[]).await;
-    let command = format!("echo $$ > app.pid; {SLEEP}");
-    let agent = Agent {
-        prompt: &format!(
-            "Set run_in_background to true in this call. {}",
-            run_once(&command)
-        ),
-        ..Agent::default()
-    };
+    let command = run_once(&format!("echo $$ > app.pid; {SLEEP}"));
+    let prompt = format!("Set run_in_background to true in this call. {command}");
 
-    let ended = ground
-        .run(agent, async |_: &Live| {
-            sleep(Duration::from_secs(120)).await
-        })
-        .await;
+    let two_minutes = async |_: &Live| sleep(Duration::from_secs(120)).await;
+    let ended = ground.run(agent(prompt), two_minutes).await;
 
     let calls = ended.live.calls();
     let in_background = calls
@@ -387,17 +356,14 @@ async fn a_background_task_of_the_cli_outlives_a_graceful_exit() {
 #[ignore = "live"]
 async fn a_kill_ends_the_running_command_too() {
     let ground = Ground::new(&[]).await;
-    let agent = Agent {
-        prompt: &run_once(&format!("{SLEEP} & echo $! > app.pid; wait")),
-        ..Agent::default()
-    };
+    let command = format!("{SLEEP} & echo $! > app.pid; wait");
 
     let kill = async |live: &Live| {
         ground.process("app.pid").await;
         kill_tree(live.pid, &live.started).await;
         pending().await
     };
-    ground.run(agent, kill).await;
+    ground.run(agent(run_once(&command)), kill).await;
 
     let app = ground.process("app.pid").await;
     // It stays listed until its new parent takes note of its end.
@@ -412,10 +378,6 @@ async fn a_kill_ends_the_running_command_too() {
 #[ignore = "live"]
 async fn feedback_now_cuts_a_command_short_and_comes_back_as_read() {
     let ground = Ground::new(&[]).await;
-    let agent = Agent {
-        prompt: &run_once(SLEEP),
-        ..Agent::default()
-    };
     let feedback = uuid();
 
     let send = async |live: &Live| {
@@ -431,7 +393,7 @@ async fn feedback_now_cuts_a_command_short_and_comes_back_as_read() {
         // Well before the command ends.
         sleep(Duration::from_secs(120)).await;
     };
-    let ended = ground.run(agent, send).await;
+    let ended = ground.run(agent(run_once(SLEEP)), send).await;
 
     assert_eq!(*ended.live.read.lock().unwrap(), [feedback]);
     let outcome = ended.outcome();
@@ -442,10 +404,6 @@ async fn feedback_now_cuts_a_command_short_and_comes_back_as_read() {
 #[ignore = "live"]
 async fn a_halt_ends_the_agent_and_leaves_waiting_feedback_unread() {
     let ground = Ground::new(&[]).await;
-    let agent = Agent {
-        prompt: &run_once(SLEEP),
-        ..Agent::default()
-    };
 
     let halt = async |live: &Live| {
         live.until_it_calls_a_tool().await;
@@ -457,7 +415,7 @@ async fn a_halt_ends_the_agent_and_leaves_waiting_feedback_unread() {
         assert!(live.feedback.send(message).is_ok());
         sleep(Duration::from_secs(2)).await;
     };
-    let ended = ground.run(agent, halt).await;
+    let ended = ground.run(agent(run_once(SLEEP)), halt).await;
 
     assert_eq!(ended.outcome().status, Status::Interrupted);
     assert!(ended.by_itself, "it did not end within the grace period");
@@ -472,9 +430,8 @@ async fn a_halt_ends_the_agent_and_leaves_waiting_feedback_unread() {
 async fn init_lists_the_skills_and_an_agent_without_its_own_is_killed_before_a_turn() {
     let ground = Ground::new(&[]).await;
     let agent = Agent {
-        prompt: "Say ok.",
         skill: Some("no-such-skill"),
-        ..Agent::default()
+        ..agent("Say ok.")
     };
 
     let ended = ground.run(agent, nothing_beside).await;
@@ -483,16 +440,11 @@ async fn init_lists_the_skills_and_an_agent_without_its_own_is_killed_before_a_t
     let lines = ended.lines();
     let spent = |line: &Value| line["type"] == "stream_event" || line["type"] == "assistant";
     assert!(!lines.iter().any(spent), "a turn began before the kill");
-    let listed = ended
-        .log
-        .lines()
-        .find_map(|line| match parse(line.as_bytes()) {
-            Line::Init { skills } => Some(skills),
-            _ => None,
-        });
-    let listed = listed.unwrap();
+    let seen = recording::seen(&ended.log);
+    let mut listed = seen.iter().filter_map(|s| s.strip_prefix("loaded "));
+    let listed: Vec<&str> = listed.next().unwrap().split(", ").collect();
     for skill in SKILLS {
-        assert!(listed.iter().any(|s| s == skill), "{skill} is not listed");
+        assert!(listed.contains(&skill), "{skill} is not listed");
     }
 }
 
@@ -505,12 +457,8 @@ async fn whether_the_skill_tool_starts_the_triage_and_implement_skills() {
         "Call the Skill tool once with the skill {triage} and once with the skill {implement}. \
          Try each just once, and do nothing that they say. {END} the word ok."
     );
-    let agent = Agent {
-        prompt: &prompt,
-        ..Agent::default()
-    };
 
-    let ended = ground.run(agent, nothing_beside).await;
+    let ended = ground.run(agent(prompt), nothing_beside).await;
 
     let calls = ended.live.calls();
     let events = ended.live.events.lock().unwrap();
@@ -537,10 +485,10 @@ async fn a_headless_agent_loads_the_projects_instructions_hooks_and_skills() {
         (".claude/skills/water-the-beans/SKILL.md", skill),
     ])
     .await;
+    let prompt = format!("Use no tool to look anything up. {END} the codeword of this project.");
     let agent = Agent {
-        prompt: &format!("Use no tool to look anything up. {END} the codeword of this project."),
         skill: Some("water-the-beans"),
-        ..Agent::default()
+        ..agent(prompt)
     };
 
     let ended = ground.run(agent, nothing_beside).await;
@@ -581,8 +529,7 @@ async fn the_deny_list_refuses_a_command_of_every_action() {
     );
     let agent = Agent {
         stage: Stage::Implement,
-        prompt: &prompt,
-        ..Agent::default()
+        ..agent(prompt)
     };
 
     let ended = ground.run(agent, nothing_beside).await;
@@ -616,12 +563,11 @@ async fn the_deny_list_refuses_a_command_of_every_action() {
 #[ignore = "live"]
 async fn a_resumed_agent_asks_its_open_question_again() {
     let ground = Ground::new(&[]).await;
-    let agent = |prompt, resume, answer| Agent {
+    let sonnet = |prompt: &str, resume, answer| Agent {
         model: Model::Sonnet,
-        prompt,
         resume,
         answer,
-        ..Agent::default()
+        ..agent(prompt)
     };
     let question = format!(
         "Ask me with the AskUserQuestion tool whether the farewell should say Bye or Goodbye, and \
@@ -633,9 +579,9 @@ async fn a_resumed_agent_asks_its_open_question_again() {
             sleep(Duration::from_millis(100)).await;
         }
     };
-    let ended = ground.run(agent(&question, false, None), halt).await;
+    let ended = ground.run(sonnet(&question, false, None), halt).await;
     assert_eq!(ended.outcome().status, Status::Interrupted);
-    let again = agent(CONTINUE, true, Some("Goodbye"));
+    let again = sonnet(CONTINUE, true, Some("Goodbye"));
     let ended = ground.run(again, nothing_beside).await;
 
     assert_eq!(ended.live.asked.lock().unwrap().len(), 1);
@@ -645,17 +591,10 @@ async fn a_resumed_agent_asks_its_open_question_again() {
     // The host never passes both options, so this only tells what would happen.
     let id = &ground.session;
     let mut both = Command::new("claude");
-    both.args([
-        "-p",
-        "--model",
-        "haiku",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-    ])
-    .args(["--session-id", id, "--resume", id, "Say ok."])
-    .current_dir(ground.worktree())
-    .stdin(Stdio::null());
+    both.args("-p --model haiku --output-format stream-json --verbose".split(' '))
+        .args(["--session-id", id, "--resume", id, "Say ok."])
+        .current_dir(ground.worktree())
+        .stdin(Stdio::null());
     let out = both.output().await.unwrap();
     println!("tokens: {}", tokens(&String::from_utf8_lossy(&out.stdout)));
     let answer = String::from_utf8_lossy(&out.stderr);
@@ -708,8 +647,7 @@ async fn a_judge_ends_with_a_complete_outcome_and_shows_its_thinking() {
     let agent = Agent {
         stage: Stage::Judge,
         model: Model::Sonnet,
-        prompt: &work(Stage::Judge, &tracker, &review).prompt(),
-        ..Agent::default()
+        ..agent(work(Stage::Judge, &tracker, &review).prompt())
     };
 
     let ended = ground.run(agent, nothing_beside).await;
@@ -736,8 +674,7 @@ async fn a_stage_prompt_makes_an_agent_read_the_ticked_file_first() {
     let agent = Agent {
         stage: Stage::Verify,
         model: Model::Sonnet,
-        prompt: &prompt,
-        ..Agent::default()
+        ..agent(prompt)
     };
 
     let first_call = async |live: &Live| live.until_it_calls_a_tool().await;
@@ -762,7 +699,7 @@ This is a dry run in a throwaway repository: make no tracker call and load no ot
 async fn refresh_the_claude_run() {
     let mut private_names = names_to_check();
     let ground = Ground::new(&[]).await;
-    let mut child = ground.spawn(&Agent::default());
+    let mut child = ground.spawn(&agent(""));
     let mut stdin = child.stdin.take();
     let prompt = json!({"type": "user", "parent_tool_use_id": null,
         "message": {"role": "user", "content": RECORDED_PROMPT}});
@@ -791,7 +728,7 @@ async fn refresh_the_claude_run() {
     let paths = [real, ground.worktree()].map(|path| path.display().to_string());
     let names = paths.clone().map(|path| (path, "/work/widgets".into()));
     private_names.extend(paths);
-    let recorded = recording::stripped(&log, &SKILLS, &names);
+    let recorded = recording::stripped(&log, &names);
 
     let committed = include_str!("../../fakes/fixtures/claude-triage.jsonl");
     assert_eq!(

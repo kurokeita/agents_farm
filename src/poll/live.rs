@@ -183,10 +183,7 @@ async fn a_login_error_is_told_from_another_failure() {
         let logged_out = run_command("env", &args).await.unwrap_err();
         assert!(reads_as_logged_out(&logged_out), "{logged_out}");
     }
-    let nowhere = Repo {
-        owner: OWNER.into(),
-        name: "no-such-repository".into(),
-    };
+    let nowhere = Repo::of("https://github.com/kurokeita/no-such-repository").unwrap();
     let missing = nowhere.read_issues().await.err().unwrap();
     assert!(!reads_as_logged_out(&missing), "{missing}");
 }
