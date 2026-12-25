@@ -1364,8 +1364,7 @@ async fn run_stages(
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        let has_fixes = !state.review_of(&run).to_fix().is_empty();
-        let next = run.stage.next(run.settings.reviewer_count(), has_fixes);
+        let next = run.stage.next(&state.review_of(&run));
         let next = next.filter(|_| outcome.status == Status::Done);
         let Some(next) = next.filter(|_| !halts.iter().any(|h| h.stop)) else {
             break outcome;

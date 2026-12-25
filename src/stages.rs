@@ -61,15 +61,15 @@ impl Stage {
         Stage::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// `None` ends the run. `has_fixes` is whether the Judge left anything to fix.
-    pub fn next(self, reviewers: usize, has_fixes: bool) -> Option<Stage> {
+    /// `None` ends the run.
+    pub fn next(self, review: &Review) -> Option<Stage> {
         match self {
             Stage::Setup => Some(Stage::Verify),
             Stage::Verify => Some(Stage::Implement),
             Stage::Implement => Some(Stage::Simplify),
-            Stage::Simplify if reviewers > 0 => Some(Stage::Review),
+            Stage::Simplify if review.reviewers > 0 => Some(Stage::Review),
             Stage::Review => Some(Stage::Judge),
-            Stage::Judge if has_fixes => Some(Stage::Fix),
+            Stage::Judge if !review.to_fix().is_empty() => Some(Stage::Fix),
             Stage::Simplify | Stage::Judge | Stage::Fix => Some(Stage::DraftPr),
             Stage::DraftPr => Some(Stage::Summary),
             Stage::Triage | Stage::Summary => None,
