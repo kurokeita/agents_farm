@@ -1734,6 +1734,9 @@ async fn run_agent(
         if !run.stage.is_read_only() {
             prompt += &stages::outcome_request(run.stage, &files.report);
         }
+        if run.stage == Stage::Review {
+            prompt = stages::without_review_options(&prompt);
+        }
         match (writes, resume) {
             (false, _) => prompt += &format!("\n{}", stages::writes_off(run.stage, &run.tracker)),
             // The session may have begun while they were off.

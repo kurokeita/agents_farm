@@ -3228,11 +3228,18 @@ fn lost() -> Value {
 
 #[tokio::test]
 async fn one_failed_reviewer_holds_nothing_up_and_with_nothing_to_fix_there_is_no_fix_stage() {
-    let farm = TriageFarm::held(json!({"review-2": lost()})).await;
+    let simplified = json!({"status": "done", "summary": "Ran biome check --fix twice."});
+    let stages = json!({"simplify": {"outcome": simplified}, "review-2": lost()});
+    let farm = TriageFarm::held(stages).await;
 
     farm.work_with_reviewers(3).await;
 
     farm.until_run_is("finished").await;
+    let review = &farm.prompts_of("review")[0];
+    assert!(
+        review.contains("Ran biome check `--fix` twice."),
+        "{review}"
+    );
     let run = farm.latest_run().await;
     let stages = run["stages"].as_array().unwrap().iter();
     let stages: Vec<_> = stages.map(|s| s["stage"].as_str().unwrap()).collect();

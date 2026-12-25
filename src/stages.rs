@@ -551,6 +551,22 @@ pub fn with_feedback(prompt: &str, feedback: &[String]) -> String {
     }
 }
 
+/// The CLI takes these as options of `/code-review` anywhere in the prompt, also in a summary or a
+/// note that only mentions one. In backticks they are plain text to it.
+pub fn without_review_options(prompt: &str) -> String {
+    const OPTIONS: [&str; 5] = ["--fix", "--comment", "--stack", "--post", "--max-findings"];
+    let words = prompt.split_inclusive(char::is_whitespace).map(|word| {
+        let text = word.trim_end();
+        let name = text.split('=').next().unwrap_or_default();
+        if OPTIONS.contains(&name) {
+            word.replacen(text, &format!("`{text}`"), 1)
+        } else {
+            word.into()
+        }
+    });
+    words.collect()
+}
+
 /// How a triage agent writes, where its skill and the CLI do not say.
 fn how_to_triage(board: &Board, number: i64) -> String {
     let organization = in_organization(&board.organization);

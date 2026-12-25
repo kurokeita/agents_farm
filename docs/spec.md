@@ -1071,6 +1071,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A reviewer count of 0 skips Review, Judge and Fix.
 - **Review:** each reviewer works alone and read-only. Its findings go into its own outcome file, which the host writes. See Agent runner.
 - Each reviewer invokes the CLI's own `/code-review` skill at high effort, on the changes of the run's branch. That the skill runs inline, live and headless and still ends with a structured outcome was tested once, on CLI 2.1.358, on a small change.
+- The CLI reads the skill's options, such as `--fix`, anywhere in the prompt. The host puts any that a summary or a note mentions in backticks, so that they stay text.
 - Review at the farmhand limit: see Run lifecycle.
 - **Judge:** one read-only agent. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code.
 - A Judge that leaves a finding at 50 or higher unchecked, or drops every finding, counts as failed.
