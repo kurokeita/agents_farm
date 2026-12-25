@@ -6263,6 +6263,26 @@ async fn a_stopped_teardown_script_leaves_the_notice() {
 }
 
 #[tokio::test]
+async fn a_restart_ends_the_teardown_script_that_was_under_way() {
+    let slow = "sleep 1; echo $$ > script.pid; sleep 20; rm -rf \"$PWD\"";
+    let farm = TriageFarm::drafted(teardown_script(slow)).await;
+    assert_eq!(farm.tear_down().await.0, 200);
+    let pid = || std::fs::read_to_string(farm.worktree().join("script.pid")).unwrap_or_default();
+    wait_for(|| pid().ends_with('\n')).await;
+    let pid = pid().trim().to_string();
+    let runs = || {
+        let signal = Command::new("kill").args(["-0", &pid]).output();
+        signal.unwrap().status.success()
+    };
+    assert!(runs());
+
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+    wait_for(|| !runs()).await;
+    assert!(farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn a_teardown_skill_runs_unasked_on_a_farmhand_of_the_doing_group() {
     let skill = json!({"worktreeTeardown": {"kind": "skill", "name": SETUP_SKILL}});
     let farm = TriageFarm::drafted(skill).await;

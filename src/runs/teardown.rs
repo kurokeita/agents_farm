@@ -18,9 +18,11 @@ use tokio::time::{sleep, timeout};
 use super::{Chore, Halt, OF_ITS_TRACKER, Run, git, is_worktree, run_chore, worktree_of};
 use crate::inbox;
 use crate::poll;
+use crate::processes::kill_tree;
 use crate::projects::{AppState, Failure, refuse, run_command};
 use crate::stages::Stage;
 use crate::stream::Status;
+use crate::transcript::AgentFiles;
 use crate::work_items::WorkItem;
 
 /// The merges that a teardown was due for, by the pull requests of the work item. A `past` one was
@@ -176,6 +178,22 @@ impl AppState {
             eprintln!("could not close the teardown notice of #{number}: {e}");
         }
         let _ = self.changes.send(());
+    }
+}
+
+/// Before the first request. A teardown from before a restart would still delete its worktree, and
+/// nothing would keep a new run out of it.
+// shortcut: only teardowns, until the restart recovery ticket ends every agent that is left over.
+pub async fn end_left_over(state: &AppState) {
+    let started = "SELECT id, run_id, pid, pid_started FROM agents
+         WHERE stage = 'teardown' AND pid IS NOT NULL";
+    let started: Vec<(i64, i64, u32, String)> = state.rows(started, [], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    });
+    for (agent, run, pid, started) in started {
+        if !AgentFiles::of(state, run, agent).outcome.exists() {
+            kill_tree(pid, &started).await;
+        }
     }
 }
 

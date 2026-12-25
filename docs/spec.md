@@ -1434,7 +1434,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself. Git can forget a worktree that it could not delete in full. The dev's next click then deletes the folder that is left, and the local branch stays.
 - **The folder is still there after a script or skill that ended well:** the teardown Notice says so. The host deletes nothing.
 - **The folder is gone after a script or skill that failed:** no Notice, since there is nothing left to tear down. The outcome stays in the stage's transcript.
-- **A restart ends a teardown under way:** the next poll raises the teardown Notice when the folder is still there.
+- **A restart ends a teardown under way:** at startup the host kills a teardown script or agent that is left over, by the kill rule in Agent runner. The next poll raises the teardown Notice when the folder is still there.
 - See Inbox for when the teardown Notice closes.
 - An unfinished run or an existing factory worktree blocks removal of the project. See Projects.
 
