@@ -53,12 +53,24 @@ fn homes(text: &str) -> Vec<Range<usize>> {
     // As long as `text`, byte for byte.
     let folded = text.to_ascii_lowercase().replace('\\', "/");
     let mut found = vec![];
-    for marker in ["/users/", "/home/", "/var/folders/", "-users-", "-home-"] {
-        let dashed = marker.starts_with('-');
+    for marker in [
+        "/users/",
+        "/home/",
+        "/var/folders/",
+        "-users-",
+        "-home-",
+        "-var-folders-",
+    ] {
+        let dashed = ["-users-", "-home-"].contains(&marker);
         for (at, _) in folded.match_indices(marker) {
             let is_word = dashed && folded[..at].ends_with(char::is_alphanumeric);
             let of_name = |c: char| c.is_alphanumeric() || "._".contains(c) || c == '-' && !dashed;
-            let name = length(&folded[at + marker.len()..], of_name);
+            let rest = &folded[at + marker.len()..];
+            let mut name = length(rest, of_name);
+            // The id of the account is the second part of this one.
+            if marker == "/var/folders/" && rest[name..].starts_with('/') {
+                name += 1 + length(&rest[name + 1..], of_name);
+            }
             if name > 0 && !is_word {
                 found.push(at..at + marker.len() + name);
             }
@@ -402,6 +414,7 @@ mod tests {
             r"C:\Users\ann\barn",
             "/tmp/claude/-Users-ann-dev-barn/tasks",
             "/private/var/folders/x1/abc123/T/repo",
+            "/tmp/claude/-private-var-folders-x1-abc123-T-repo/tasks",
             "mail ann.lee+farm@corp.example.org now",
             "https://ann@corp.io/barn",
             "https://dev.azure.com/globex/_apis",
@@ -441,6 +454,19 @@ mod tests {
             ] {
                 assert!(is_caught(&spelling), "{spelling}");
             }
+        }
+    }
+
+    #[test]
+    fn the_whole_id_of_a_temporary_folder_is_cleaned() {
+        for folder in [
+            "/private/var/folders/x1/abc_123/T/repo",
+            r"\var\folders\x1\abc_123\T",
+            "/var/folders/x1/abc_123",
+            "-private-var-folders-x1-abc-123-T-repo",
+        ] {
+            let clean = cleaned(folder, &[]);
+            assert!(!clean.contains("123") && !clean.contains("x1"), "{clean}");
         }
     }
 
