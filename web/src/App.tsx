@@ -44,7 +44,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
-	const [commandError, setCommandError] = useState<string>();
+	const [commandErrors, setCommandErrors] = useState<
+		Record<number, string | undefined>
+	>({});
+	const projectId = active?.id ?? 0;
+	const commandError = commandErrors[projectId];
+	// A command keeps the one it was sent with, so a late error reaches its own project.
+	const setCommandError = (error: string | undefined) =>
+		setCommandErrors((errors) => ({ ...errors, [projectId]: error }));
 	// The seed bag and the detail pane show the error themselves, and one banner fits on the farm.
 	const commandFailed =
 		live &&
