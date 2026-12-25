@@ -552,3 +552,279 @@ test("a project-level Notice marks its project's tab and has no button and no Op
 	expect(entry).toHaveTextContent("Log in again.");
 	expect(within(entry).queryByRole("button")).toBeNull();
 });
+
+class FakeNotification {
+	static permission: NotificationPermission;
+	static answer: NotificationPermission;
+	static shown: FakeNotification[];
+	static async requestPermission() {
+		FakeNotification.permission = FakeNotification.answer;
+		return FakeNotification.answer;
+	}
+	onclick?: () => void;
+	constructor(
+		public title: string,
+		public options: NotificationOptions,
+	) {
+		FakeNotification.shown.push(this);
+	}
+}
+
+function stubNotifications(answer: NotificationPermission = "granted") {
+	Object.assign(FakeNotification, { permission: "default", answer, shown: [] });
+	vi.stubGlobal("Notification", FakeNotification);
+	return vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+}
+
+const notifySwitch = () =>
+	screen.getByRole("checkbox", { name: "Desktop notifications" });
+
+async function turnOn() {
+	fireEvent.click(notifySwitch());
+	await act(async () => {});
+}
+
+const arrive = (...inbox: InboxEntry[]) =>
+	act(() => useFarm.setState({ inbox }));
+
+const shown = () =>
+	FakeNotification.shown.map(({ title, options }) => [title, options]);
+
+test("a new entry notifies a hidden tab once the switch is on, and only a new one", async () => {
+	stubNotifications();
+	show([farewell]);
+	openInbox(1);
+	expect(notifySwitch()).not.toBeChecked();
+	arrive(farewell, paused);
+	expect(shown()).toEqual([]);
+
+	await turnOn();
+	expect(notifySwitch()).toBeChecked();
+	arrive(farewell, paused, greeting);
+	expect(shown()).toEqual([
+		["Question · Gadgets", { body: "#9 Add a greeting", tag: "2" }],
+	]);
+});
+
+test("a new entry does not notify while the tab is visible, nor once it is hidden", async () => {
+	const hidden = stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	hidden.mockReturnValue(false);
+	arrive(farewell);
+	hidden.mockReturnValue(true);
+	arrive(farewell);
+	expect(shown()).toEqual([]);
+});
+
+test("entries that came while the stream was down do not notify, but the next one does", async () => {
+	stubNotifications();
+	show([farewell]);
+	openInbox(1);
+	await turnOn();
+	act(() => useFarm.setState({ live: false }));
+	arrive(farewell, paused);
+	act(() => useFarm.setState({ live: true }));
+	expect(shown()).toEqual([]);
+	arrive(farewell, paused, greeting);
+	expect(FakeNotification.shown).toHaveLength(1);
+});
+
+test("the entries of the first snapshot do not notify when the switch is remembered", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	cleanup();
+
+	useFarm.setState({ live: false });
+	render(<App reconnect={() => {}} />);
+	arrive(farewell);
+	act(() => useFarm.setState({ live: true }));
+	expect(shown()).toEqual([]);
+	openInbox(1);
+	expect(notifySwitch()).toBeChecked();
+	arrive(farewell, greeting);
+	expect(FakeNotification.shown).toHaveLength(1);
+});
+
+test("a Notice that changes in place notifies once, and names no work item", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	arrive({ ...loggedOut, title: "Poll failed", reason: "poll failed" });
+	arrive(loggedOut);
+	expect(shown()).toEqual([["Notice · Gadgets", { body: "", tag: "6" }]]);
+});
+
+test("a notification has only the number of a work item whose title is not known yet", async () => {
+	stubNotifications();
+	show([]);
+	act(() =>
+		useFarm.setState(({ farm }) => {
+			const poll = {
+				...farm.polls[1],
+				status: "waiting" as const,
+				workItems: null,
+			};
+			return { farm: { ...farm, polls: { ...farm.polls, 1: poll } } };
+		}),
+	);
+	openInbox(0);
+	await turnOn();
+	arrive(paused);
+	expect(shown()).toEqual([["Notice · Widgets", { body: "#7", tag: "5" }]]);
+});
+
+function clickNotification() {
+	const focus = vi.spyOn(window, "focus").mockReturnValue();
+	act(() => FakeNotification.shown.at(-1)?.onclick?.());
+	expect(focus).toHaveBeenCalled();
+}
+
+test("a click on a notification focuses the tab and opens the work item on its farm", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	arrive(greeting);
+	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+	clickNotification();
+	expect(location.pathname).toBe("/projects/2/work-items/9");
+	expect(
+		await screen.findByRole("dialog", { name: "Add a greeting" }),
+	).toBeVisible();
+	expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
+});
+
+test("a click on a project-level notification opens the inbox, also from a work item", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	arrive(loggedOut);
+	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
+	expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull();
+	clickNotification();
+	expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeVisible();
+	expect(location.pathname).toBe("/projects/1");
+});
+
+test("a click on a project-level notification opens a pinned inbox that was closed since", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	arrive(loggedOut);
+	fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+	fireEvent.click(screen.getByRole("button", { name: "Close the inbox" }));
+	expect(screen.queryByRole("complementary")).toBeNull();
+	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
+	clickNotification();
+	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
+	expect(screen.getByRole("dialog", { name: "Add a farewell" })).toBeVisible();
+});
+
+test("the switch stays off and says why when the dev refuses, also after a reload", async () => {
+	stubNotifications("denied");
+	show([]);
+	const inbox = openInbox(0);
+	expect(inbox).toHaveTextContent("Nothing arrives when the tab is closed.");
+	await turnOn();
+	const blocked = () => {
+		expect(notifySwitch()).not.toBeChecked();
+		expect(notifySwitch()).toHaveAccessibleDescription(
+			/browser blocks notifications.*Nothing arrives when the tab is closed/,
+		);
+	};
+	blocked();
+	arrive(farewell);
+	expect(shown()).toEqual([]);
+
+	cleanup();
+	FakeNotification.permission = "granted";
+	show([]);
+	openInbox(0);
+	expect(notifySwitch()).not.toBeChecked();
+});
+
+test("the switch stays off and says why when the browser's question gets no answer", async () => {
+	stubNotifications("default");
+	show([]);
+	openInbox(0);
+	expect(notifySwitch()).not.toHaveAccessibleDescription(/Not allowed/);
+	await turnOn();
+	expect(notifySwitch()).not.toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(/Not allowed/);
+});
+
+test("the switch follows a permission that is taken away and given back", async () => {
+	stubNotifications();
+	const status = new EventTarget();
+	vi.stubGlobal("navigator", {
+		...navigator,
+		permissions: { query: async () => status },
+	});
+	const change = (permission: NotificationPermission) =>
+		act(() => {
+			FakeNotification.permission = permission;
+			status.dispatchEvent(new Event("change"));
+		});
+	show([]);
+	openInbox(0);
+	await turnOn();
+
+	change("denied");
+	expect(notifySwitch()).not.toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(/browser blocks/);
+	arrive(farewell);
+	expect(shown()).toEqual([]);
+	change("default");
+	expect(notifySwitch()).not.toBeChecked();
+	expect(notifySwitch()).toHaveAccessibleDescription(/Not allowed/);
+	change("granted");
+	expect(notifySwitch()).toBeChecked();
+	arrive(farewell, greeting);
+	expect(FakeNotification.shown).toHaveLength(1);
+});
+
+test("turning the switch off stops the notifications, also after a reload", async () => {
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	fireEvent.click(notifySwitch());
+	await act(async () => {});
+	arrive(farewell);
+	expect(shown()).toEqual([]);
+	cleanup();
+	show([]);
+	openInbox(0);
+	expect(notifySwitch()).not.toBeChecked();
+});
+
+test("the switch is disabled in a browser without desktop notifications", () => {
+	show([farewell]);
+	openInbox(1);
+	expect(notifySwitch()).toHaveAttribute("aria-disabled", "true");
+	expect(notifySwitch()).toHaveAccessibleDescription(
+		"This browser has no desktop notifications.",
+	);
+	arrive(farewell, greeting);
+	expect(screen.getAllByRole("listitem")).toHaveLength(2);
+});
+
+test("notifications work for the visit when the browser blocks site data", async () => {
+	vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+		throw new DOMException("denied", "SecurityError");
+	});
+	stubNotifications();
+	show([]);
+	openInbox(0);
+	await turnOn();
+	arrive(farewell);
+	expect(FakeNotification.shown).toHaveLength(1);
+});

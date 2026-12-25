@@ -138,9 +138,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						else setPanel(null);
 					}}
 					onOpen={(id, project, workItem) => {
+						setDialog(null);
 						setPanel(inboxPinned ? null : "inbox");
 						setLastOpened(id);
-						navigate(`/projects/${project}/work-items/${workItem}`);
+						if (workItem !== null) {
+							navigate(`/projects/${project}/work-items/${workItem}`);
+						} else if (inboxPinned) setPinnedClosed(false);
+						else navigate(`/projects/${active?.id}`);
 					}}
 				/>
 				{!live && (

@@ -6,7 +6,9 @@ import { CommandButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { ItemContent } from "./ItemContent";
+import { type OpenEntry, useNotifications } from "./notifications";
 import { RunActions } from "./RunActions";
+import { Tick } from "./RunSettingsFields";
 import {
 	answerQuestion,
 	type Draft,
@@ -192,8 +194,9 @@ export function InboxPanel({
 	/** The entry that gets the focus when the panel returns from the detail pane. */
 	focusEntry: number | undefined;
 	onClose: () => void;
-	onOpen: OpenItem;
+	onOpen: OpenEntry;
 }) {
+	const notifications = useNotifications(onOpen);
 	const contents = (
 		<>
 			<div className="pane-actions">
@@ -211,6 +214,17 @@ export function InboxPanel({
 				>
 					×
 				</Button>
+				<Tick
+					label="Desktop notifications"
+					checked={notifications.on}
+					onChange={notifications.turn}
+					hint={`${notifications.offBecause} Nothing arrives when the tab is closed.`}
+					disabledBecause={
+						notifications.supported
+							? undefined
+							: "This browser has no desktop notifications."
+					}
+				/>
 			</div>
 			<InboxEntries entries={entries} onOpen={onOpen} />
 		</>
