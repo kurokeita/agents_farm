@@ -1580,7 +1580,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - A click on a notification focuses the tab and opens the entry's work item, or the inbox for an auth-failed or poll-failed Notice.
 - One on/off switch sits in the inbox panel header. It is off by default and remembered in the browser.
 - Turning the switch on asks for the browser permission. When the dev refuses, or the browser blocks it, the switch stays off and says why. In a browser without the Notification API the switch is disabled and says so.
-- The switch's hint says that nothing arrives when the tab is closed.
+- The switch's hint says that nothing arrives when the tab is closed, and that the system settings must allow notifications too. The page cannot see that setting: with the browser blocked there, the switch shows on and nothing arrives. A reason why the switch is off takes the place of the second part.
 - The entries of the first snapshot of a stream, at start and after every reconnect, do not notify.
 - A notification names the kind of entry, the project, and the work item's number and title. While the title is not known, before the first poll returns, it has the number alone. An auth-failed or poll-failed Notice has no work item, so it names only the kind and the project. The entry's own title and body stay out, because the operating system shows a notification outside the page, possibly on a lock screen.
 - The `tag` of a notification is the entry's id, so the browser shows one when several tabs are open. An id is never used again, and the browser keeps tags apart per origin, so the id needs no prefix.

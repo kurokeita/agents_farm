@@ -928,10 +928,12 @@ test("the switch stays off and says why when the browser's question gets no answ
 	stubNotifications("default");
 	show([]);
 	openInbox(0);
-	expect(notifySwitch()).not.toHaveAccessibleDescription(/Not allowed/);
+	expect(notifySwitch()).toHaveAccessibleDescription(
+		"Your system settings must allow them too. Nothing arrives when the tab is closed.",
+	);
 	await flipSwitch();
 	expect(notifySwitch()).not.toBeChecked();
-	expect(notifySwitch()).toHaveAccessibleDescription(/Not allowed/);
+	expect(notifySwitch()).toHaveAccessibleDescription(/^Not allowed/);
 });
 
 test("the switch follows a permission that is taken away and given back", async () => {

@@ -216,7 +216,7 @@ export function InboxPanel({
 					label="Desktop notifications"
 					checked={notifications.on}
 					onChange={notifications.turn}
-					hint={`${notifications.offBecause} Nothing arrives when the tab is closed.`}
+					hint={`${notifications.offBecause || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
 					disabledBecause={
 						notifications.supported
 							? undefined
