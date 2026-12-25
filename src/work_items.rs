@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::stages::Stage;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +58,66 @@ pub fn from_pages(json: &str) -> Result<Vec<WorkItem>, serde_json::Error> {
         .flat_map(|p| p.data.repository.issues.nodes)
         .filter_map(|issue| issue.work_item(&me))
         .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reviewed {
+    pull_request: ReviewedPullRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewedPullRequest {
+    url: String,
+    review_threads: Nodes<ReviewThread>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThread {
+    id: String,
+    is_resolved: bool,
+    path: String,
+    /// `None` once a later commit changed the line.
+    line: Option<u64>,
+    comments: Nodes<ReviewComment>,
+}
+
+#[derive(Deserialize)]
+struct ReviewComment {
+    url: String,
+    body: String,
+    /// `None` for an account that is gone.
+    author: Option<Account>,
+}
+
+/// The link of a pull request and its unresolved review threads, from the pages of their query.
+pub fn review_threads(json: &str) -> Result<(String, Vec<Thread>), serde_json::Error> {
+    let pages: Vec<Page<Reviewed>> = serde_json::from_str(json)?;
+    let (mut link, mut threads) = (String::new(), vec![]);
+    for page in pages {
+        let pull_request = page.data.repository.pull_request;
+        link = pull_request.url;
+        let read = pull_request.review_threads.nodes.into_iter();
+        threads.extend(read.filter(|t| !t.is_resolved).map(|thread| {
+            let comments = thread.comments.nodes;
+            Thread {
+                id: thread.id,
+                url: comments.first().map_or(&link, |first| &first.url).clone(),
+                file: Some(thread.path),
+                line: thread.line,
+                comments: comments
+                    .into_iter()
+                    .map(|comment| Comment {
+                        author: comment.author.map_or("ghost".into(), |a| a.login),
+                        body: comment.body,
+                    })
+                    .collect(),
+            }
+        }));
+    }
+    Ok((link, threads))
 }
 
 #[derive(Deserialize)]
@@ -150,9 +212,17 @@ pub struct WorkItem {
     open_pull_requests: Vec<OpenPullRequest>,
     #[serde(skip)]
     closed_pull_requests: Vec<ClosedPullRequest>,
+    /// The unresolved ones of the open pull request that a run of the factory opened. `None` without
+    /// such a pull request.
+    #[serde(rename = "unresolvedThreads", serialize_with = "count")]
+    pub threads: Option<Vec<Thread>>,
     /// Of an Azure DevOps work item only.
     #[serde(skip)]
     pub place: Option<Place>,
+}
+
+fn count<S: Serializer>(threads: &Option<Vec<Thread>>, to: S) -> Result<S::Ok, S::Error> {
+    threads.as_ref().map(Vec::len).serialize(to)
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -161,6 +231,25 @@ pub struct OpenPullRequest {
     /// What the tracker's CLI takes: a link for `gh`, which names the repository too, and an id for
     /// `az`.
     pub handle: String,
+    /// The ids of its Azure DevOps project and repository, which outlive a new name.
+    pub repository: Option<(String, String)>,
+}
+
+/// A review thread, in the words of other people.
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Thread {
+    pub id: String,
+    pub url: String,
+    /// `None` for a thread on the whole pull request.
+    pub file: Option<String>,
+    pub line: Option<u64>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Comment {
+    pub author: String,
+    pub body: String,
 }
 
 /// Merged, or closed without a merge.
@@ -222,6 +311,16 @@ impl WorkItem {
 
     pub fn has_open_pull_request(&self) -> bool {
         !self.open_pull_requests.is_empty()
+    }
+
+    pub fn open_pull_request(&self, wanted: impl Fn(&str) -> bool) -> Option<&OpenPullRequest> {
+        let mut open = self.open_pull_requests.iter();
+        open.find(|pr| wanted(&pr.handle))
+    }
+
+    /// Drafted or Ready-for-merge, by the tracker facts.
+    pub fn is_out_for_review(&self) -> bool {
+        matches!(self.state, State::Drafted | State::ReadyForMerge)
     }
 
     pub fn is_done(&self) -> bool {
@@ -309,11 +408,12 @@ impl WorkItem {
             )
     }
 
-    pub fn can_start(&self, triages: bool) -> bool {
-        if triages {
-            self.can_be_triaged()
-        } else {
-            self.can_be_worked_on()
+    /// `first` is the first stage of the run.
+    pub fn can_start(&self, first: Stage) -> bool {
+        match first {
+            Stage::Triage => self.can_be_triaged(),
+            Stage::Rework => self.owner != Owner::Other && self.is_out_for_review(),
+            _ => self.can_be_worked_on(),
         }
     }
 
@@ -332,10 +432,7 @@ impl WorkItem {
     pub fn with_run(mut self, pending: Option<State>, active: Option<Option<State>>) -> WorkItem {
         self.pending = pending.is_some();
         self.agent_active = active.is_some();
-        let outranked = matches!(
-            self.state,
-            State::Done | State::ReadyForMerge | State::Drafted
-        );
+        let outranked = self.is_done() || self.is_out_for_review();
         if let Some(state) = active.flatten().or(pending)
             && !outranked
         {
@@ -448,6 +545,7 @@ impl Issue {
                 .map(|pr| OpenPullRequest {
                     is_draft: pr.is_draft,
                     handle: pr.url,
+                    repository: None,
                 })
                 .collect(),
             closed_pull_requests: closed
@@ -506,6 +604,7 @@ pub fn derive_shown(facts: Facts) -> WorkItem {
         owner: facts.owner,
         open_pull_requests: facts.open_pull_requests,
         closed_pull_requests: facts.closed_pull_requests,
+        threads: None,
         place: facts.place,
     }
 }

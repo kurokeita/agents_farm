@@ -818,11 +818,11 @@ button.chip {
 	overflow-wrap: anywhere;
 }
 
-.entry .item-content {
+:is(.entry, .fix-row) .item-content {
 	margin: 0;
 }
 
-.entry .item-content > * {
+:is(.entry, .fix-row) .item-content > * {
 	margin-block: 6px;
 }
 
@@ -842,6 +842,45 @@ button.chip {
 .item-content :is(th, td) {
 	padding: 2px 6px;
 	border: 2px solid var(--ink);
+}
+
+.fix-dialog {
+	width: min(640px, 94vw);
+	padding-bottom: 0;
+	/* Keeps a focused control out from under the sticky buttons. */
+	scroll-padding-bottom: 120px;
+}
+
+.fix-dialog h3 {
+	margin-top: 0;
+}
+
+.fix-dialog > [role="status"]:empty {
+	margin-top: -12px;
+}
+
+.fix-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 6px;
+	min-width: 0;
+	margin: 0;
+}
+
+/* It covers the dialog's padding, so no row shows around it. */
+.fix-actions {
+	position: sticky;
+	bottom: 0;
+	margin: 0 -14px;
+	padding: 4px 14px 14px;
+	background: var(--paper);
+	border-top: 3px solid var(--ink);
+}
+
+.fix-actions .form-error {
+	max-height: 25vh;
+	margin-top: 8px;
+	overflow-y: auto;
 }
 
 .image-placeholder {

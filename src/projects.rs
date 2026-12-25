@@ -126,6 +126,8 @@ impl AppState {
         let seen = "ALTER TABLE runs ADD COLUMN seen_not_for_human INTEGER";
         let _ = db.execute(seen, []);
         let _ = db.execute("ALTER TABLE runs ADD COLUMN stopped_by TEXT", []);
+        // And for one from before rework runs.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN rework TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -160,6 +160,27 @@ test("each plot shows the growth step and the sign of its own work item", () => 
 	]);
 });
 
+test("the sign counts the unresolved threads unless a run has something to say", () => {
+	const drafted = { ...workItem(4, "drafted"), unresolvedThreads: 2 };
+	const merging = { ...workItem(7, "ready-for-merge"), unresolvedThreads: 0 };
+	const views = plotViews(
+		{
+			status: "failed",
+			plots: [4, 5, 7],
+			runs: {},
+			worktrees: {},
+			removalBlockers: [],
+			workItems: [drafted, { ...drafted, number: 5 }, merging],
+		},
+		[5],
+	);
+	expect(views).toMatchObject([
+		{ state: "Drafted · 2 unresolved" },
+		{ state: "Drafted · waiting on you" },
+		{ state: "Ready-for-merge" },
+	]);
+});
+
 test("an unfinished run's stage sets the crop, and the sign still shows the state", () => {
 	const run = (stage: Run["stage"], state: Run["state"]): Run => ({
 		id: 3,
@@ -167,6 +188,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		stages: [{ stage, agents: [5] }],
 		reviewers: 3,
 		browserChecks: false,
+		rework: false,
 		state,
 		interrupted: false,
 		lastEventAt: null,
@@ -176,7 +198,7 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 	const views = plotViews(
 		{
 			status: "ok",
-			plots: [4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+			plots: [4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
 			worktrees: {},
 			removalBlockers: [],
 			runs: {
@@ -186,6 +208,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				"14": [run("judge", "waiting")],
 				"15": [run("browser-check", "running")],
 				"16": [run("final-browser-check", "running")],
+				"17": [run("rework", "waiting")],
+				"18": [run("push", "running")],
 				"4": [run("summary", "running"), run("triage", "finished")],
 				"7": [run("simplify", "paused")],
 				"8": [run("draft-pr", "stopped")],
@@ -204,6 +228,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 				workItem(14, "working"),
 				workItem(15, "working"),
 				workItem(16, "working"),
+				workItem(17, "drafted"),
+				workItem(18, "ready-for-merge"),
 			],
 		},
 		// The Notice of a failed run stays open while its Retry stage waits.
@@ -225,6 +251,8 @@ test("an unfinished run's stage sets the crop, and the sign still shows the stat
 		},
 		{ step: "browser-check" },
 		{ step: "final-browser-check" },
+		{ step: "fix", state: "Drafted · waiting for a farmhand" },
+		{ step: "draft-pr", state: "Ready-for-merge" },
 	]);
 });
 

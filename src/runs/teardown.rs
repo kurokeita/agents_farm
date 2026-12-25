@@ -536,14 +536,10 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
         lost.extend(lines(run_command("git", &log).await?));
     }
 
-    // Last, so that work which came during the calls to the remote counts. The options show what
-    // the dev's own git settings hide.
-    let status = "-c core.quotePath=false status --porcelain --untracked-files=normal --ignore-submodules=none";
-    let mut own = vec!["-C", &worktree];
-    own.extend(status.split(' '));
-    let mut uncommitted = lines(run_command("git", &own).await?);
+    // Last, so that work which came during the calls to the remote counts.
+    let mut uncommitted = uncommitted(&worktree).await?;
     let in_submodule = format!(
-        "changed=$(git {status}) || exit
+        "changed=$(git {STATUS}) || exit
         test -z \"$changed\" || printf '%s\\n' \"$changed\" |
             while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
@@ -553,6 +549,17 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
         lost,
         commits,
     })
+}
+
+/// The options show what the dev's own git settings hide.
+const STATUS: &str =
+    "-c core.quotePath=false status --porcelain --untracked-files=normal --ignore-submodules=none";
+
+pub(super) async fn uncommitted(worktree: &str) -> Result<Vec<String>, String> {
+    let mut status = vec!["-C", worktree];
+    status.extend(STATUS.split(' '));
+    let changes = run_command("git", &status).await?;
+    Ok(changes.lines().map(String::from).collect())
 }
 
 async fn in_submodules(worktree: &str, script: &str) -> Result<String, String> {

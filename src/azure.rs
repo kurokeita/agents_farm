@@ -10,10 +10,12 @@ use serde_json::{Value, json};
 
 use crate::poll::StartWrites;
 use crate::projects::run_with_input;
+use crate::runs::clip;
+use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Facts, Format, OpenPullRequest, Owner, Place,
-    READY_FOR_AGENT, READY_FOR_HUMAN, WorkItem, derive, derive_shown, is_hidden,
+    Action, Category, ClosedPullRequest, Comment, Facts, Format, OpenPullRequest, Owner, Place,
+    READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive, derive_shown, is_hidden,
 };
 
 #[cfg(test)]
@@ -191,13 +193,9 @@ impl Repo {
         let content = format!("{text}\n\n[{name}]({url})");
         let comment = json!({"parentCommentId": 0, "content": content, "commentType": "text"});
         let thread = json!({"comments": [comment], "status": "closed"});
-        let project = format!("project={}", self.project);
-        let repository = format!("repositoryId={}", self.name);
-        let pull_request = format!("pullRequestId={pull_request}");
-        let mut args = vec!["devops", "invoke", "--area", "git"];
-        args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
-        args.extend(["--route-parameters", &project, &repository, &pull_request]);
-        az::<Value>(&self.organization, &args, Some(thread))
+        let repository = (&*self.project, &*self.name);
+        let body = Some(thread);
+        pull_request_threads::<Value>(&self.organization, repository, pull_request, body)
             .await
             .map(drop)
     }
@@ -294,6 +292,23 @@ async fn az<T: DeserializeOwned>(
     let input = body.map(|body| body.to_string()).unwrap_or_default();
     let out = run_with_input("az", &args, &input).await?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
+}
+
+/// Reads the threads of a pull request, or adds `new` to them. The project and the repository go by
+/// name or by id.
+async fn pull_request_threads<T: DeserializeOwned>(
+    organization: &str,
+    (project, repository): (&str, &str),
+    pull_request: u64,
+    new: Option<Value>,
+) -> Result<T, String> {
+    let project = format!("project={project}");
+    let repository = format!("repositoryId={repository}");
+    let pull_request = format!("pullRequestId={pull_request}");
+    let mut args = vec!["devops", "invoke", "--area", "git"];
+    args.extend(["--resource", "pullRequestThreads", "--api-version", "7.1"]);
+    args.extend(["--route-parameters", &project, &repository, &pull_request]);
+    az(organization, &args, new).await
 }
 
 #[derive(Clone, PartialEq)]
@@ -417,6 +432,34 @@ impl Board {
         Ok(head.filter(|_| shown.status == "completed"))
     }
 
+    /// See `Tracker::threads`.
+    pub async fn threads(
+        &self,
+        item: &WorkItem,
+        link: &str,
+        repo_url: &str,
+    ) -> Result<Option<Vec<Thread>>, String> {
+        let pull_requests = Repo::of(repo_url).map(|repo| format!("{}/pullrequest/", repo.url()));
+        let Some(pull_requests) = pull_requests else {
+            return Ok(None);
+        };
+        let Ok(number) = clip::pull_request(link, &pull_requests) else {
+            return Ok(None);
+        };
+        let open = item.open_pull_request(|id| id == number.to_string());
+        let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
+            return Ok(None);
+        };
+        let threads: List<CommentThread> =
+            pull_request_threads(&self.organization, (project, repository), number, None).await?;
+        let unresolved = threads
+            .value
+            .into_iter()
+            .filter(CommentThread::is_unresolved);
+        let url = format!("{pull_requests}{number}?discussionId=");
+        Ok(Some(unresolved.map(|t| t.into_thread(&url)).collect()))
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
@@ -452,7 +495,7 @@ impl Board {
     /// Whether each open pull request is a draft, by its id, which is unique in the organization.
     async fn open_pull_requests(&self, items: &[Item]) -> Result<BTreeMap<i64, bool>, String> {
         let links = items.iter().flat_map(Item::pull_requests);
-        let projects: BTreeSet<String> = links.map(|(project, _)| project).collect();
+        let projects: BTreeSet<String> = links.map(|((project, _), _)| project).collect();
         let mut drafts = BTreeMap::new();
         let top = PULL_REQUESTS.to_string();
         for project in projects {
@@ -534,10 +577,11 @@ impl Board {
             category,
             open_pull_requests: pull_requests
                 .iter()
-                .filter_map(|(_, id)| {
+                .filter_map(|(repository, id)| {
                     Some(OpenPullRequest {
                         is_draft: *evidence.drafts.get(id)?,
                         handle: id.to_string(),
+                        repository: Some(repository.clone()),
                     })
                 })
                 .collect(),
@@ -598,9 +642,10 @@ fn place(item: &WorkItem) -> Result<&Place, String> {
 }
 
 /// The states that a run start takes the work item from and to. `None` when it stays in its own.
-pub fn start_move(item: &WorkItem, triages: bool) -> Result<Option<(String, String)>, String> {
+/// Only a working run moves its work item.
+pub fn start_move(item: &WorkItem, first: Stage) -> Result<Option<(String, String)>, String> {
     let at = place(item)?;
-    if triages || at.category == Category::InProgress {
+    if first != Stage::Verify || at.category == Category::InProgress {
         return Ok(None);
     }
     let to = first_state(at.first_in_progress.as_ref(), item, "In Progress")?;
@@ -625,11 +670,11 @@ impl Board {
     pub async fn start_writes(
         &self,
         item: &WorkItem,
-        triages: bool,
+        first: Stage,
         written: &mut StartWrites,
     ) -> Result<(), String> {
         let mut item = item.clone();
-        let moved = start_move(&item, triages)?;
+        let moved = start_move(&item, first)?;
         let claims = item.owner == Owner::Unassigned;
         let mut changes = vec![];
         if claims {
@@ -661,7 +706,7 @@ impl Board {
         written.untagged = ready_tags;
         if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
-                let fits = !hides(item) && item.can_start(triages);
+                let fits = !hides(item) && item.can_start(first);
                 fits.then(|| vec![without_ready_tags(item)])
             };
             if !self.patch(item, untag).await? {
@@ -900,17 +945,21 @@ struct Item {
 }
 
 impl Item {
-    /// The project id and the number of each linked pull request.
-    fn pull_requests(&self) -> Vec<(String, i64)> {
+    /// Each linked pull request: the ids of its project and repository, and its number.
+    fn pull_requests(&self) -> Vec<((String, String), i64)> {
         let links = self.relations.iter().filter(|r| r.rel == "ArtifactLink");
         links
             .filter_map(|link| {
                 let path = link.url.strip_prefix("vstfs:///Git/PullRequestId/")?;
                 let path = percent_decode_str(path).decode_utf8().ok()?;
                 let mut parts = path.split('/');
-                let (project, _repo) = (parts.next()?, parts.next()?);
-                let is_id = project.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-                Some((is_id.then(|| project.into())?, parts.next()?.parse().ok()?))
+                let mut id = || {
+                    let id = parts.next()?;
+                    let is_id = id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+                    is_id.then(|| id.to_string())
+                };
+                let repository = (id()?, id()?);
+                Some((repository, parts.next()?.parse().ok()?))
             })
             .collect()
     }
@@ -992,6 +1041,72 @@ struct Account {
 struct PullRequest {
     pull_request_id: i64,
     is_draft: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentThread {
+    id: i64,
+    /// `None` for one that Azure DevOps wrote itself, such as about a push.
+    status: Option<String>,
+    #[serde(default)]
+    is_deleted: bool,
+    thread_context: Option<ThreadContext>,
+    comments: Vec<ThreadComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadContext {
+    file_path: Option<String>,
+    right_file_start: Option<FilePosition>,
+    /// Of a line that the pull request removes.
+    left_file_start: Option<FilePosition>,
+}
+
+#[derive(Deserialize)]
+struct FilePosition {
+    line: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadComment {
+    author: Account,
+    content: Option<String>,
+    comment_type: String,
+    #[serde(default)]
+    is_deleted: bool,
+}
+
+impl CommentThread {
+    fn is_unresolved(&self) -> bool {
+        !self.is_deleted && matches!(self.status.as_deref(), Some("active" | "pending"))
+    }
+
+    /// `url` is what its id comes after.
+    fn into_thread(self, url: &str) -> Thread {
+        let place = self.thread_context;
+        let line = place
+            .as_ref()
+            .and_then(|at| at.right_file_start.as_ref().or(at.left_file_start.as_ref()));
+        let comments = self.comments.into_iter();
+        Thread {
+            id: self.id.to_string(),
+            url: format!("{url}{}", self.id),
+            line: line.map(|at| at.line),
+            file: place
+                .and_then(|at| at.file_path)
+                .map(|path| path.trim_start_matches('/').into()),
+            comments: comments
+                .filter(|comment| !comment.is_deleted && comment.comment_type != "system")
+                .map(|comment| Comment {
+                    author: comment.author.display_name,
+                    body: comment.content.unwrap_or_default(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize)]

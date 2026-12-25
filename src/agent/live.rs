@@ -698,6 +698,7 @@ fn work<'a>(stage: Stage, tracker: &'a Tracker, review: &'a Review) -> Work<'a> 
         review,
         reviewer: 1,
         criteria: None,
+        rework: None,
     }
 }
 

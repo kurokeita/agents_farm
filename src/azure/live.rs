@@ -44,7 +44,7 @@ async fn seed() -> Option<(Board, WorkItem)> {
     let board = board()?;
     let is_seed = |item: &WorkItem| {
         let is_proposed = place(item).is_ok_and(|at| at.category == Category::Proposed);
-        let is_ready = item.can_start(false) && !item.ready_tags().is_empty();
+        let is_ready = item.can_start(Stage::Verify) && !item.ready_tags().is_empty();
         is_proposed && is_ready && item.owner == Owner::Unassigned
     };
     let seed = work_items(&board).await.into_iter().find(is_seed);
@@ -219,7 +219,7 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
     let case = async {
         let mut written = written.lock().await;
         board
-            .start_writes(&seed, false, &mut written)
+            .start_writes(&seed, Stage::Verify, &mut written)
             .await
             .unwrap();
         let now = now(&board, &seed).await.unwrap();
@@ -249,7 +249,9 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
     let written = Mutex::new(StartWrites::default());
     let case = async {
         let mut written = written.lock().await;
-        let started = board.start_writes(&wrong, false, &mut written).await;
+        let started = board
+            .start_writes(&wrong, Stage::Verify, &mut written)
+            .await;
         let refused = started.unwrap_err();
         assert!(refused.contains(MARK), "{refused}");
         let now = now(&board, &seed).await.unwrap();
@@ -360,6 +362,31 @@ async fn the_comment_command_of_the_triage_prompt_posts_markdown() {
     };
     let writes = format!("a comment with {MARK} on {}", seed.url);
     undone(&writes, case, undo).await;
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn a_linked_draft_has_an_unresolved_review_thread() {
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let mut drafts = items.iter().flat_map(|item| {
+        let ids = item.open_pull_requests(true);
+        ids.map(move |id| (item, id))
+    });
+    let Some((item, draft)) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+    let repo = format!("{}/_git/{}", board.url(), encoded(&board.project));
+    let link = format!("{repo}/pullrequest/{draft}");
+
+    let threads = board.threads(item, &link, &repo).await.unwrap();
+
+    let threads = threads.expect("the draft is an open pull request of the work item");
+    let is_whole = |t: &Thread| t.file.is_some() && !t.comments.is_empty();
+    assert!(
+        threads.iter().any(is_whole),
+        "{link} has no active thread on a file"
+    );
 }
 
 #[tokio::test]

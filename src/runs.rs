@@ -29,7 +29,7 @@ use crate::projects::{
 use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
 use crate::setup;
-use crate::stages::{self, Stage, Subject, Work};
+use crate::stages::{self, Reworking, Stage, Subject, Work};
 use crate::stream::{CriterionResult, Event, Outcome, Status};
 use crate::tracker_writes;
 use crate::transcript::AgentFiles;
@@ -38,9 +38,11 @@ use crate::work_items::{Edit, READY_FOR_HUMAN, State as LocalState, WorkItem};
 pub mod clip;
 pub mod outside;
 pub mod restart;
+pub mod rework;
 pub mod teardown;
 mod undo;
 
+use rework::Rework;
 use undo::{Begun, Cut, take_back, take_back_cut_off};
 
 /// The prompt of an agent that goes on in the session of the one before.
@@ -68,7 +70,8 @@ pub const TABLES: &str = "
         teardown_asked INTEGER,
         clip TEXT,
         seen_not_for_human INTEGER,
-        stopped_by TEXT
+        stopped_by TEXT,
+        rework TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -131,6 +134,7 @@ enum Planted {
 struct Start {
     stage: Stage,
     settings: RunSettings,
+    rework: Option<Rework>,
     /// The stored run, once the start had to wait for a farmhand.
     waited: Option<i64>,
 }
@@ -167,6 +171,7 @@ struct Run {
     id: i64,
     stage: Stage,
     settings: RunSettings,
+    rework: Option<Rework>,
     /// `None` for a triage run.
     branch: Option<String>,
     port: Option<i64>,
@@ -293,6 +298,7 @@ pub struct ListedRun {
     stages: Vec<ReachedStage>,
     reviewers: usize,
     browser_checks: bool,
+    rework: bool,
     /// What no agent has read yet, the oldest first.
     feedback: Vec<String>,
 }
@@ -345,15 +351,17 @@ impl AppState {
         }
         let insert = format!(
             "INSERT INTO runs
-                (project_id, work_item, stage, state, claimed, tracker_url, run_settings, requested_at)
-             VALUES (?1, ?2, ?3, 'waiting', 0, ?4, ?5, {NOW})"
+                (project_id, work_item, stage, state, claimed, tracker_url, run_settings, rework,
+                 requested_at)
+             VALUES (?1, ?2, ?3, 'waiting', 0, ?4, ?5, ?6, {NOW})"
         );
         let settings = json!(start.settings).to_string();
-        let stage = start.stage.name();
+        let rework = start.rework.as_ref().map(|r| json!(r).to_string());
+        let (stage, tracker_url) = (start.stage.name(), &project.tracker_url);
         let db = self.db.lock().unwrap();
         db.execute(
             &insert,
-            params![project.id, number, stage, project.tracker_url, settings],
+            params![project.id, number, stage, tracker_url, settings, rework],
         )
         .map_err(not_stored)?;
         let run = db.last_insert_rowid();
@@ -609,7 +617,8 @@ impl AppState {
                                 AND w.work_item = r.work_item AND w.branch IS NOT NULL)
                         THEN r.port END, r.run_settings,
                     r.state = 'running' AND NOT EXISTS (SELECT 1 FROM agents h
-                        WHERE h.run_id = r.id AND h.farmhand IS NOT NULL)
+                        WHERE h.run_id = r.id AND h.farmhand IS NOT NULL),
+                    r.rework IS NOT NULL
                  FROM runs r WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER} ORDER BY r.id DESC"
             ),
             [project_id],
@@ -639,6 +648,7 @@ impl AppState {
                     port: port.filter(|_| worktrees.contains(&work_item)),
                     reviewers: settings.reviewer_count(),
                     browser_checks: settings.browser_checks(),
+                    rework: r.get(8)?,
                     stage,
                     stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
@@ -718,6 +728,7 @@ impl AppState {
         let Start {
             stage,
             settings,
+            rework,
             waited,
         } = start;
         let mut db = self.db.lock().unwrap();
@@ -726,8 +737,8 @@ impl AppState {
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
                 branch, settings, planted, clone_path, repo_url, run_settings, port, id,
-                seen_not_for_human)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                seen_not_for_human, rework)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project.id,
                 item.number,
@@ -743,6 +754,7 @@ impl AppState {
                 work.map(|(_, port)| port),
                 waited,
                 !item.has_label(READY_FOR_HUMAN),
+                rework.as_ref().map(|rework| json!(rework).to_string()),
             ],
         )?;
         let run = tx.last_insert_rowid();
@@ -841,10 +853,7 @@ impl AppState {
             let outcomes = outcomes.into_iter().flatten();
             outcomes.flat_map(|outcome| outcome.findings).collect()
         };
-        // A Retry stage leaves several Fix agents, each with its own results. The latest wins.
-        let fixers = "SELECT id FROM agents WHERE run_id = ?1 AND stage = 'fix' ORDER BY id DESC";
-        let fixers = self.rows(fixers, [run.id], |r| r.get(0)).into_iter();
-        let fixes = fixers.filter_map(|agent| self.outcome_of(run.id, agent));
+        let fixes = self.outcomes_of(run.id, Stage::Fix);
         Review {
             reviewers: run.settings.reviewer_count(),
             failed: reviews.len() - done,
@@ -885,22 +894,24 @@ impl AppState {
             Option<String>,
             Option<String>,
             Option<i64>,
+            Option<String>,
         );
         type Clone = (Option<String>, Option<String>);
         let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
             "SELECT project_id, tracker_url, work_item, claimed, stage, branch, settings,
-                run_settings, port, clone_path, repo_url
+                run_settings, port, rework, clone_path, repo_url
              FROM runs WHERE id = ?1",
             [id],
             |r| {
                 let row = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
                 let stage = stage_in(r, 4)?;
-                let of_the_run = (stage, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?);
-                Ok((row, of_the_run, (r.get(9)?, r.get(10)?)))
+                let (branch, settings, run_settings) = (r.get(5)?, r.get(6)?, r.get(7)?);
+                let of_the_run = (stage, branch, settings, run_settings, r.get(8)?, r.get(9)?);
+                Ok((row, of_the_run, (r.get(10)?, r.get(11)?)))
             },
         );
         let (row, of_the_run, (clone_path, repo_url)) = row.ok()?;
-        let (stage, branch, settings, run_settings, port) = of_the_run;
+        let (stage, branch, settings, run_settings, port, rework) = of_the_run;
         let (project, tracker_url, number, claimed) = row;
         let agents = self.latest_agents(id, stage);
         if agents.is_empty() {
@@ -920,6 +931,7 @@ impl AppState {
             id,
             stage,
             settings: RunSettings::stored(run_settings),
+            rework: Rework::stored(rework),
             branch,
             port,
             worktree: worktree_of(self, project.id, &tracker, number, stage),
@@ -1210,11 +1222,7 @@ async fn cut_worktree(
             source = on_remote;
         }
     }
-    // A ref of its own: any other fetch in this clone rewrites FETCH_HEAD.
-    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
-    let head = format!("refs/agents_farm/{name}");
-    let fetched = format!("+{source}:{head}");
-    git(clone_path, &["fetch", "--quiet", "origin", &fetched]).await?;
+    let head = rework::fetch(clone_path, worktree, &source).await?;
     let mut add = vec!["worktree", "add"];
     match branch {
         Some(branch) => add.extend(["-b", branch]),
@@ -1241,7 +1249,7 @@ pub async fn triage(
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
     Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Triage, settings).await
+    start_run(state, project_id, number, Stage::Triage, settings, None).await
 }
 
 pub async fn work(
@@ -1249,7 +1257,7 @@ pub async fn work(
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
     Json(settings): Json<RunSettings>,
 ) -> Result<Json<Value>, Failure> {
-    start_run(state, project_id, number, Stage::Verify, settings).await
+    start_run(state, project_id, number, Stage::Verify, settings, None).await
 }
 
 async fn start_run(
@@ -1258,10 +1266,12 @@ async fn start_run(
     number: i64,
     stage: Stage,
     settings: RunSettings,
+    rework: Option<Rework>,
 ) -> Result<Json<Value>, Failure> {
     let mut start = Start {
         stage,
         settings,
+        rework,
         waited: None,
     };
     let project = project_to_plant(&state, project_id, &start.settings)?;
@@ -1375,7 +1385,7 @@ async fn start_planted(
 }
 
 /// Cuts the worktree or takes up the kept one, makes the tracker writes and stores the run. A
-/// failure undoes all of it.
+/// failure undoes all of it but the commits that a rework run took over from the remote.
 async fn prepare_run(
     state: &AppState,
     mut project: Project,
@@ -1388,20 +1398,31 @@ async fn prepare_run(
         .ok_or_else(|| refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable tracker URL"))?;
     let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
-    let triages = stage == Stage::Triage;
+    let (triages, reworks) = (stage == Stage::Triage, stage == Stage::Rework);
     let read_startable = async || {
-        let item = tracker.read_one(number, on_board).await.map_err(failed)?;
-        let why = match item {
-            Some(item) if item.can_start(triages) => return Ok(item),
+        let item = if reworks {
+            poll::read_one(state, project.id, &tracker, number, on_board).await
+        } else {
+            tracker.read_one(number, on_board).await
+        };
+        let why = match item.map_err(failed)? {
+            // Only the open pull request of a factory run has its threads read.
+            Some(item) if item.can_start(stage) && (!reworks || item.threads.is_some()) => {
+                return Ok(item);
+            }
             Some(item) if item.is_done() => ": it is done".into(),
-            Some(item) => item
-                .taken_by()
-                .map_or(" in its present state".into(), |other| {
-                    format!(": it is assigned to {other}")
-                }),
+            Some(item) => match item.taken_by() {
+                Some(other) => format!(": it is assigned to {other}"),
+                None if reworks => ": it has no open pull request of a factory run".into(),
+                None => " in its present state".into(),
+            },
             None => ": it is no longer on the board".into(),
         };
-        let done = if triages { "triaged" } else { "worked on" };
+        let done = match stage {
+            Stage::Triage => "triaged",
+            Stage::Rework => "reworked",
+            _ => "worked on",
+        };
         let message = format!("#{number} cannot be {done}{why}");
         Err(refuse(StatusCode::CONFLICT, message))
     };
@@ -1481,13 +1502,18 @@ async fn prepare_run(
             .await
             .map_err(failed)?;
         }
+        if let (Some(rework), Some(branch)) = (&mut start.rework, branch) {
+            let opened = state.opened_pull_request(project.id, number);
+            rework.pull_request = opened.unwrap_or_default().0;
+            (rework.base, rework.unpushed) = rework::catch_up(&worktree, branch).await?;
+        }
         // Again, since the fetch before the cut can take long enough for someone to take the item.
         let item = read_startable().await?;
-        begun.written = tracker.plan_writes(&item, triages).map_err(failed)?;
+        begun.written = tracker.plan_writes(&item, stage).map_err(failed)?;
         remember(&begun)?;
         begun.written = StartWrites::default();
         tracker
-            .start_writes(&item, triages, &mut begun.written)
+            .start_writes(&item, stage, &mut begun.written)
             .await
             .map_err(failed)?;
         let id = state
@@ -1580,6 +1606,10 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
         review: &state.review_of(run),
         reviewer: place + 1,
         criteria: state.criteria_of(run),
+        rework: run.rework.as_ref().map(|rework| Reworking {
+            rework,
+            results: state.row_results(run.id),
+        }),
     }
     .prompt();
     prompt + &instructions
@@ -1702,6 +1732,41 @@ fn stage_outcome(mut outcomes: Vec<Outcome>, done_before: bool) -> Outcome {
     Outcome::new(status, summary)
 }
 
+/// For a run whose stage got done. `None` ends the run. An error is for the dev, and for the agent
+/// that tries the stage again.
+async fn next_stage(state: &AppState, run: &Run) -> Result<Option<Stage>, String> {
+    let next = match (&run.rework, run.stage) {
+        (Some(rework), Stage::Rework) => match rework::check_fix(state, run, rework).await {
+            Ok(false) if rework.unpushed => Ok(Some(Stage::Push)),
+            Ok(false) => Ok(Some(Stage::Summary)),
+            checked => checked.map(|_| None),
+        },
+        (_, Stage::Push) => rework::check_push(state, run).await.map(|()| None),
+        _ => Ok(None),
+    };
+    if let Err(e) = &next
+        && let Some(mut outcome) = state.outcome_of(run.id, run.agents[0].id)
+    {
+        outcome.status = Status::Failed;
+        outcome.summary = format!("{e}\n\nWhat the stage did: {}", outcome.summary);
+        store_failure(state, run, &outcome);
+    }
+    if let Some(next) = next? {
+        return Ok(Some(next));
+    }
+    let checks = run.settings.browser_checks();
+    let reworks = run.rework.is_some();
+    Ok(run.stage.next(&state.review_of(run), checks, reworks))
+}
+
+/// The prompt of a retry reads it from there.
+fn store_failure(state: &AppState, run: &Run, outcome: &Outcome) {
+    let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
+    if let Err(e) = std::fs::write(file, json!(outcome).to_string()) {
+        eprintln!("could not write the outcome of run {}: {e}", run.id);
+    }
+}
+
 /// Runs the turns and then the stages after them, until one does not end done or the dev halts the
 /// run.
 async fn run_stages(
@@ -1717,13 +1782,15 @@ async fn run_stages(
         while let Ok(halt) = commands.try_recv() {
             halts.push(halt);
         }
-        let review = state.review_of(&run);
-        let next = run.stage.next(&review, run.settings.browser_checks());
-        let next = next.filter(|_| outcome.status == Status::Done);
-        let Some(next) = next.filter(|_| stop_in(&halts).is_none()) else {
+        if outcome.status != Status::Done || stop_in(&halts).is_some() {
             break outcome;
+        }
+        let next = match next_stage(&state, &run).await {
+            Ok(Some(next)) => next,
+            Ok(None) => break outcome,
+            Err(e) => break failed(e),
         };
-        if run.stage == Stage::DraftPr {
+        if matches!(run.stage, Stage::DraftPr | Stage::Push) {
             reread(&state, &run).await;
         }
         run = match state.enter_stage(&run, next) {
@@ -1784,11 +1851,7 @@ async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(
             let e = format!(
                 "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
             );
-            // The prompt of a retry reads it from here.
-            let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
-            if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
-                eprintln!("could not write the outcome of run {}: {e}", run.id);
-            }
+            store_failure(state, run, &failed(e.clone()));
             state.pause_run(run, Some((Status::Failed.name(), &e)))
         }
     };
@@ -2077,6 +2140,9 @@ fn reported(stage: Stage, file: &Path, tracker_writes: bool) -> Result<Outcome, 
         if let Some(fields) = written.as_object_mut() {
             fields.remove("findings");
             fields.remove("clipFailed");
+            if stage != Stage::Rework {
+                fields.remove("rows");
+            }
             clip = fields.remove("clip");
             // A check that could not check anything has a reason to show, which a bad entry must not hide.
             let readable = |c: &Value| Vec::<CriterionResult>::deserialize(c).is_ok();

@@ -48,6 +48,7 @@ export const running: Run = {
 	stages: [{ stage: "triage", agents: [5] }],
 	reviewers: 0,
 	browserChecks: false,
+	rework: false,
 	state: "running",
 	interrupted: false,
 	lastEventAt: null,
@@ -112,6 +113,7 @@ export function item({
 		owner: "unassigned",
 		agentActive: false,
 		pending: false,
+		unresolvedThreads: null,
 		...changes,
 	};
 }

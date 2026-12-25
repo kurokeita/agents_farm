@@ -87,8 +87,8 @@ impl Review {
             .collect()
     }
 
-    /// Every finding that the run did not fix, with the reason why not.
-    pub fn parked(&self) -> Vec<(&Finding, &Judgment, &str)> {
+    /// Every finding that the run did not fix, with its number and the reason why not.
+    pub fn parked(&self) -> Vec<(usize, &Finding, &Judgment, &str)> {
         self.numbered()
             .filter_map(|(number, finding, judgment)| {
                 let result = self.fixes.iter().find(|fix| fix.finding == number);
@@ -98,7 +98,7 @@ impl Review {
                     Some(fix) => &fix.reason,
                     None => "The Fix agent reported no result for it.",
                 };
-                Some((finding, judgment, reason))
+                Some((number, finding, judgment, reason))
             })
             .collect()
     }
@@ -163,16 +163,18 @@ mod tests {
         let parked: Vec<_> = review
             .parked()
             .iter()
-            .map(|(_, judgment, reason)| (judgment.score, judgment.verdict, *reason))
+            .map(|(number, _, judgment, reason)| {
+                (*number, judgment.score, judgment.verdict, *reason)
+            })
             .collect();
         assert_eq!(
             parked,
             [
-                (100, Refuted, "The Judge's reason."),
-                (80, Confirmed, "The Fix agent's reason."),
-                (80, Confirmed, "The Fix agent reported no result for it."),
-                (79, Confirmed, "The Judge's reason."),
-                (20, Unchecked, "The Judge's reason."),
+                (1, 100, Refuted, "The Judge's reason."),
+                (3, 80, Confirmed, "The Fix agent's reason."),
+                (4, 80, Confirmed, "The Fix agent reported no result for it."),
+                (5, 79, Confirmed, "The Judge's reason."),
+                (6, 20, Unchecked, "The Judge's reason."),
             ]
         );
     }

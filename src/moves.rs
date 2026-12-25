@@ -74,7 +74,12 @@ async fn carry_out(
 ) -> Result<(), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
     let kept = poll::kept(state, project_id);
-    let item = tracker.read_one(number, &kept).await.map_err(failed)?;
+    let mut item = tracker.read_one(number, &kept).await.map_err(failed)?;
+    if let Some(item) = item.as_mut().filter(|item| item.is_out_for_review()) {
+        // No move needs them, so a failed read of them must not stop one.
+        let before = poll::last_read(state, project_id, number);
+        item.threads = before.and_then(|before| before.threads);
+    }
     poll::replace(state, project_id, tracker, number, item.clone());
     let (item, target) = item
         .and_then(|item| {

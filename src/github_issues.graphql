@@ -15,6 +15,25 @@ query OneIssue($owner: String!, $name: String!, $number: Int!) {
   }
 }
 
+query ReviewThreads($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      url
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          path
+          line
+          comments(first: 100) { nodes { url body author { login } } }
+        }
+      }
+    }
+  }
+}
+
 fragment TrackerFacts on Issue {
   number
   title

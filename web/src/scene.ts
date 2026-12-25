@@ -100,6 +100,21 @@ const IN_PROGRESS: Partial<
 	"ready-for-merge": { step: "ready-for-merge", label: "Ready-for-merge" },
 };
 
+/** Undefined where the crop shows the step of the local state. */
+function stepOf(stage: Run["stage"] | undefined): GrowthStep | undefined {
+	switch (stage) {
+		case "setup":
+		case "teardown":
+			return undefined;
+		case "rework":
+			return "fix";
+		case "push":
+			return "draft-pr";
+		default:
+			return stage;
+	}
+}
+
 export const isPaused = (poll: Poll | undefined, number: number) =>
 	poll?.runs[number]?.some((r) => r.state === "paused") ?? false;
 
@@ -115,6 +130,8 @@ function signText(
 	if (run?.state === "waiting") return `${label} · waiting for a farmhand`;
 	if (item.agentActive) return `${label} · agent active`;
 	if (item.owner === "other") return `${label} · read-only`;
+	if (item.unresolvedThreads)
+		return `${label} · ${item.unresolvedThreads} unresolved`;
 	return item.state === "working" ? `${label} · no agent` : label;
 }
 
@@ -165,10 +182,7 @@ export function plotViews(
 			};
 		}
 		return {
-			step:
-				run && run.stage !== "setup" && run.stage !== "teardown"
-					? run.stage
-					: growth.step,
+			step: stepOf(run?.stage) ?? growth.step,
 			title: `#${number} ${item.title}`,
 			state: signText(item, growth.label, run, waitingOnDev),
 			faded: item.pending,

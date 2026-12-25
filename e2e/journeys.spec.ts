@@ -1,7 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { type Farm, ghCalls, issue, startFarm, trackerUrl } from "./farm";
+import {
+	type Farm,
+	ghCalls,
+	issue,
+	pullRequest,
+	startFarm,
+	trackerUrl,
+} from "./farm";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -138,22 +146,20 @@ test("the dev answers an agent's question in the inbox, by keyboard, and the run
 	);
 });
 
+const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
+const unready =
+	"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
+const drafted = {
+	...issue,
+	labels: { nodes: [] },
+	closedByPullRequestsReferences: {
+		nodes: [{ isDraft: true, state: "OPEN", url: pullRequest, headRefOid: "" }],
+	},
+};
+
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
 	page,
 }) => {
-	const pullRequest = `${trackerUrl}/pull/9`;
-	const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
-	const drafted = {
-		...issue,
-		labels: { nodes: [] },
-		closedByPullRequestsReferences: {
-			nodes: [
-				{ isDraft: true, state: "OPEN", url: pullRequest, headRefOid: "" },
-			],
-		},
-	};
-	const unready =
-		"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
 	const summary = `Built in [#9](${pullRequest}).`;
 	farm = await startFarm((at) => {
 		const claude = {
@@ -196,4 +202,143 @@ test("the dev starts work on a ready work item and finds its draft pull request"
 		"href",
 		pullRequest,
 	);
+});
+
+test("the dev fixes a parked finding and a review thread on the open pull request, by keyboard", async ({
+	page,
+}) => {
+	test.slow();
+	const finding = {
+		title: "An empty name is not greeted",
+		file: "src/farewell.ts",
+		line: 3,
+		body: "The farewell drops it.",
+	};
+	const judged = {
+		...finding,
+		score: 60,
+		verdict: "confirmed",
+		reason: "It may be meant.",
+	};
+	const thread = {
+		id: "a",
+		isResolved: false,
+		path: "src/farewell.ts",
+		line: 9,
+		comments: {
+			nodes: [
+				{
+					url: `${pullRequest}#discussion_a`,
+					body: "Say it **twice**.",
+					author: { login: "someone" },
+				},
+			],
+		},
+	};
+	const done = { status: "done", summary: "Did it." };
+	const claude = {
+		replay,
+		asks: false,
+		result: { structured_output: null },
+		outcome: { ...done, pullRequest },
+	};
+	const found = (findings: unknown[]) => ({
+		result: { structured_output: { ...done, findings } },
+	});
+	const row = { result: "fixed", reason: "In a commit." };
+	const commit =
+		"git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m greeted";
+	farm = await startFarm((at) => {
+		const rework = {
+			asks: true,
+			run: commit,
+			outcome: {
+				...done,
+				rows: [
+					{ ...row, row: 1 },
+					{ ...row, row: 2 },
+				],
+			},
+		};
+		const push = { run: "git push -q origin HEAD" };
+		const after = {
+			gh: ghCalls([drafted], [thread]),
+			claude: {
+				...claude,
+				stages: { rework, review: found([]), judge: found([]), push },
+			},
+		};
+		writeFileSync(at("drafted.json"), JSON.stringify(after));
+		const draft = `git push -q origin HEAD && mv ${at("drafted.json")} ${at("scenario.json")}`;
+		const stages = {
+			review: found([finding]),
+			judge: found([judged]),
+			"draft-pr": { run: draft },
+		};
+		return {
+			gh: [...ghCalls([ready]), { args: unready.split(" ") }],
+			claude: { ...claude, stages },
+		};
+	});
+	await farm.addProject();
+	const group = { model: "opus", effort: null };
+	const settings = {
+		reviewerCount: 1,
+		browserChecks: false,
+		judging: group,
+		doing: group,
+		instructionFiles: [],
+	};
+	expect(await farm.post("/1/work-items/7/work", settings)).toBe(200);
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	const fix = pane.getByRole("button", { name: "Fix", exact: true });
+	const press = (key: string) => page.keyboard.press(key);
+
+	await expect(fix).toBeVisible({ timeout: 45_000 });
+	await fix.press("Enter");
+	const dialog = page.getByRole("dialog", { name: "Fix #7" });
+	const parked = dialog.getByRole("group", { name: finding.title });
+	await expect(parked).toBeVisible();
+	await expect(dialog).toBeFocused();
+	const start = dialog.getByRole("button", { name: "Fix" });
+	await expect(start).toHaveAttribute("aria-disabled", "true");
+	await press("Tab");
+	await expect(parked.getByRole("checkbox")).toBeFocused();
+	await press("Space");
+	await press("Tab");
+	await page.keyboard.type("Greet it too.");
+	await press("Tab");
+	await expect(parked.getByRole("checkbox", { name: "Details" })).toBeFocused();
+	await press("Space");
+	await press("Tab");
+	const onLine = dialog.getByRole("group", { name: /src\/farewell\.ts:9/ });
+	await expect(onLine.getByRole("checkbox")).toBeFocused();
+	await expect(onLine).toContainText("Say it twice.");
+	await press("Space");
+	await start.press("Enter");
+
+	await expect(dialog).toBeHidden({ timeout: 15_000 });
+	await expect(fix).toBeHidden();
+	await pane.getByRole("tab", { name: "Inbox (2)" }).press("Enter");
+	const answer = pane.getByRole("button", { name: /^Goodbye/ });
+	await answer.press("Enter");
+	await pane.getByRole("tab", { name: "Transcript" }).press("Enter");
+	const run = pane.getByRole("group", { name: "Run" }).first();
+	await expect(run).toContainText("FINISHED at summary", { timeout: 20_000 });
+	for (const stage of ["rework", "review", "judge", "push", "summary"])
+		await expect(
+			run.getByRole("button", { name: stage, exact: true }),
+		).toBeVisible();
+	const pushed = ["-C", farm.at("remote"), "log", "--all", "--format=%s"];
+	expect(execFileSync("git", pushed).toString()).toContain("greeted");
+	const calls = readFileSync(farm.at("calls.jsonl"), "utf8");
+	expect(calls).toContain("Greet it too.");
+
+	await fix.press("Enter");
+	await expect(onLine).toContainText("addressed");
+	await expect(parked).toBeHidden();
+	await press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(fix).toBeFocused();
 });
