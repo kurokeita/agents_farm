@@ -3684,8 +3684,7 @@ async fn feedback_after_the_last_tool_call_gets_a_turn_before_the_stage_ends() {
 
 #[tokio::test]
 async fn interrupt_now_is_read_at_once_and_the_work_it_put_aside_still_counts() {
-    let early = json!({"structured_output": {"status": "blocked", "summary": "Still running."}});
-    let (farm, go_on) = holding(json!({"result": early, "background": done()})).await;
+    let (farm, go_on) = holding(json!({"result": still_running(), "background": done()})).await;
 
     assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
 
@@ -3698,6 +3697,143 @@ async fn interrupt_now_is_read_at_once_and_the_work_it_put_aside_still_counts() 
     assert_eq!(farm.dev_messages().await, ["Skip the docs."]);
     std::fs::write(go_on, "").unwrap();
     farm.until_run_is("finished").await;
+}
+
+fn still_running() -> Value {
+    json!({"structured_output": {"status": "blocked", "summary": "Still running."}})
+}
+
+impl TriageFarm {
+    async fn until_turns_ended(&self, count: usize) {
+        let log = self.run_file("agent-1.jsonl");
+        let ended = |log: String| log.matches(r#""type":"result""#).count() == count;
+        wait_for(|| std::fs::read_to_string(&log).is_ok_and(ended)).await;
+    }
+
+    fn crash_agent(&self) {
+        let pid = self.host.calls("claude")[0]["pid"].to_string();
+        let kill = Command::new("kill").args(["-9", &pid]).status();
+        assert!(kill.unwrap().success());
+    }
+}
+
+#[tokio::test]
+async fn a_question_asked_once_an_interrupted_command_ends_gets_its_answer() {
+    let input = json!({"questions": [question("Which?", false)]});
+    let (farm, go_on) = holding(json!({
+        "result": still_running(), "commands": ["build"], "server": true, "background": done(),
+        "ask": request("late", "AskUserQuestion", &input),
+    }))
+    .await;
+    assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+    farm.until_unread(&[]).await;
+    std::fs::write(go_on, "").unwrap();
+    farm.until_turns_ended(1).await;
+
+    std::fs::write(farm.fake_file("build"), "").unwrap();
+
+    let entries = farm.inbox_of(1).await;
+    assert_eq!(entries[0]["body"], "Which?");
+    assert_eq!(farm.answer(&entries[0], &["One"]).await, 200);
+    farm.until_run_is("finished").await;
+    let answers = json!({"Which?": "One"});
+    let responses = farm.control_responses();
+    assert_eq!(responses, [allowed("late", &input, answers)]);
+}
+
+#[tokio::test]
+async fn an_agent_that_leaves_a_process_running_still_ends_its_stage() {
+    let (farm, go_on) = holding(json!({"server": true})).await;
+
+    std::fs::write(go_on, "").unwrap();
+
+    farm.until_run_is("finished").await;
+}
+
+#[tokio::test]
+async fn the_stage_waits_for_every_interrupted_command_and_the_agent_reads_feedback_meanwhile() {
+    let (farm, go_on) = holding(json!({
+        "result": still_running(), "commands": ["build", "test"], "background": done(),
+    }))
+    .await;
+    for text in ["Skip the docs.", "Skip the lint."] {
+        assert_eq!(farm.feedback(text, true).await.0, 200);
+        farm.until_unread(&[]).await;
+    }
+    std::fs::write(go_on, "").unwrap();
+    farm.until_turns_ended(1).await;
+
+    std::fs::write(farm.fake_file("build"), "").unwrap();
+    farm.until_turns_ended(2).await;
+    assert_eq!(farm.feedback("Be brief.", false).await.0, 200);
+    farm.until_unread(&[]).await;
+    farm.until_turns_ended(3).await;
+    farm.until_run_is("running").await;
+    std::fs::write(farm.fake_file("test"), "").unwrap();
+
+    farm.until_run_is("finished").await;
+    let read = ["Skip the docs.", "Skip the lint.", "Be brief."];
+    assert_eq!(farm.dev_messages().await, read);
+}
+
+#[tokio::test]
+async fn a_run_can_end_while_an_interrupted_command_never_does() {
+    for (command, state) in [("pause", "paused"), ("stop", "stopped"), ("", "paused")] {
+        let (farm, go_on) = holding(json!({"commands": ["server"]})).await;
+        assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+        farm.until_unread(&[]).await;
+        std::fs::write(go_on, "").unwrap();
+        farm.until_turns_ended(1).await;
+
+        if command.is_empty() {
+            farm.crash_agent();
+        } else {
+            assert_eq!(farm.command(command, &json!({})).await.0, 200);
+        }
+
+        farm.until_run_is(state).await;
+        let asked_to_end = farm.host.calls("interrupt").len();
+        assert_eq!(asked_to_end, usize::from(!command.is_empty()));
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_fails_while_an_interrupted_command_runs_pauses_the_run_at_once() {
+    let limit = json!({"is_error": true, "result": "usage limit", "structured_output": null});
+    let (farm, go_on) = holding(json!({"result": limit, "commands": ["build"]})).await;
+    assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+    farm.until_unread(&[]).await;
+
+    std::fs::write(go_on, "").unwrap();
+
+    farm.until_run_is("paused").await;
+    let entries = farm.inbox_of(1).await;
+    assert_eq!(entries[0]["title"], "Run paused: triage failed");
+}
+
+#[tokio::test]
+async fn a_report_from_before_an_interrupted_command_ended_does_not_end_the_stage() {
+    let farm = TriageFarm::held(json!({})).await;
+    let go_on = farm.fake_file("go-on");
+    farm.host.script(&TriageFarm::held_scenario(
+        json!({"implement": {"until": go_on, "commands": ["build"]}}),
+    ));
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_agent_spoke(2).await;
+    assert_eq!(farm.feedback("Skip the docs.", true).await.0, 200);
+    farm.until_unread(&[]).await;
+    std::fs::write(go_on, "").unwrap();
+    wait_for(|| farm.run_file("agent-2.report.json").exists()).await;
+    assert_eq!(farm.feedback("Be brief.", false).await.0, 200);
+    farm.until_unread(&[]).await;
+    assert_eq!(farm.host.calls("claude").len(), 2);
+
+    let report = json!({"status": "done", "summary": "Built after all."});
+    std::fs::write(farm.run_file("agent-2.report.json"), report.to_string()).unwrap();
+    std::fs::write(farm.fake_file("build"), "").unwrap();
+
+    farm.until_run_is("finished").await;
+    assert!(farm.prompts()[2].contains("Built after all."));
 }
 
 #[tokio::test]
@@ -3765,9 +3901,7 @@ async fn an_outcome_from_before_the_feedback_does_not_end_the_run_when_its_turn_
         farm.until_unread(&[]).await;
 
         if crash {
-            let pid = farm.host.calls("claude")[0]["pid"].to_string();
-            let kill = Command::new("kill").args(["-9", &pid]).status();
-            assert!(kill.unwrap().success());
+            farm.crash_agent();
         } else {
             assert_eq!(farm.command("pause", &json!({})).await.0, 200);
         }

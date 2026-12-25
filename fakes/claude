@@ -19,6 +19,11 @@
 // without `cancel_queued` starts a turn for unread feedback too. Priority now is read at once. It cancels an open
 // question, which ends that turn with an empty result. "background" holds the fields of one more
 // result, which comes after the host closed stdin, as after a command that went on in the background.
+// "commands" is a list of names. Each priority now moves the next command to the background, and the
+// command ends once a file of its name exists beside the scenario. The agent then gets a turn with
+// stdin still open, whose result has the fields of "background". It first asks "ask", a control
+// request. "server" is a process of the agent's own that never ends. Its timeout moved it to the
+// background.
 // Every call, child, stdin line and feedback lands in calls.jsonl beside the scenario.
 import { execSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,6 +54,19 @@ const readFeedback = () => {
 	for (const message of unread) write({ ...message, isReplay: true });
 	unread = [];
 };
+const moved = [];
+let tasks = [];
+const listTasks = () =>
+	write({
+		type: "system",
+		subtype: "background_tasks_changed",
+		tasks: tasks.map((task_id) => ({ task_id, task_type: "local_bash" })),
+	});
+const moveToBackground = (task_id) => {
+	tasks.push(task_id);
+	listTasks();
+	write({ type: "system", subtype: "task_updated", task_id, patch: { is_backgrounded: true } });
+};
 
 const input = createInterface({ input: process.stdin });
 const stdin = input[Symbol.asyncIterator]();
@@ -57,7 +75,14 @@ input.on("line", (line) => {
 	if (message.type === "user" && begun) {
 		record({ feedback: message });
 		unread.push(message);
-		if (message.priority === "now" && !asking) readFeedback();
+		if (message.priority === "now" && !asking) {
+			const command = scenario.commands?.[moved.length];
+			if (command) {
+				moved.push(command);
+				moveToBackground(command);
+			}
+			readFeedback();
+		}
 	}
 	begun = true;
 	if (message.request?.subtype !== "interrupt") return;
@@ -76,10 +101,29 @@ const nextLine = async () => {
 	if (done) process.exit(98);
 	const message = JSON.parse(value);
 	if (asking && message.type === "user") {
-		return message.priority === "now" ? message : nextLine();
+		const waits = unread.some(({ uuid }) => uuid === message.uuid);
+		return waits && message.priority === "now" ? message : nextLine();
 	}
 	record({ stdin: message });
 	return message;
+};
+const answerTo = async (request) => {
+	asking = true;
+	const answer = await nextLine();
+	asking = false;
+	if (scenario.stuck && answer.request) await hang();
+	if (answer.priority === "now") {
+		write({ type: "control_cancel_request", request_id: request.request_id });
+		write({ type: "result", subtype: "success", result: "" });
+	} else if (answer.response?.request_id !== request.request_id) process.exit(97);
+	readFeedback();
+};
+const until = async (file, whileWaiting) => {
+	while (!existsSync(file)) {
+		if (process.stdin.readableEnded) process.exit(98);
+		await whileWaiting?.();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
 };
 
 const prompt = String((await nextLine()).message?.content);
@@ -92,6 +136,7 @@ for (const detached of scenario.children ? [false, true] : []) {
 	child.unref();
 	record({ child: child.pid });
 }
+if (scenario.server) moveToBackground("server");
 const lines = readFileSync(scenario.replay, "utf8").trim().split("\n");
 const last = lines.pop();
 while (lines.length > 0) {
@@ -105,21 +150,10 @@ while (lines.length > 0) {
 	if (lines[0] && JSON.parse(lines[0]).type === "result") {
 		process.stdout.write(`${lines.shift()}\n`);
 	}
-	asking = true;
-	const answer = await nextLine();
-	asking = false;
-	if (scenario.stuck && answer.request) await hang();
-	if (answer.priority === "now") {
-		write({ type: "control_cancel_request", request_id: message.request_id });
-		write({ type: "result", subtype: "success", result: "" });
-	} else if (answer.response?.request_id !== message.request_id) process.exit(97);
-	readFeedback();
+	await answerTo(message);
 }
 if (scenario.stuck) await hang();
-while (scenario.until && !existsSync(scenario.until)) {
-	if (process.stdin.readableEnded) process.exit(98);
-	await new Promise((resolve) => setTimeout(resolve, 20));
-}
+if (scenario.until) await until(scenario.until);
 if (scenario.run) execSync(scenario.run, { stdio: ["ignore", "ignore", "inherit"] });
 const report = prompt.match(/Its path is `([^`]+)`/)?.[1];
 if (report && scenario.outcome) writeFileSync(report, JSON.stringify(scenario.outcome));
@@ -127,12 +161,25 @@ if (scenario.result !== null) {
 	const result = { ...JSON.parse(last), ...scenario.result };
 	if (scenario.late === undefined) readFeedback();
 	write(result);
-	if (unread.length > 0) {
+	const feedbackTurn = async () => {
+		if (unread.length === 0) return;
 		readFeedback();
 		if (scenario.late === null) await hang();
 		write({ ...result, ...scenario.late });
+	};
+	await feedbackTurn();
+	const afterCommand = { ...result, ...scenario.background };
+	for (const command of moved) {
+		await until(join(dirname(file), command), feedbackTurn);
+		tasks = tasks.filter((task) => task !== command);
+		listTasks();
+		if (scenario.ask) {
+			write(scenario.ask);
+			await answerTo(scenario.ask);
+		}
+		write(afterCommand);
 	}
 	while (!(await stdin.next()).done);
-	if (scenario.background) write({ ...result, ...scenario.background });
+	if (scenario.background && moved.length === 0) write(afterCommand);
 }
 process.exit(scenario.exit ?? 0);
