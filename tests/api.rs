@@ -6720,6 +6720,23 @@ async fn a_stopped_teardown_script_leaves_the_notice() {
 }
 
 #[tokio::test]
+async fn a_merge_does_not_repeat_a_teardown_that_failed_on_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let ran = farm.fake_file("ran");
+    let fails = teardown_script(&format!("echo once >> '{ran}'; exit 1"));
+    assert_eq!(farm.save_settings(fails).await.0, 200);
+    assert_eq!(farm.tear_down().await.0, 200);
+    let failed = farm.teardown_notice().await;
+
+    farm.polled(&merged(&farm.head_commit())).await;
+    let idle = |poll: &Value| poll["worktrees"]["41"] == json!({"tearingDown": false});
+    poll_until(&farm.host, idle).await;
+
+    assert_eq!(farm.teardown_notice().await["id"], failed["id"]);
+    assert_eq!(std::fs::read_to_string(ran).unwrap(), "once\n");
+}
+
+#[tokio::test]
 async fn a_restart_ends_the_teardown_script_that_was_under_way() {
     let slow = "sleep 1; echo $$ > script.pid; sleep 20; rm -rf \"$PWD\"";
     let farm = TriageFarm::drafted(teardown_script(slow)).await;

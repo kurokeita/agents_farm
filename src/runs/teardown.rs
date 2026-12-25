@@ -273,6 +273,8 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                     continue;
                 }
                 match state.store_merge(&run, &merge, false) {
+                    // Nothing retries by itself, and that teardown left its own Notice.
+                    Ok(()) if state.is_partly_torn_down(run.id) => state.end_chore(&run),
                     Ok(()) => {
                         poll::refresh(state, id);
                         tokio::spawn(tear_down_unasked(state.clone(), run, heads));
