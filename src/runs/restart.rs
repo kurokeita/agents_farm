@@ -53,7 +53,7 @@ pub async fn recover(state: &Arc<AppState>) {
 }
 
 fn cut_off_agents(state: &AppState) -> Vec<CutOff> {
-    let agents = "SELECT id, run_id, stage, pid, COALESCE(pid_started, '') FROM agents ORDER BY id";
+    let agents = "SELECT id, run_id, stage, pid, pid_started FROM agents ORDER BY id";
     let mut agents = state.rows(agents, [], |r| {
         let (id, run) = (r.get(0)?, r.get(1)?);
         let pid: Option<u32> = r.get(3)?;
@@ -145,9 +145,8 @@ fn is_before_its_stage(state: &AppState, run: &Run) -> bool {
     let agents: Vec<(i64, bool)> = state.rows(of_the_run, (run.id, run.stage.name()), |r| {
         Ok((r.get(0)?, r.get(1)?))
     });
-    let (own, earlier): (Vec<_>, Vec<_>) = agents.into_iter().partition(|(_, own)| *own);
-    let began = |(id, _): &(i64, bool)| AgentFiles::of(state, run.id, *id).log.exists();
-    !earlier.is_empty() && !own.iter().any(began)
+    let began = |id| AgentFiles::of(state, run.id, id).log.exists();
+    agents.iter().any(|(_, own)| !own) && !agents.iter().any(|&(id, own)| own && began(id))
 }
 
 /// The prompt that waits in an agent that nobody interrupted is what makes the Notice offer Continue.
@@ -195,8 +194,7 @@ fn start_line(state: &Arc<AppState>) {
         let farmhand = state.ask_for_farmhand(request);
         if started {
             tokio::spawn(go_on_from_line(state.clone(), id, farmhand));
-        } else if let Some(mut before) = state.project(of.0) {
-            before.tracker_url = tracker_url;
+        } else {
             let start = Start {
                 stage,
                 settings: RunSettings::stored(settings),
@@ -204,8 +202,8 @@ fn start_line(state: &Arc<AppState>) {
             };
             tokio::spawn(start_from_line(
                 state.clone(),
-                before,
-                of.1,
+                of,
+                tracker_url,
                 start,
                 farmhand,
             ));

@@ -13,6 +13,7 @@ import {
 	gadgets,
 	item,
 	jsonPost,
+	pausedNotice as paused,
 	pollBrings,
 	running,
 	widgets,
@@ -53,20 +54,6 @@ const greeting: InboxEntry = {
 	multiSelect: true,
 };
 
-const paused: InboxEntry = {
-	id: 5,
-	kind: "notice",
-	project: 1,
-	workItem: 7,
-	run: 3,
-	stage: "triage",
-	agent: 4,
-	createdAt: 2,
-	title: "Run paused: triage failed",
-	body: "No access to the **logs**.",
-	reason: "failed",
-	actions: ["retry", "stop"],
-};
 const loggedOut: InboxEntry = {
 	...paused,
 	id: 6,

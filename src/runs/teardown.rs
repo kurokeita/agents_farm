@@ -271,8 +271,8 @@ impl AppState {
 /// After a restart that ended the teardown of the run.
 pub(super) fn report_cut_off(state: &AppState, run: i64) {
     let Some(run) = state.run(run) else { return };
-    let latest = state.last_working_run(run.project.id, run.number);
-    if run.worktree.exists() && latest.is_some_and(|latest| latest.id == run.id) {
+    let latest = run_with_worktree(state, run.project.id, run.number);
+    if latest.is_ok_and(|latest| latest.id == run.id) {
         let body = "The factory restarted before the teardown ended, so the worktree may be torn down in part.";
         state.report_teardown(&run, body);
     }

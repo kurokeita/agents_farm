@@ -1275,7 +1275,14 @@ async fn start_run(
         Planted::InLine(run, farmhand) => {
             start.waited = Some(run);
             poll::refresh(&state, project_id);
-            tokio::spawn(start_from_line(state, project, number, start, farmhand));
+            let of = (project_id, number);
+            tokio::spawn(start_from_line(
+                state,
+                of,
+                project.tracker_url,
+                start,
+                farmhand,
+            ));
             return Ok(Json(json!({"run": run})));
         }
     };
@@ -1297,15 +1304,14 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
     Ok(project)
 }
 
-/// `before` is the project at the time of the Plant.
+/// `tracker_url` is the project's at the time of the Plant.
 async fn start_from_line(
     state: Arc<AppState>,
-    before: Project,
-    number: i64,
+    of: (i64, i64),
+    tracker_url: String,
     start: Start,
     farmhand: oneshot::Receiver<Farmhand>,
 ) {
-    let of = (before.id, number);
     // Nobody gives one to a run that the dev took out of the line.
     let (Ok(farmhand), Some(run)) = (farmhand.await, start.waited) else {
         return;
@@ -1313,8 +1319,8 @@ async fn start_from_line(
     let Some(planting) = state.plant_waiting(of, run, start.stage, &farmhand) else {
         return;
     };
-    let project = project_to_plant(&state, before.id, &start.settings).and_then(|project| {
-        if project.tracker_url == before.tracker_url {
+    let project = project_to_plant(&state, of.0, &start.settings).and_then(|project| {
+        if project.tracker_url == tracker_url {
             return Ok(project);
         }
         let message = "The project has another Tracker URL now";
@@ -1323,13 +1329,13 @@ async fn start_from_line(
     match project {
         // A failure left its Notice.
         Ok(project) => {
-            let _ = start_planted(state, project, number, start, planting, farmhand).await;
+            let _ = start_planted(state, project, of.1, start, planting, farmhand).await;
         }
         Err(e) => {
             state.end_unstarted(of, run, &e);
             state.planting.lock().unwrap().remove(&of);
             drop(farmhand);
-            poll::refresh(&state, before.id);
+            poll::refresh(&state, of.0);
         }
     }
 }

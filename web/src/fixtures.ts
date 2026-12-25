@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 import {
+	type NoticeEntry,
 	type Poll,
 	type Project,
 	type Run,
@@ -50,6 +51,21 @@ export const running: Run = {
 	lastEventAt: null,
 	port: null,
 	feedback: [],
+};
+
+export const pausedNotice: NoticeEntry = {
+	id: 5,
+	kind: "notice",
+	project: 1,
+	workItem: 7,
+	run: 3,
+	stage: "triage",
+	agent: 4,
+	createdAt: 2,
+	title: "Run paused: triage failed",
+	body: "No access to the **logs**.",
+	reason: "failed",
+	actions: ["retry", "stop"],
 };
 
 export const pollBrings = (changes: Partial<Poll>) =>

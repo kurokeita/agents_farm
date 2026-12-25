@@ -2663,11 +2663,7 @@ async fn tracker_writes_switch_off_and_on_without_a_restart() {
 async fn an_agent_that_ignores_the_stop_sequence_is_killed_with_its_children() {
     let farm = TriageFarm::claimed(json!({"stuck": true, "children": true})).await;
     farm.plant().await;
-    wait_for(|| farm.host.calls("child").len() == 2).await;
-    let children = farm.host.calls("child");
-    let mut pids: Vec<_> = children.iter().map(|c| c["child"].clone()).collect();
-    pids.push(farm.host.calls("claude")[0]["pid"].clone());
-    assert!(pids.iter().all(is_alive));
+    let pids = farm.stuck_agent().await;
 
     let asked = std::time::Instant::now();
     assert_eq!(farm.command("pause", &json!({})).await.0, 200);
@@ -6462,6 +6458,15 @@ impl TriageFarm {
         let log = std::fs::read_to_string(self.worktree().join("setup.log"));
         log.unwrap_or_default().lines().map(String::from).collect()
     }
+
+    /// The `count` process ids that a script writes to a file in the worktree.
+    async fn pids_in(&self, file: &str, count: usize) -> Vec<Value> {
+        let file = self.worktree().join(file);
+        let text = || std::fs::read_to_string(&file).unwrap_or_default();
+        wait_for(|| text().ends_with('\n') && text().split_whitespace().count() == count).await;
+        let pid = |pid: &str| pid.parse::<i64>().unwrap().into();
+        text().split_whitespace().map(pid).collect()
+    }
 }
 
 #[tokio::test]
@@ -6569,13 +6574,7 @@ async fn a_setup_script_that_ignores_the_pause_is_killed_with_its_children() {
     ] {
         let farm = TriageFarm::with_setup("script", script, json!({})).await;
         assert_eq!(farm.work().await.0, 200);
-        let pids = || std::fs::read_to_string(farm.worktree().join("pids")).unwrap_or_default();
-        wait_for(|| pids().ends_with('\n')).await;
-        let pids: Vec<Value> = pids()
-            .split_whitespace()
-            .map(|pid| pid.parse::<i64>().unwrap().into())
-            .collect();
-        assert_eq!(pids.len(), 2);
+        let pids = farm.pids_in("pids", 2).await;
         assert!(pids.iter().all(is_alive));
 
         let asked = std::time::Instant::now();
@@ -7670,18 +7669,12 @@ async fn a_restart_ends_the_teardown_script_that_was_under_way() {
     let slow = "sleep 1; echo $$ > script.pid; sleep 20; rm -rf \"$PWD\"";
     let farm = TriageFarm::drafted(teardown_script(slow)).await;
     assert_eq!(farm.tear_down().await.0, 200);
-    let pid = || std::fs::read_to_string(farm.worktree().join("script.pid")).unwrap_or_default();
-    wait_for(|| pid().ends_with('\n')).await;
-    let pid = pid().trim().to_string();
-    let runs = || {
-        let signal = Command::new("kill").args(["-0", &pid]).output();
-        signal.unwrap().status.success()
-    };
-    assert!(runs());
+    let pid = farm.pids_in("script.pid", 1).await.remove(0);
+    assert!(is_alive(&pid));
 
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
 
-    wait_for(|| !runs()).await;
+    wait_for(|| !is_alive(&pid)).await;
     assert!(farm.worktree().exists());
     let notice = farm.teardown_notice().await;
     assert!(
@@ -8512,10 +8505,7 @@ async fn a_setup_cut_off_by_a_restart_is_retried_from_the_beginning() {
     let script = format!("{SETUP}; test -f ready && exit; echo $$ > script.pid; sleep 60");
     let farm = TriageFarm::with_setup("script", &script, json!({})).await;
     assert_eq!(farm.work().await.0, 200);
-    let pid = farm.worktree().join("script.pid");
-    let pid = || std::fs::read_to_string(&pid).unwrap_or_default();
-    wait_for(|| pid().ends_with('\n')).await;
-    let pid: Value = pid().trim().parse::<i64>().unwrap().into();
+    let pid = farm.pids_in("script.pid", 1).await.remove(0);
 
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
 
@@ -8529,9 +8519,8 @@ async fn a_setup_cut_off_by_a_restart_is_retried_from_the_beginning() {
 
 #[tokio::test]
 async fn a_repeated_setup_cut_off_by_a_restart_leaves_its_paused_run_as_it_was() {
-    let script = format!("{SETUP}; if test -f hold; then sleep 60; fi");
     let live = || json!({"implement": {"until": "/never"}});
-    let farm = TriageFarm::with_setup("script", &script, live()).await;
+    let farm = TriageFarm::with_setup("script", &held_setup(), live()).await;
     assert_eq!(farm.work().await.0, 200);
     farm.until_agent_spoke(3).await;
     let session = farm.session(1);
@@ -8612,10 +8601,8 @@ async fn the_app_outlives_the_agent_and_the_script_that_left_it_in_the_backgroun
         let farm = TriageFarm::with_setup("script", leaves_an_app, stages).await;
         assert_eq!(farm.work().await.0, 200);
         wait_for(|| farm.host.calls("child").len() == 2).await;
-        let of_the_script = std::fs::read_to_string(farm.worktree().join("app.pid")).unwrap();
-        let of_the_script: Value = of_the_script.trim().parse::<i64>().unwrap().into();
-        let of_the_agent = farm.host.calls("app")[0]["app"].clone();
-        let apps = Sleepers(vec![of_the_script, of_the_agent]);
+        let mut apps = Sleepers(farm.pids_in("app.pid", 1).await);
+        apps.0.push(farm.host.calls("app")[0]["app"].clone());
         let children = farm.host.calls("child").into_iter();
         let attached = Sleepers(children.map(|c| c["child"].clone()).collect());
         assert!(apps.0.iter().chain(&attached.0).all(is_alive));
@@ -8651,12 +8638,7 @@ async fn a_script_that_is_cut_off_takes_its_children_along() {
             "(sleep 60 >/dev/null 2>&1 & echo $! > pids); sleep 60 & echo $! >> pids; wait";
         let farm = TriageFarm::with_setup("script", script, json!({})).await;
         assert_eq!(farm.work().await.0, 200);
-        let pids = farm.worktree().join("pids");
-        let pids = || std::fs::read_to_string(&pids).unwrap_or_default();
-        wait_for(|| pids().lines().count() == 2 && pids().ends_with('\n')).await;
-        let pids = pids();
-        let children = pids.lines().map(|pid| pid.parse::<i64>().unwrap().into());
-        let children = Sleepers(children.collect());
+        let children = Sleepers(farm.pids_in("pids", 2).await);
         assert!(children.0.iter().all(is_alive));
 
         let _farm = if ending == "stop" {

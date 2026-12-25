@@ -12,6 +12,7 @@ import { App } from "./App";
 import {
 	choose,
 	item,
+	pausedNotice,
 	pollBrings,
 	running,
 	runSettings,
@@ -916,26 +917,7 @@ test("a run the dev paused offers Resume, and one that failed offers Retry stage
 test("a run bar offers Continue in place of Retry stage when the run's Notice does", async () => {
 	show(item(), { run: { ...working, state: "paused" } });
 	const notice = (run: number, actions: NoticeEntry["actions"]) =>
-		act(() =>
-			useFarm.setState({
-				inbox: [
-					{
-						id: 5,
-						kind: "notice",
-						project: 1,
-						workItem: 7,
-						run,
-						stage: "implement",
-						agent: 5,
-						createdAt: 0,
-						title: "Run paused",
-						body: "",
-						reason: "interrupted by a restart",
-						actions,
-					},
-				],
-			}),
-		);
+		act(() => useFarm.setState({ inbox: [{ ...pausedNotice, run, actions }] }));
 	openTranscriptTab();
 	const bar = within(screen.getByRole("group", { name: "Run" }));
 	for (const [run, actions] of [
