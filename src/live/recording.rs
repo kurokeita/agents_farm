@@ -388,6 +388,7 @@ pub fn seen(recording: &str) -> Vec<String> {
             Line::Asking(asking) => seen.push(format!("asks {}", asking.questions[0].header)),
             Line::Denied { reason, .. } => seen.push(format!("denied: {reason}")),
             Line::AskingCanceled => seen.push("canceled".into()),
+            Line::BackgroundTasks(_) | Line::MovedToBackground(_) => {}
             Line::Result(outcome) => seen.push(match outcome {
                 Ok(Some(outcome)) => format!("{:?}", outcome.status),
                 other => format!("{other:?}"),

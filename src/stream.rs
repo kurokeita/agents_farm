@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -172,6 +174,9 @@ pub enum Line {
         uuid: String,
         events: Vec<Event>,
     },
+    BackgroundTasks(BTreeSet<String>),
+    /// The id of a task that the agent waited for until now. An interrupt or a timeout moved it.
+    MovedToBackground(String),
     /// `None` when the turn ended well and carried no outcome.
     Result(Result<Option<Outcome>, String>),
 }
@@ -237,6 +242,16 @@ pub fn parse(line: &[u8]) -> Line {
         Some("system") if message["subtype"] == "init" => Line::Init {
             skills: serde_json::from_value(message["skills"].clone()).unwrap_or_default(),
         },
+        Some("system") if message["subtype"] == "background_tasks_changed" => {
+            let tasks = message["tasks"].as_array().into_iter().flatten();
+            Line::BackgroundTasks(tasks.map(|task| text(&task["task_id"])).collect())
+        }
+        Some("system")
+            if message["subtype"] == "task_updated"
+                && message["patch"]["is_backgrounded"] == true =>
+        {
+            Line::MovedToBackground(text(&message["task_id"]))
+        }
         Some("user") if message["isReplay"] == true => {
             // Only the dev's feedback has an origin. The prompt goes out without one.
             let from_dev = message["origin"]["kind"] == "human";
@@ -357,6 +372,37 @@ mod tests {
             }])
         );
         assert_eq!(block(""), Line::Events(vec![]));
+    }
+
+    // The events of a command that priority now moved to the background, as CLI 2.1.357 sent them.
+    #[test]
+    fn a_command_that_moves_to_the_background_is_told_from_one_that_starts_or_ends() {
+        let task = |subtype: &str, fields: Value| {
+            let mut line = json!({"type": "system", "subtype": subtype, "task_id": "b1",
+                "run_id": "r1"});
+            line.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            parsed(line)
+        };
+        let listed = |tasks: Value| {
+            parsed(json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}))
+        };
+        let started = json!({"is_backgrounded": false, "task_type": "local_bash"});
+        assert_eq!(task("task_started", started), Line::Events(vec![]));
+        assert_eq!(
+            listed(json!([{"task_id": "b1", "run_id": "r1", "task_type": "local_bash"}])),
+            Line::BackgroundTasks(["b1".into()].into())
+        );
+        assert_eq!(
+            task("task_updated", json!({"patch": {"is_backgrounded": true}})),
+            Line::MovedToBackground("b1".into())
+        );
+        assert_eq!(
+            task("task_updated", json!({"patch": {"status": "completed"}})),
+            Line::Events(vec![])
+        );
+        assert_eq!(listed(json!([])), Line::BackgroundTasks([].into()));
     }
 
     #[test]

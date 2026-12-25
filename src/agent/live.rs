@@ -427,28 +427,48 @@ async fn a_kill_ends_the_running_command_too() {
 
 #[tokio::test]
 #[ignore = "live"]
-async fn feedback_now_cuts_a_command_short_and_comes_back_as_read() {
+async fn feedback_now_is_read_during_a_command_and_the_agent_can_ask_once_that_ends() {
     let ground = Ground::new(&[]).await;
     let feedback = uuid();
+    let agent = Agent {
+        answer: Some("Coffee"),
+        ..agent(run_once("sleep 60"))
+    };
 
     let send = async |live: &Live| {
         live.until_it_calls_a_tool().await;
         sleep(Duration::from_secs(2)).await;
-        let text = format!("Do not run it again. {END} the word melon.");
+        let text = format!(
+            "Do not run it again, and end your turn now. Only when you are told that the command \
+             has ended, ask me with the AskUserQuestion tool whether I want tea or coffee. {END} \
+             my answer."
+        );
         let message = Message {
             text,
             uuid: feedback.clone(),
             now: true,
         };
         assert!(live.feedback.send(message).is_ok());
-        // Well before the command ends.
-        sleep(Duration::from_secs(120)).await;
+        pending().await
     };
-    let ended = ground.run(agent(run_once(SLEEP)), send).await;
+    let ended = ground.run(agent, send).await;
 
-    assert_eq!(*ended.live.read.lock().unwrap(), [feedback]);
-    let outcome = ended.outcome();
-    assert!(outcome.summary.contains("melon"), "{}", outcome.summary);
+    let echoed = std::slice::from_ref(&feedback);
+    assert_eq!(*ended.live.read.lock().unwrap(), echoed);
+    let lines = ended.lines();
+    let place = |what: &str, is_it: &dyn Fn(&Value) -> bool| {
+        let place = lines.iter().position(is_it);
+        place.unwrap_or_else(|| panic!("no line shows {what}"))
+    };
+    let read = place("the echo", &|line| line["uuid"] == *feedback);
+    let command_ended = place("the end of the command", &|line| {
+        line["subtype"] == "background_tasks_changed" && line["tasks"] == json!([])
+    });
+    let asked = place("the question", &|line| line["type"] == "control_request");
+    assert!(read < command_ended, "it was read only after the command");
+    assert!(command_ended < asked, "the agent did not wait to ask");
+    let summary = ended.outcome().summary.to_lowercase();
+    assert!(summary.contains("coffee"), "{summary}");
 }
 
 #[tokio::test]

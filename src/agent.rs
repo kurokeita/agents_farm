@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -318,7 +318,11 @@ pub async fn converse(
             .map_err(failed("could not send the prompt"))?;
     }
     let mut outcome = None;
-    let mut unread = BTreeSet::new();
+    // Whether each is an interrupt, by uuid.
+    let mut unread = BTreeMap::new();
+    let mut in_background = BTreeSet::new();
+    // Those that an interrupt moved there. The agent gets a turn when one ends.
+    let mut put_aside = BTreeSet::new();
     let mut open_questions = JoinSet::new();
     let mut line = Vec::new();
     let mut silent = false;
@@ -359,7 +363,7 @@ pub async fn converse(
             Some(message) = feedback.recv() => {
                 // An error means that the agent is gone. The message stays stored for the next one.
                 if let Some(stdin) = &mut stdin && send(stdin, message.line()).await.is_ok() {
-                    unread.insert(message.uuid);
+                    unread.insert(message.uuid, message.now);
                 }
                 continue;
             }
@@ -395,10 +399,21 @@ pub async fn converse(
                 }
             }
             Line::Read { uuid, events } => {
-                if unread.remove(&uuid) {
+                if unread.remove(&uuid).is_some() {
                     read(&uuid);
                 }
                 forward(events);
+            }
+            Line::BackgroundTasks(tasks) => {
+                put_aside.retain(|task| tasks.contains(task));
+                in_background = tasks;
+            }
+            // A timeout moves a command too, but only an interrupt does so before its echo. A task
+            // that is not listed would never be seen to end, so the stage does not wait for it.
+            Line::MovedToBackground(task) => {
+                if in_background.contains(&task) && unread.values().any(|now| *now) {
+                    put_aside.insert(task);
+                }
             }
             // No answer can reach the agent after its result closed stdin.
             Line::Asking(_) if stdin.is_none() => {}
@@ -419,10 +434,12 @@ pub async fn converse(
             }
             Line::Result(result) => {
                 // With a question open, the agent goes on after the answer to another result. With
-                // feedback it has not read, it goes on to a turn for that.
-                let last_turn = open_questions.is_empty() && unread.is_empty();
-                // The last result counts: a command that went on in the background still gets its
-                // turn after stdin closed.
+                // feedback it has not read, it goes on to a turn for that. It does so too when a
+                // command that an interrupt put aside ends.
+                let last_turn =
+                    open_questions.is_empty() && unread.is_empty() && put_aside.is_empty();
+                // The last result counts: a command that the agent itself left in the background
+                // still gets its turn after stdin closed.
                 let counts = match &result {
                     Ok(Some(_)) => open_questions.is_empty(),
                     // The turn of a slash command in the feedback has no outcome of its own.
