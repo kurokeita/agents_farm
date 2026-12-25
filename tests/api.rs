@@ -5984,22 +5984,10 @@ impl TriageFarm {
         notice
     }
 
-    fn restarted(self, scenario: impl FnOnce(&TriageFarm) -> Value) -> TriageFarm {
-        let scenario = scenario(&self);
-        let TriageFarm {
-            host,
-            data,
-            clone,
-            remote,
-        } = self;
-        drop(host);
-        let host = Host::start_with(data.path(), scenario);
-        TriageFarm {
-            host,
-            data,
-            clone,
-            remote,
-        }
+    fn restarted(mut self, scenario: Value) -> TriageFarm {
+        drop(self.host);
+        self.host = Host::start_with(self.data.path(), scenario);
+        self
     }
 }
 
@@ -6063,7 +6051,7 @@ async fn a_merge_is_raised_once_and_a_folder_deleted_by_hand_closes_its_notice()
     std::fs::remove_file(&notes).unwrap();
     let facts = merged(&farm.head_commit());
     farm.polled(&facts).await;
-    let farm = farm.restarted(|_| triage_scenario(facts.clone(), &[], json!({})));
+    let farm = farm.restarted(triage_scenario(facts.clone(), &[], json!({})));
     farm.polled(&facts).await;
     assert_eq!(farm.teardown_notice().await["id"], notice["id"]);
     assert!(farm.worktree().exists());
@@ -6078,7 +6066,8 @@ async fn a_merge_is_raised_once_and_a_folder_deleted_by_hand_closes_its_notice()
 async fn a_merge_first_seen_after_a_restart_still_tears_down() {
     let farm = TriageFarm::drafted(json!({})).await;
 
-    let farm = farm.restarted(|farm| triage_scenario(merged(&farm.head_commit()), &[], json!({})));
+    let scenario = triage_scenario(merged(&farm.head_commit()), &[], json!({}));
+    let farm = farm.restarted(scenario);
 
     wait_for(|| !farm.worktree().exists()).await;
     wait_for(|| !farm.has_branch(BRANCH)).await;
@@ -6087,17 +6076,12 @@ async fn a_merge_first_seen_after_a_restart_still_tears_down() {
 
 #[tokio::test]
 async fn a_work_item_that_ends_without_a_merge_keeps_its_worktree_and_says_so() {
-    let done = |mut facts: Value| {
+    let closed = |reason: &str| {
+        let mut facts = facts(&[], &["kurokeita"]);
         facts["state"] = "CLOSED".into();
-        facts["stateReason"] = "COMPLETED".into();
+        facts["stateReason"] = reason.into();
         facts
     };
-    let hidden = |mut facts: Value| {
-        facts["state"] = "CLOSED".into();
-        facts["stateReason"] = "NOT_PLANNED".into();
-        facts
-    };
-    let mine = || facts(&[], &["kurokeita"]);
     let mut half_merged = merged("0123456789012345678901234567890123456789");
     half_merged["closedByPullRequestsReferences"]["nodes"]
         .as_array_mut()
@@ -6105,7 +6089,7 @@ async fn a_work_item_that_ends_without_a_merge_keeps_its_worktree_and_says_so() 
         .push(
             json!({"isDraft": false, "state": "CLOSED", "url": IN_ANOTHER_REPO, "headRefOid": ""}),
         );
-    for ended in [done(mine()), hidden(mine()), half_merged] {
+    for ended in [closed("COMPLETED"), closed("NOT_PLANNED"), half_merged] {
         let farm = TriageFarm::drafted(json!({})).await;
         farm.show(ended.clone());
 
