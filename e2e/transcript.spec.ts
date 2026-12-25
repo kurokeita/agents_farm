@@ -16,6 +16,14 @@ const token = (text: string) => ({
 	type: "stream_event",
 	event: { type: "content_block_delta", delta: { type: "text_delta", text } },
 });
+const group = { model: "opus", effort: null };
+const settings = {
+	reviewerCount: 0,
+	browserChecks: false,
+	judging: group,
+	doing: group,
+	instructionFiles: [],
+};
 
 let host: Farm["host"];
 let post: Farm["post"];
@@ -95,14 +103,6 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await page.goto(host.base);
 	const seeds = page.locator(".toolbar").getByRole("button", { name: /Seed/ });
 	await expect(seeds).toHaveText(/1/);
-	const group = { model: "opus", effort: null };
-	const settings = {
-		reviewerCount: 0,
-		browserChecks: false,
-		judging: group,
-		doing: group,
-		instructionFiles: [],
-	};
 	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
 
 	const plot = page.getByRole("button", { name: /#7 Add a farewell/ });
@@ -197,3 +197,41 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await expect(page).toHaveURL(/\/projects\/1$/);
 	expect(external).toEqual([]);
 });
+
+for (const key of ["End", "Meta+ArrowDown"]) {
+	test(`${key} follows the live transcript again`, async ({ page }) => {
+		await page.goto(`${host.base}/projects/1/work-items/7`);
+		const pane = page.getByRole("dialog", { name: "Add a farewell" });
+		await expect(pane).toBeVisible();
+		expect(await post("/1/work-items/7/triage", settings)).toBe(200);
+		await pane.getByRole("tab", { name: "Transcript" }).click();
+		const log = pane.getByRole("log");
+		await expect(log).toContainText("growing line 5\n");
+		const height = () => log.evaluate((e) => e.scrollHeight);
+		const scrollUp = () =>
+			expect(async () => {
+				await log.evaluate((e) => e.scrollTo(0, 0));
+				await page.waitForTimeout(100);
+				expect(await fromEnd(log)).toBeGreaterThan(300);
+			}).toPass();
+
+		await scrollUp();
+		await log.focus();
+		await page.keyboard.press(key);
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+		const before = await height();
+		await expect.poll(height).toBeGreaterThan(before + 200);
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+		await page.keyboard.press("Home");
+		await page.waitForTimeout(30);
+		await page.keyboard.press(key);
+		await page.waitForTimeout(500);
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+		await scrollUp();
+		await page.keyboard.press(`Shift+${key}`);
+		await page.waitForTimeout(300);
+		expect(await log.evaluate((e) => e.scrollTop)).toBeLessThan(5);
+	});
+}
