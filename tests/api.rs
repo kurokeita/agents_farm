@@ -6886,3 +6886,116 @@ async fn a_teardown_skill_without_a_free_farmhand_waits_in_the_inbox() {
     );
     assert!(farm.worktree().exists());
 }
+
+/// The factory's tables from before ids were kept for good, with the columns in the order in which
+/// later versions added them. `port` and `place` are still missing.
+const OLD_TABLES: &str = "
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL,
+        work_item INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        state TEXT NOT NULL,
+        claimed INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX one_unfinished_run
+        ON runs (project_id, work_item) WHERE state NOT IN ('stopped', 'finished');
+    CREATE TABLE agents (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        pid INTEGER,
+        pid_started TEXT
+    );
+    CREATE INDEX agents_by_run ON agents (run_id);
+    CREATE TABLE projects (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        tracker TEXT NOT NULL,
+        tracker_url TEXT NOT NULL,
+        clone_path TEXT NOT NULL,
+        repo_url TEXT NOT NULL
+    );
+    ALTER TABLE agents ADD COLUMN farmhand INTEGER;
+    ALTER TABLE runs ADD COLUMN tracker_url TEXT;
+    ALTER TABLE agents ADD COLUMN asking INTEGER;
+    ALTER TABLE agents ADD COLUMN interrupted INTEGER;
+    ALTER TABLE agents ADD COLUMN unread_prompt TEXT;
+    ALTER TABLE runs ADD COLUMN branch TEXT;
+    ALTER TABLE runs ADD COLUMN settings TEXT;
+    ALTER TABLE runs ADD COLUMN planted INTEGER;
+    ALTER TABLE runs ADD COLUMN clone_path TEXT;
+    ALTER TABLE runs ADD COLUMN repo_url TEXT;
+    ALTER TABLE projects ADD COLUMN settings TEXT;
+    ALTER TABLE projects ADD COLUMN scope TEXT;
+    ALTER TABLE runs ADD COLUMN run_settings TEXT;
+    INSERT INTO projects VALUES
+        (2, 'Widgets', 'github', 'https://github.com/acme/widgets', '/w', 'https://github.com/acme/widgets', '{}', '{}'),
+        (5, 'Gadgets', 'github', 'https://github.com/acme/gadgets', '/g', 'https://github.com/acme/gadgets', NULL, NULL);
+    INSERT INTO runs VALUES
+        (3, 2, 41, 'triage', 'finished', 1, 'https://github.com/acme/widgets', NULL, '{}', 1, '/w', 'https://github.com/acme/widgets', '{}'),
+        (9, 5, 7, 'verify', 'stopped', 0, 'https://github.com/acme/gadgets', 'feat/7-x', '{}', 0, '/g', 'https://github.com/acme/gadgets', NULL);
+    INSERT INTO agents VALUES
+        (4, 3, 'triage', 'first', 11, 'monday', 3, NULL, NULL, NULL),
+        (12, 9, 'verify', 'second', NULL, NULL, NULL, 1, 1, 'Look.');";
+
+type Rows = Vec<Vec<(String, rusqlite::types::Value)>>;
+
+fn rows_of(db: &rusqlite::Connection, table: &str) -> Rows {
+    let sql = format!("SELECT * FROM {table} ORDER BY id");
+    let mut rows = db.prepare(&sql).unwrap();
+    let names: Vec<String> = rows.column_names().map(String::from).collect();
+    let row = |r: &rusqlite::Row| {
+        let named = names.iter().enumerate();
+        named.map(|(at, n)| Ok((n.clone(), r.get(at)?))).collect()
+    };
+    rows.query_map([], row)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_from_before_ids_were_kept_for_good_keeps_every_row_and_is_changed_once() {
+    const TABLES: [&str; 3] = ["projects", "runs", "agents"];
+    let data = tempfile::tempdir().unwrap();
+    let open = || rusqlite::Connection::open(data.path().join("agents_farm.sqlite")).unwrap();
+    open().execute_batch(OLD_TABLES).unwrap();
+    let before = TABLES.map(|table| rows_of(&open(), table));
+
+    let host = Host::start(data.path());
+    let snapshot = snapshot_until(&host, |_| true).await;
+    drop(host);
+
+    let names = snapshot["farm"]["projects"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|p| (&p["id"], &p["name"])).collect();
+    let [widgets, gadgets] = ["Widgets", "Gadgets"].map(Value::from);
+    assert_eq!(names, [(&2.into(), &widgets), (&5.into(), &gadgets)]);
+    assert_eq!(snapshot["farm"]["polls"]["5"]["runs"]["7"][0]["id"], 9);
+    for (table, before) in TABLES.into_iter().zip(before) {
+        let after = rows_of(&open(), table);
+        assert_eq!(after.len(), before.len());
+        for (after, before) in after.iter().zip(&before) {
+            assert_eq!(after[..before.len()], before[..], "{table}");
+        }
+    }
+
+    let version = || -> i64 {
+        let sql = "PRAGMA schema_version";
+        open().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let changed_once = version();
+    let indexes = "SELECT count(*) FROM sqlite_schema
+        WHERE name IN ('agents_by_run', 'one_unfinished_run_per_tracker')";
+    let indexes: i64 = open().query_row(indexes, [], |r| r.get(0)).unwrap();
+    assert_eq!(indexes, 2);
+    drop(Host::start(data.path()));
+    assert_eq!(version(), changed_once);
+
+    open().execute("DELETE FROM projects", []).unwrap();
+    let host = Host::start_with(data.path(), auth_scenario(0, 0));
+    let clone = clone_with_origin(Some("https://github.com/acme/widgets.git"));
+    let (_, added) = add_project(&host, clone.path(), "https://github.com/acme/widgets").await;
+    assert_eq!(added["project"]["id"], 6, "{added}");
+}

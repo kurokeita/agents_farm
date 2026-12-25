@@ -1625,6 +1625,8 @@ The SQLite file never holds:
 
 A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
 
+The id of a project, a run, an agent or an inbox entry is never used again, so nothing left over from a removed project can attach to a new one. These tables are `INTEGER PRIMARY KEY AUTOINCREMENT`. A file from before that is changed once, at startup, in one transaction that keeps every row and column.
+
 ### Run files
 
 - Run files are plain files in the data folder.

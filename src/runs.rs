@@ -35,7 +35,7 @@ pub mod teardown;
 
 pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS runs (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id INTEGER NOT NULL,
         work_item INTEGER NOT NULL,
         stage TEXT NOT NULL,
@@ -51,7 +51,7 @@ pub const TABLES: &str = "
         port INTEGER
     );
     CREATE TABLE IF NOT EXISTS agents (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id INTEGER NOT NULL,
         stage TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -62,8 +62,9 @@ pub const TABLES: &str = "
         interrupted INTEGER,
         unread_prompt TEXT,
         place INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
+    );";
+
+pub const AGENTS_BY_RUN: &str = "CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the
 /// URL it started under. Runs once every run has the column: a file from before it gets it late.

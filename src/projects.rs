@@ -60,7 +60,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
-        db: Connection,
+        mut db: Connection,
         data_dir: PathBuf,
         poll_interval: Duration,
         grace: Duration,
@@ -102,7 +102,7 @@ impl AppState {
         let _ = db.execute(place, []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 tracker TEXT NOT NULL,
                 tracker_url TEXT NOT NULL,
@@ -119,6 +119,9 @@ impl AppState {
             )",
         )
         .expect("create tables");
+        never_reuse_ids(&mut db).expect("rebuild the tables whose ids SQLite could reuse");
+        db.execute_batch(runs::AGENTS_BY_RUN)
+            .expect("index the agents");
         db.execute_batch(runs::RUNS_BY_TRACKER)
             .expect("tie runs to their tracker");
         db.execute(runs::PAUSED_HOLD_NO_FARMHAND, [])
@@ -272,6 +275,29 @@ impl AppState {
             scope,
         }
     }
+}
+
+/// For a file from before a project could be removed. Without AUTOINCREMENT a new project or run could
+/// get the id of a removed one, and with it a poll or a run folder that is left over. The rebuild
+/// drops the indexes of a table, so they are created after this.
+fn never_reuse_ids(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    for table in ["projects", "runs", "agents"] {
+        let schema = "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1";
+        let schema: String = tx.query_row(schema, [table], |r| r.get(0))?;
+        if schema.contains("AUTOINCREMENT") {
+            continue;
+        }
+        // The file's own schema, so every column is there and in the same order.
+        let schema = schema.replacen("PRIMARY KEY", "PRIMARY KEY AUTOINCREMENT", 1);
+        tx.execute_batch(&format!(
+            "ALTER TABLE {table} RENAME TO old_{table};
+            {schema};
+            INSERT INTO {table} SELECT * FROM old_{table};
+            DROP TABLE old_{table};"
+        ))?;
+    }
+    tx.commit()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
