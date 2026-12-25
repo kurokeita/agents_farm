@@ -60,7 +60,8 @@ pub const TABLES: &str = "
         interrupted INTEGER,
         unread_prompt TEXT,
         place INTEGER NOT NULL DEFAULT 0
-    );";
+    );
+    CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the
 /// URL it started under. Runs once every run has the column: a file from before it gets it late.
