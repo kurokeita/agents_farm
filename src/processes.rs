@@ -1,9 +1,10 @@
 use crate::projects::run_command;
 
-/// As `ps` words it. Empty when no such process is there.
+/// As `ps` words it, in UTC: the time zone can change before the next look. Empty when no such process
+/// is there.
 pub async fn start_time(pid: u32) -> String {
     let pid = pid.to_string();
-    let ps = ["LC_ALL=C", "ps", "-o", "lstart=", "-p", &pid];
+    let ps = ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", &pid];
     let started = run_command("env", &ps).await.unwrap_or_default();
     started.trim().to_string()
 }

@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::fs::{File, TryLockError};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,7 +44,7 @@ mod tracker_writes;
 mod transcript;
 mod work_items;
 use projects::AppState;
-use runs::teardown;
+use runs::{restart, teardown};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -86,8 +87,27 @@ impl Config {
     }
 }
 
-fn open_db(config: &Config) -> rusqlite::Connection {
+/// Holds the data folder until the file is closed: a second factory on it would take the agents of the
+/// first one for orphans and kill them.
+fn lock_data_dir(config: &Config) -> File {
     std::fs::create_dir_all(&config.data_dir).expect("create data folder");
+    let lock = File::create(config.data_dir.join("lock")).expect("open lock file");
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let folder = config.data_dir.display();
+            eprintln!(
+                "Another factory already runs on the data folder {folder}. Stop it, or set AGENTS_FARM_DATA_DIR to another folder"
+            );
+            std::process::exit(1);
+        }
+        // Not every file system has locks.
+        Err(TryLockError::Error(e)) => eprintln!("could not lock the data folder: {e}"),
+    }
+    lock
+}
+
+fn open_db(config: &Config) -> rusqlite::Connection {
     rusqlite::Connection::open(config.data_dir.join("agents_farm.sqlite"))
         .expect("open SQLite file")
 }
@@ -151,6 +171,7 @@ async fn local_names_only(request: Request, next: Next) -> Response {
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
+    let _lock = lock_data_dir(&config);
     let db = open_db(&config);
     // Absolute, since git and the agents run in other folders.
     let data_dir = config.data_dir.canonicalize().expect("find data folder");
@@ -162,7 +183,7 @@ async fn main() {
         config.grace,
         max_farmhands,
     );
-    teardown::end_left_over(&state).await;
+    restart::recover(&state).await;
     tokio::spawn(tracker_writes::watch(state.changes.clone()));
     let app = Router::new()
         .route(
@@ -217,6 +238,7 @@ async fn main() {
         .route("/api/runs/{id}/pause", post(runs::pause))
         .route("/api/runs/{id}/stop", post(runs::stop))
         .route("/api/runs/{id}/retry", post(runs::retry))
+        .route("/api/runs/{id}/continue", post(runs::retry))
         .route("/api/runs/{id}/setup", post(runs::set_up_again))
         .route("/api/runs/{id}/feedback", post(feedback::send))
         .route("/api/agents/{agent}/transcript", get(transcript::load))

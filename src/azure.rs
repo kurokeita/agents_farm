@@ -493,6 +493,16 @@ fn place(item: &WorkItem) -> Result<&Place, String> {
     item.place.as_ref().ok_or_else(unread)
 }
 
+/// The states that a run start takes the work item from and to. `None` when it stays in its own.
+pub fn start_move(item: &WorkItem, triages: bool) -> Result<Option<(String, String)>, String> {
+    let at = place(item)?;
+    if triages || at.category == Category::InProgress {
+        return Ok(None);
+    }
+    let to = first_state(at.first_in_progress.as_ref(), item, "In Progress")?;
+    Ok(Some((at.state.clone(), to.to_string())))
+}
+
 /// `read_any` reads a Hidden work item like any other.
 fn hides(item: &WorkItem) -> bool {
     let place = item.place.as_ref();
@@ -515,19 +525,13 @@ impl Board {
         written: &mut StartWrites,
     ) -> Result<(), String> {
         let mut item = item.clone();
-        let at = place(&item)?;
-        let moves_to = if triages || at.category == Category::InProgress {
-            None
-        } else {
-            let state = at.first_in_progress.as_ref();
-            Some(first_state(state, &item, "In Progress")?.to_string())
-        };
+        let moved = start_move(&item, triages)?;
         let claims = item.owner == Owner::Unassigned;
         let mut changes = vec![];
         if claims {
             changes.extend(["--assigned-to", "me"]);
         }
-        if let Some(state) = &moves_to {
+        if let Some((_, state)) = &moved {
             changes.extend(["--state", state]);
         }
         let number = item.number.to_string();
@@ -537,7 +541,7 @@ impl Board {
         // `undo_start` looks at the work item to see.
         if !changes.is_empty() {
             written.claimed = claims;
-            written.moved = moves_to.clone();
+            written.moved = moved.clone();
             match self.write::<Updated>(&args, None).await? {
                 Some(updated) => {
                     // Someone may have added a tag since the read.
@@ -549,40 +553,44 @@ impl Board {
                 None => *written = StartWrites::default(),
             }
         }
-        if !item.ready_tags().is_empty() {
+        let ready_tags = item.ready_tags().into_iter().map(String::from).collect();
+        written.untagged = ready_tags;
+        if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
                 let fits = !hides(item) && item.can_start(triages);
                 fits.then(|| vec![without_ready_tags(item)])
             };
-            written.untagged = true;
-            written.untagged = self.patch(item, untag).await?;
+            if !self.patch(item, untag).await? {
+                written.untagged.clear();
+            }
         }
         Ok(())
     }
 
-    /// `item` is the work item from before the writes.
-    pub async fn undo_start(&self, item: &WorkItem, written: &StartWrites) -> Result<(), String> {
-        if !(written.claimed || written.moved.is_some() || written.untagged) {
+    pub async fn undo_start(&self, number: i64, written: &StartWrites) -> Result<(), String> {
+        if !(written.claimed || written.moved.is_some() || !written.untagged.is_empty()) {
             return Ok(());
         }
-        let before = place(item)?;
         let undo = |now: &WorkItem, state_too: bool| {
             let mut changes = vec![];
             if written.claimed && now.owner == Owner::Mine {
                 changes.push(set("System.AssignedTo", ""));
             }
-            if state_too && written.moved.as_ref() == Some(&now.place.as_ref()?.state) {
-                changes.push(set("System.State", &before.state));
+            if let Some((from, to)) = &written.moved
+                && state_too
+                && *to == now.place.as_ref()?.state
+            {
+                changes.push(set("System.State", from));
             }
-            let mut lost = item.ready_tags();
-            lost.retain(|tag| !now.has_label(tag));
-            if written.untagged && !lost.is_empty() {
+            let lost = written.untagged.iter().filter(|tag| !now.has_label(tag));
+            let lost: Vec<_> = lost.map(String::as_str).collect();
+            if !lost.is_empty() {
                 let tags = now.labels.iter().map(String::as_str);
                 changes.push(set_tags(tags.chain(lost)));
             }
             Some(changes)
         };
-        let Some(now) = self.read_any(item.number).await? else {
+        let Some(now) = self.read_any(number).await? else {
             return Ok(());
         };
         let undone = self.patch(now.clone(), |now| undo(now, true)).await;
