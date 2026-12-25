@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
+import { SendButton } from "./CommandButton";
 import { freeFarmhands } from "./farmhands";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { type RunSettings, type StartCommand, useFarm } from "./store";
@@ -121,12 +122,12 @@ export function RunSettingsDialog({
 						<Button className="pixel-button" onClick={onClose}>
 							Cancel
 						</Button>
-						<Button
+						<SendButton
 							className="pixel-button go"
 							onClick={() => onStart(command, settings)}
 						>
 							Start run
-						</Button>
+						</SendButton>
 					</div>
 				</Dialog.Popup>
 			</Dialog.Portal>

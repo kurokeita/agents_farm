@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState } from "react";
+import { SendButton } from "./CommandButton";
 import { passFocusOn } from "./focus";
 import { type MoveAction, useFarm, type WorkItem } from "./store";
 
@@ -144,7 +145,7 @@ export function MoveMenu({
 								>
 									Cancel
 								</Button>
-								<Button
+								<SendButton
 									className="pixel-button go"
 									onClick={() => {
 										setAsking(undefined);
@@ -152,7 +153,7 @@ export function MoveMenu({
 									}}
 								>
 									{LABELS[asking]}
-								</Button>
+								</SendButton>
 							</div>
 						</Dialog.Popup>
 					</Dialog.Portal>

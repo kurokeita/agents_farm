@@ -1513,6 +1513,18 @@ test("a running run offers Pause and Stop", async () => {
 	]);
 });
 
+test("a double click on Resume does not press the Pause that takes its place", async () => {
+	show(item(), { run: pausedByDev });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	fireEvent.click(bar.getByRole("button", { name: "Resume" }), { detail: 1 });
+	await act(async () => {});
+	becomes("running");
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }), { detail: 2 });
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/retry", {}]]);
+});
+
 test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {
 	show(item(), { run: pausedByDev });
 	openTranscriptTab();

@@ -1,4 +1,3 @@
-import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import {
 	type Dispatch,
@@ -7,6 +6,7 @@ import {
 	useId,
 	useState,
 } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { type Run, sendFeedback } from "./store";
@@ -78,24 +78,24 @@ export function FeedbackBox({
 						/>
 					</Field.Root>
 					<div className="pane-actions">
-						<Button
+						<SendButton
 							type="submit"
 							className="pixel-button tiny"
 							disabled={blocked}
 							focusableWhenDisabled
 						>
 							Send
-						</Button>
+						</SendButton>
 						{state === "running" && (
 							<span ref={passFocusOn}>
-								<Button
+								<SendButton
 									className="pixel-button tiny"
 									disabled={blocked}
 									focusableWhenDisabled
 									onClick={() => send(true)}
 								>
 									Interrupt now
-								</Button>
+								</SendButton>
 							</span>
 						)}
 					</div>

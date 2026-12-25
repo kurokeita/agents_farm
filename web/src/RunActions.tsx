@@ -1,6 +1,6 @@
-import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import { useState } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { commandRun, type RunCommand } from "./store";
@@ -46,7 +46,7 @@ export function RunActions({
 		<>
 			<div key={actions.join()} ref={passFocusOn} className="pane-actions">
 				{actions.map((command) => (
-					<Button
+					<SendButton
 						key={command}
 						className={`pixel-button tiny ${command === "stop" ? "bad" : ""}`}
 						disabled={busy}
@@ -54,7 +54,7 @@ export function RunActions({
 						onClick={() => send(command)}
 					>
 						{labels[command]}
-					</Button>
+					</SendButton>
 				))}
 			</div>
 			{onNote && actions.includes("retry") && (
