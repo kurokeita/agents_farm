@@ -822,13 +822,21 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 ### Stage end
 
-- A `result` ends the stage only when no question is pending and the agent has read every feedback message the host sent. Otherwise the host waits for the next `result`.
+- A `result` ends the stage only when no question is pending, the agent has read every feedback message the host sent, and no task that an interrupt moved to the background still runs. Otherwise the host waits for the next `result`.
 - The echo of a message is the sign that the agent has read it. A count of messages against results does not work: a message read at a tool boundary gets no `result` of its own.
-- The host then closes stdin and the process exits.
-- Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits. A command that priority now moved to the background still finishes, and gets a turn with a `result` of its own.
-- The last `result` with an outcome is the stage's. One without an outcome, such as the empty one of a canceled question, never replaces one that has it. An error counts only when it ends the stage. An outcome from before the agent got to unread feedback counts only once the turn for that feedback ends: a Pause or a crash in that turn drops it.
+- When a task that an interrupt moved to the background ends, the agent gets another turn. Stdin is still open then, so the agent can ask a question, read feedback and be paused in that turn.
+- The host does not wait for a task that the agent started in the background itself, such as a dev server, or for a command that its timeout moved there. The one exception is a timeout that falls between a message with priority now and its echo: the events do not tell it apart from the interrupt, so the host waits.
+- The host does not wait after a turn that fails, for example at a usage limit. The stage fails at once.
+- The host tells the two apart by two `system` events that the CLI sends between a message with priority now and its echo. `background_tasks_changed` lists every task in the background by `task_id`. `task_updated` with `is_backgrounded` set to true in its `patch` names a task that the agent was waiting for until then. A later list without the task means that it has ended.
+- Without these events the stage ends at the `result`, as if no task ran.
+- There is no time limit on the wait. If the task never ends, the stage ends when the agent stops the task, or by the dev's Pause or Stop.
+- At the `result` that ends the stage, the host closes stdin and the process exits.
+- Closing stdin never cuts a turn short. An agent whose stdin closes mid-turn finishes its turn and then exits. A command that is still in the background then finishes too, and gets a turn with a `result` of its own.
+- The last `result` with an outcome is the stage's. One without an outcome, such as the empty one of a canceled question, never replaces one that has it. An error counts only when it ends the stage. An outcome from before the agent got to unread feedback counts only once the turn for that feedback ends: a Pause or a crash in that turn drops it. The same holds for an outcome from before an interrupted task ended.
 
 **Unverified:** this was tested with one run on a small model. Other models were not tested, and a graceful CLI exit was not followed to the end: the CLI was still alive 4 seconds after stdin closed.
+
+**Unverified:** the two events have no public specification. They were seen on CLI 2.1.357 for a Bash command that an interrupt moved, but not for a subagent, for a task that the agent started in the background itself or for a command that its timeout moved. It was also not seen what the CLI does when the interrupted command ends while the agent is in another turn, such as the one that answers the feedback. If the CLI gives that end a turn of its own, stdin is closed in it, and a question is lost.
 
 ### Outcome file
 
@@ -2294,6 +2302,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | The control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification. | Agent runner |
 | Closing stdin never cuts a turn short, and a graceful CLI exit runs to its end. | Agent runner, Pipeline |
 | The `priority`, `uuid` and `origin` of a user message have no public specification, and a CLI older than 2.1.286 interrupts the turn on priority now. | Agent runner |
+| The `background_tasks_changed` and `task_updated` events have no public specification, and they tell a task that an interrupt moved to the background from every other one. | Agent runner |
 | Whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command. | Pipeline |
 | A resumed agent reliably asks a typed question again. | Agent runner, Run lifecycle |
 | `--session-id` combined with `--resume`. | Agent runner |

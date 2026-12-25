@@ -118,6 +118,17 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await page.keyboard.press("Enter");
 	const log = pane.getByRole("log");
 	await expect(log).toContainText("growing line 5\n");
+	// The box shrinks in the frame in which the message grows. It waits for a late line, since the
+	// scroll to the end that opening the tab started goes on for up to 5 s and hides a lost end.
+	await log.evaluate((log: HTMLElement) => {
+		const growth = new MutationObserver(() => {
+			if (!log.textContent?.includes("growing line 235\n")) return;
+			growth.disconnect();
+			log.style.flex = `0 0 ${log.offsetHeight - 40}px`;
+		});
+		const all = { subtree: true, childList: true, characterData: true };
+		growth.observe(log, all);
+	});
 	const heights: number[] = [];
 	for (let sample = 0; sample < 12; sample++) {
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
@@ -126,6 +137,9 @@ test("the live transcript stays pinned to its end while the last message grows",
 	}
 	expect(heights[11]).toBeGreaterThan(heights[0] + 200);
 	await expect(log).toContainText("growing line 249", { timeout: 15_000 });
+	await expect(log).toHaveAttribute("style", /flex/);
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	await log.evaluate((log) => log.removeAttribute("style"));
 	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
 	const height = () => log.evaluate((e) => e.clientHeight);

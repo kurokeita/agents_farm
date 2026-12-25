@@ -43,6 +43,8 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	const picker = page.getByRole("dialog", { name: "Choose clone folder" });
 	await picker.getByRole("button", { name: "clone" }).press("Enter");
 	await expect(picker.getByText(/\/clone$/)).toBeVisible();
+	// The opened folder's button is gone, and Base UI takes the focus once more in the next frame.
+	await page.evaluate(() => new Promise(requestAnimationFrame));
 	await picker
 		.getByRole("button", { name: "Choose this folder" })
 		.press("Enter");
