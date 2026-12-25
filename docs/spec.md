@@ -428,6 +428,7 @@ Side effects the factory must expect:
 - `gh label create "<name>"` creates a label and fails when it exists. With `--force` it changes the color and description of an existing one, so the host never uses that.
 - Adding a label that the repo lacks fails. `gh issue edit` sends the added labels, the removed labels and the assignees as separate API calls at the same time, so with several flags it can half succeed. Both were read in the source of `gh` 2.108.0 on 2026-12-23. The host therefore gives each `gh issue edit` one flag.
 - The factory creates a triage label the repo lacks the first time a command sets it, then sets it. Nobody creates the labels ahead of time.
+- A write that fails can have gone through. So when a run start fails, the host takes back the failed write too: it unassigns the dev and adds the ready tags again. `gh` does not refuse to remove an assignee who is not there or to add a label that is already there, read in the same source on 2026-12-26. **Unverified:** that GitHub itself accepts both.
 - There is no atomic claim. GitHub has no compare-and-set for assignees or labels, and conditional requests are not supported for writes.
 - GitHub asks for at least one second between mutating requests.
 
@@ -830,6 +831,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A `result` event ends each turn. It carries a `subtype`, cost, usage and `session_id`.
 - Other events arrive too, such as API retries, compaction boundaries, hook lifecycle events, task notifications and rate-limit events.
 - The parser ignores unknown message types.
+- The CLI can cut a text in the middle of an emoji, which leaves half of a surrogate pair in the line, such as `\ud83c`. The parser reads each such half as U+FFFD and keeps the rest of the line. The stream log keeps the line as it came.
 - A message can follow a `result` and start another turn, so one process can emit several `result` events.
 - A feedback message sent with priority now yields extra `result` events, one of them with empty text.
 - A crash can end with no `result`, or with one whose cost fields are zero.
@@ -1454,7 +1456,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **A Question that was open:** its inbox entry is closed as lost and the run comes up paused. Retry stage resumes that agent's session, as above.
 - **Setup that was in flight:** the app may have died with it. The run comes up paused, and Retry stage reruns setup.
 - **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A run that had already started takes its place at once. A waiting Plant does so after a good poll of its project, since a start before the network is up would fail and end it. The Plants keep their order: they wait until each project that has one was polled once, and only those of a project whose poll failed come later. The dev can un-plant all that time.
-- **A waiting Plant that was cut off in the middle of its start:** when its turn comes, the host first takes back what that start left, and then starts it afresh. It takes back the worktree, the branch if the start made it, the claim, the removed ready tags and the Azure DevOps state, on the tracker that the run was planted on. An un-plant takes back the same. When the tracker refuses, the "not started" Notice says so, and an un-plant answers with the error and leaves the run waiting.
+- **A Plant that was cut off in the middle of its start,** whether it had to wait for a farmhand or got one at once: the host stores every Plant as waiting before its first write, so the restart finds it in the waiting line. When its turn comes, the host first takes back what that start left, and then starts it afresh. It takes back the worktree, the branch if the start made it, the claim, the removed ready tags and the Azure DevOps state, on the tracker that the run was planted on. An un-plant takes back the same. When the tracker refuses, the "not started" Notice says so, and an un-plant answers with the error and leaves the run waiting.
+- **A limit of that:** a `gh` or `az` call can outlive a factory that was killed. When its write reaches the tracker only after the host took the start back, that write stays.
 - **A clicked Tear down that waited for a farmhand:** the restart drops it and deletes nothing. The teardown Notice says that it was dropped and offers Tear down.
 - **A merge first seen after a restart:** the clean teardown still runs unasked. So does an unasked teardown that waited for a farmhand at the restart.
 - What the factory stores to make this possible is in Backend.
@@ -1810,6 +1813,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Removing a project stops its polling. A poll that was reading at that moment stores nothing and raises no Notice.
 - On GitHub the work items of a poll are one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
+- Every `gh` and `az` call of the host has 60 seconds to answer, in a poll and everywhere else. After that the host kills it with its child processes, and the call fails with an error that names the CLI and the limit. A write that was killed can still have reached the tracker. The one call without a limit is `gh pr comment --attach`, since the upload of a clip can take minutes. The same goes for `curl` on Azure DevOps.
 - The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - The host sends a fresh snapshot only when a poll changes the work items or the status.
 
@@ -1845,6 +1849,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
+| Time limit of a `gh` or `az` call | 60 seconds | Tests reach the limit without waiting 60 seconds. A dev with a very large tracker allows a longer read. |
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 

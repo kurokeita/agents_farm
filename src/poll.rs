@@ -12,7 +12,9 @@ use tokio::sync::Notify;
 
 use crate::azure::{Board, Scope, start_move};
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse, run_with_input};
+use crate::projects::{
+    AppState, Failure, Project, gh, host_and_path, refuse, run_command, run_tracker,
+};
 use crate::runs::ListedRun;
 use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
@@ -610,16 +612,19 @@ impl Repo {
         issue_comments(&out).map_err(|e| format!("unexpected comments output: {e}"))
     }
 
+    /// Each write counts before its answer: one that fails can have gone through all the same.
     async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {
         if item.owner == Owner::Unassigned {
             let claim = ["--add-assignee", "@me"];
+            written.claimed = true;
             written.claimed = self.edit(item.number, &claim).await?;
         }
         let ready_tags = item.ready_tags();
         if !ready_tags.is_empty() {
             let untag = ["--remove-label", &ready_tags.join(",")];
-            if self.edit(item.number, &untag).await? {
-                written.untagged = ready_tags.into_iter().map(String::from).collect();
+            written.untagged = ready_tags.into_iter().map(String::from).collect();
+            if !self.edit(item.number, &untag).await? {
+                written.untagged.clear();
             }
         }
         Ok(())
@@ -666,7 +671,8 @@ impl Repo {
         let clip = clip.display().to_string();
         let mut args = vec!["pr", "comment", &number, "--repo", &repo];
         args.extend(["--body", text, "--attach", &clip]);
-        write(&args).await.map(drop)
+        // Not through `gh()`, since an upload can take longer than its time limit.
+        write_by(&args, run_command("gh", &args)).await.map(drop)
     }
 }
 
@@ -680,15 +686,22 @@ pub async fn reply(thread: &str, text: &str) -> Result<bool, String> {
     let args = [
         "api", "graphql", "-f", &query, "-f", &thread, "-F", "body=@-",
     ];
-    run_with_input("gh", &args, text).await.map(|_| true)
+    run_tracker("gh", &args, text).await.map(|_| true)
 }
 
 /// `false` when tracker writes are off, so nothing was written.
 pub async fn write(args: &[&str]) -> Result<bool, String> {
+    write_by(args, gh(args)).await
+}
+
+async fn write_by(
+    args: &[&str],
+    call: impl Future<Output = Result<String, String>>,
+) -> Result<bool, String> {
     if !tracker_writes::allow(&format!("gh {}", args.join(" "))) {
         return Ok(false);
     }
-    let written = gh(args).await.map(|_| true);
+    let written = call.await.map(|_| true);
     // GitHub asks for at least one second between mutating requests.
     tokio::time::sleep(Duration::from_secs(1)).await;
     written
