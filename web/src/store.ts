@@ -87,6 +87,8 @@ export type Unsaved = {
 	commits: string[];
 };
 
+export type TranscriptSize = { runs: number; bytes: number };
+
 export type WorkItem = {
 	number: number;
 	title: string;
@@ -122,6 +124,8 @@ export type Poll = {
 	runs: Record<string, Run[]>;
 	/** The work items that have a worktree of a working run. */
 	worktrees: Record<string, { tearingDown: boolean }>;
+	/** Why the project cannot be removed yet, one line each. */
+	removalBlockers: string[];
 };
 
 export type BusyFarmhand = {
@@ -282,7 +286,12 @@ export type MoveAction =
 export async function postCommand(
 	projectId: number | undefined,
 	number: number,
-	command: StartCommand | "refresh" | "move" | "teardown",
+	command:
+		| StartCommand
+		| "refresh"
+		| "move"
+		| "teardown"
+		| "delete-transcripts",
 	data: RunSettings | { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;

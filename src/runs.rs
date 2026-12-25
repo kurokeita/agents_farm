@@ -110,12 +110,16 @@ pub struct Chore {
 }
 
 impl Chore {
-    fn in_the_way(self) -> Failure {
-        let doing = if self.stage == Stage::Teardown {
+    pub fn doing(self) -> &'static str {
+        if self.stage == Stage::Teardown {
             "torn down"
         } else {
             "set up again"
-        };
+        }
+    }
+
+    fn in_the_way(self) -> Failure {
+        let doing = self.doing();
         let message =
             format!("The worktree of this work item is being {doing}. Wait for it to end");
         refuse(StatusCode::CONFLICT, message)
@@ -316,6 +320,7 @@ impl AppState {
         };
         let planted = !has_plot(&self.polls.lock().unwrap());
         let mut planting = self.planting.lock().unwrap();
+        self.check_not_removing(project_id)?;
         let chores = self.chores.lock().unwrap();
         if let Some(chore) = chores.get(&(project_id, number)) {
             return Err(chore.in_the_way());
@@ -369,6 +374,7 @@ impl AppState {
         let of = (run.project.id, run.number);
         let planting = self.planting.lock().unwrap();
         let mut chores = self.chores.lock().unwrap();
+        self.check_not_removing(run.project.id)?;
         if let Some(chore) = chores.get(&of) {
             return Err(chore.in_the_way());
         }
@@ -545,6 +551,19 @@ impl AppState {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()
+    }
+
+    /// Every agent with its run, which is never without one. A `number` narrows them to that work item.
+    pub fn agents_of(&self, project_id: i64, number: Option<i64>) -> Vec<(i64, i64)> {
+        self.rows(
+            &format!(
+                "SELECT r.id, a.id FROM runs r JOIN agents a ON a.run_id = r.id
+                 WHERE r.project_id = ?1
+                    AND (?2 IS NULL OR r.work_item = ?2 AND r.{OF_ITS_TRACKER})"
+            ),
+            params![project_id, number],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// The agents that worked at the same place of the run's stage before this one, the oldest first.

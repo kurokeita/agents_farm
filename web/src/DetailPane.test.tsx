@@ -56,6 +56,7 @@ function show(
 		plots: workItem?.state === "triaging" ? [7] : [null],
 		runs: run ? { "7": [run, ...older] } : {},
 		worktrees: {},
+		removalBlockers: [],
 	};
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -71,12 +72,15 @@ function show(
 	render(<App reconnect={() => {}} />);
 }
 
+const focused = () => document.activeElement as HTMLElement;
 const pane = () => screen.getByRole("dialog", { name: "Add a farewell" });
 const openTranscriptTab = () =>
 	fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
 
-let loaded: () => Response | Promise<Response>;
-const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => loaded());
+let loaded: (url: string) => Response | Promise<Response>;
+const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+	loaded(url),
+);
 const transcriptOf = (
 	events: LoggedEvent[],
 	lastEventAt = Date.now(),
@@ -630,6 +634,79 @@ test("Tear down waits for an unfinished run and for a teardown under way", () =>
 	openTranscriptTab();
 	expect(screen.getByRole("button", { name: "teardown" })).toBeVisible();
 	expect(screen.queryByRole("textbox", { name: "Feedback" })).toBeNull();
+});
+
+const DELETE_TRANSCRIPTS = "Delete transcripts";
+const deleteTranscripts = () =>
+	screen.getByRole("button", { name: DELETE_TRANSCRIPTS });
+const confirmDelete = () =>
+	screen.findByRole("dialog", { name: "Delete the transcripts of #7?" });
+
+test("Delete transcripts names the runs and megabytes first, and the pane then says they are deleted", async () => {
+	const older: Run = { ...running, id: 2, state: "stopped" };
+	show(item({ state: "done" }), {
+		run: { ...running, state: "finished" },
+		older: [older],
+	});
+	openTranscriptTab();
+	await screen.findByRole("log");
+	let gone = false;
+	loaded = (url) => {
+		if (url.endsWith("/delete-transcripts")) gone = true;
+		else if (url.startsWith("/api/agents/") && gone)
+			return Response.json({ error: "transcript deleted" }, { status: 410 });
+		return Response.json({ runs: 2, bytes: 3_449_000 });
+	};
+	deleteTranscripts().focus();
+	fireEvent.click(deleteTranscripts());
+
+	const confirm = await confirmDelete();
+	expect(
+		await within(confirm).findByText("2 runs, 3.4 MB of transcripts"),
+	).toBeVisible();
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(confirm).not.toBeInTheDocument());
+	await waitFor(() => expect(deleteTranscripts()).toHaveFocus());
+	expect(pane()).toBeVisible();
+	expect(posted()).toEqual([]);
+
+	fireEvent.click(deleteTranscripts());
+	const again = within(await confirmDelete());
+	await again.findByText("2 runs, 3.4 MB of transcripts");
+	fireEvent.click(again.getByRole("button", { name: "Delete" }));
+	expect(await screen.findByText("transcript deleted")).toBeVisible();
+	expect(posted()).toEqual([
+		["/api/projects/1/work-items/7/delete-transcripts", {}],
+	]);
+	expect(
+		screen.getAllByRole("button", { name: /FINISHED|STOPPED/ }),
+	).toHaveLength(2);
+});
+
+test("Delete transcripts waits for every run, and shows why the factory refused", async () => {
+	show(item(), {
+		run: { ...running, state: "stopped" },
+		older: [{ ...running, id: 2, state: "paused" }],
+	});
+	openTranscriptTab();
+	expect(deleteTranscripts()).toHaveAttribute("aria-disabled", "true");
+	pollBrings({ runs: { "7": [{ ...running, state: "stopped" }] } });
+	loaded = () => Response.json({ error: "being set up" }, { status: 409 });
+	fireEvent.click(deleteTranscripts());
+	const confirm = within(await confirmDelete());
+	expect(await confirm.findByRole("alert")).toHaveTextContent("being set up");
+	fireEvent.click(confirm.getByRole("button", { name: "Delete" }));
+	await waitFor(() => expect(screen.queryAllByRole("dialog")).toHaveLength(1));
+	expect(await screen.findByRole("alert")).toHaveTextContent("being set up");
+
+	fireEvent.click(deleteTranscripts());
+	await confirmDelete();
+	becomes("running");
+	expect(screen.queryAllByRole("dialog")).toHaveLength(1);
+
+	pollBrings({ runs: {} });
+	expect(screen.queryByRole("button", { name: DELETE_TRANSCRIPTS })).toBeNull();
 });
 
 test("a stage's chip shows its transcript until the current stage's chip follows the run again", async () => {

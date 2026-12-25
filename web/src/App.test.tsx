@@ -562,6 +562,163 @@ test("the dialog moves focus inside, closes on Escape and gives focus back", asy
 	await waitFor(() => expect(plus).toHaveFocus());
 });
 
+const removeProject = () =>
+	screen.queryByRole("button", { name: "Remove project" });
+const confirmRemoval = () =>
+	screen.findByRole("dialog", { name: "Remove Widgets?" });
+
+const blockRemoval = (...removalBlockers: string[]) =>
+	act(() =>
+		useFarm.setState((s) => {
+			const poll: Poll = {
+				status: "ok",
+				workItems: [],
+				plots: [null],
+				runs: {},
+				worktrees: {},
+				removalBlockers,
+			};
+			return { farm: { ...s.farm, polls: { "1": poll } } };
+		}),
+	);
+
+const snapshotBringsOnly = (...left: Project[]) =>
+	act(() =>
+		useFarm.setState((s) => ({
+			farm: { ...s.farm, projects: left, polls: {} },
+		})),
+	);
+
+/** The gear is where the focus was before the dialog, as after a click in a browser. */
+function editWidgets(...others: Project[]) {
+	showProjects("/projects/1", widgets, ...others);
+	const gear = screen.getByRole("button", { name: "Edit project" });
+	gear.focus();
+	fireEvent.click(gear);
+}
+
+test("Remove is offered for a project that is edited, never for a new one", () => {
+	showProjects("/projects/1", widgets);
+	fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+	expect(removeProject()).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(removeProject()).toBeVisible();
+});
+
+test("Remove is disabled and says why while the factory names a blocker", async () => {
+	stubFetch(200, { runs: 1, bytes: 0 });
+	editWidgets();
+	blockRemoval("#41 has an unfinished run", "#7 still has a worktree in /w");
+	expect(removeProject()).toHaveAttribute("aria-disabled", "true");
+	expect(removeProject()).toHaveAccessibleDescription(
+		/#41 has an unfinished run.*#7 still has a worktree in \/w/,
+	);
+	fireEvent.click(removeProject() as HTMLElement);
+	expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+	blockRemoval();
+	expect(removeProject()).not.toHaveAccessibleDescription();
+	fireEvent.click(removeProject() as HTMLElement);
+	await confirmRemoval();
+	blockRemoval("#41 has an unfinished run");
+	expect(screen.getAllByRole("dialog")).toHaveLength(1);
+});
+
+test("the confirm names the project, its runs and their size, and Cancel or Escape changes nothing", async () => {
+	const fetchMock = stubFetch(200, { runs: 12, bytes: 48_200_000 });
+	editWidgets();
+	fill("Name", "Typed");
+	for (const leave of ["Cancel", "Escape"]) {
+		removeProject()?.focus();
+		fireEvent.click(removeProject() as HTMLElement);
+		const confirm = await confirmRemoval();
+		await within(confirm).findByText("12 runs, 48.2 MB of transcripts");
+		const buttons = within(confirm).getAllByRole("button");
+		expect(buttons.map((b) => b.textContent)).toEqual(["Cancel", "Remove"]);
+		await waitFor(() => expect(confirm).toContainElement(focused()));
+
+		if (leave === "Cancel") fireEvent.click(buttons[0]);
+		else fireEvent.keyDown(focused(), { key: "Escape" });
+		await waitFor(() => expect(confirm).not.toBeInTheDocument());
+		await waitFor(() => expect(removeProject()).toHaveFocus());
+		expect(screen.getByLabelText("Name")).toHaveValue("Typed");
+	}
+	const urls = fetchMock.mock.calls.map(([url]) => url);
+	expect(new Set(urls)).toEqual(new Set(["/api/projects/1/transcripts"]));
+});
+
+async function confirmsRemoval() {
+	fireEvent.click(removeProject() as HTMLElement);
+	const confirm = within(await confirmRemoval());
+	await confirm.findByText(/of transcripts/);
+	fireEvent.click(confirm.getByRole("button", { name: "Remove" }));
+}
+
+test("after a removal the first project left shows, and the focus stays on the page", async () => {
+	const fetchMock = stubFetch(200, { runs: 0, bytes: 0 });
+	editWidgets(gadgets);
+	await confirmsRemoval();
+	snapshotBringsOnly(gadgets);
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1/remove")).toEqual({
+		method: "POST",
+		body: {},
+	});
+	expect(location.pathname).toBe("/projects/2");
+	expect(screen.getByRole("tab", { name: "Gadgets" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await waitFor(() =>
+		expect(screen.getByRole("button", { name: "Edit project" })).toHaveFocus(),
+	);
+});
+
+test("after the last project is removed the empty add-project dialog of a first start shows", async () => {
+	stubFetch(200, { runs: 0, bytes: 0 });
+	editWidgets();
+	await confirmsRemoval();
+	snapshotBringsOnly();
+
+	const dialog = await screen.findByRole("dialog", { name: "Add project" });
+	expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+	expect(screen.getByLabelText("Name")).toHaveValue("");
+	expect(removeProject()).toBeNull();
+	await waitFor(() => expect(dialog).toContainElement(focused()));
+});
+
+test("a refused removal keeps the dialog and says why", async () => {
+	const fetchMock = stubFetch(200, { runs: 0, bytes: 0 });
+	editWidgets();
+	fireEvent.click(removeProject() as HTMLElement);
+	const confirm = within(await confirmRemoval());
+	await confirm.findByText(/of transcripts/);
+	fetchMock.mockImplementation(async () =>
+		Response.json({ error: "#41 is being moved" }, { status: 409 }),
+	);
+	fireEvent.click(confirm.getByRole("button", { name: "Remove" }));
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"#41 is being moved",
+	);
+	expect(screen.getByRole("dialog", { name: "Edit project" })).toBeVisible();
+});
+
+test("a removal in another tab closes the project's open Edit dialog", () => {
+	editWidgets(gadgets);
+	snapshotBringsOnly(gadgets);
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a removal in another tab closes the project's open detail pane", () => {
+	showProjects("/projects/1/work-items/7", widgets, gadgets);
+	expect(screen.getByRole("dialog", { name: "#7" })).toBeVisible();
+	snapshotBringsOnly(gadgets);
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(location.pathname).toBe("/projects/2");
+});
+
 function workItem(
 	number: number,
 	state: WorkItem["state"],
@@ -585,7 +742,16 @@ function polled(
 		farm: {
 			farmhands,
 			projects: [widgets],
-			polls: { "1": { status, workItems, plots, runs: {}, worktrees: {} } },
+			polls: {
+				"1": {
+					status,
+					workItems,
+					plots,
+					runs: {},
+					worktrees: {},
+					removalBlockers: [],
+				},
+			},
 		},
 		path: "/projects/1",
 	});
@@ -659,6 +825,7 @@ test.each([
 		plots: [40],
 		runs: {},
 		worktrees: {},
+		removalBlockers: [],
 	};
 	act(() =>
 		useFarm.setState({

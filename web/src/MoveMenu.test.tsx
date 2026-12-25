@@ -29,6 +29,7 @@ function brings(workItem: WorkItem) {
 					plots: [null],
 					runs: {},
 					worktrees: {},
+					removalBlockers: [],
 				},
 			},
 		},

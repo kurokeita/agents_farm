@@ -78,13 +78,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		const project = active ? ` ● ${active.name}` : "";
 		document.title = `${count}${tabTitlePrefix}${project}`;
 	}, [inbox.length, tabTitlePrefix, active]);
-	const [dialog, setDialog] = useState<"add" | "edit" | null>(null);
+	/** The id of the project that is edited, so its removal closes the dialog. */
+	const [dialog, setDialog] = useState<"add" | number | null>(null);
+	const edited = projects.find((p) => p.id === dialog);
 	// Live once is enough: a stream that drops must not close the dialog under the dev's typing.
 	const [wasLive, setWasLive] = useState(live);
 	if (live && !wasLive) setWasLive(true);
 	const pinnedInboxOpen = inboxPinned && wasLive && !pinnedClosed;
-	const open = dialog !== null || (wasLive && projects.length === 0);
-	const mode = dialog ?? "add";
+	const open =
+		dialog === "add" ||
+		edited !== undefined ||
+		(wasLive && projects.length === 0);
 	const counted = (label: string, belongs: (item: WorkItem) => boolean) =>
 		poll?.workItems ? `${label} · ${items.filter(belongs).length}` : label;
 	const seedsLabel = counted("Seed bag", isSeed);
@@ -118,7 +122,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					<Button
 						className="pixel-button"
 						aria-label="Edit project"
-						onClick={() => setDialog("edit")}
+						onClick={() => setDialog(active.id)}
 					>
 						⚙
 					</Button>
@@ -280,11 +284,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				/>
 			)}
 			<ProjectDialog
-				key={mode === "edit" ? `edit-${active?.id}` : "add"}
+				key={edited?.id ?? "add"}
 				open={open}
-				project={mode === "edit" ? active : undefined}
+				project={edited}
 				onClose={() => setDialog(null)}
-				onWarned={() => setDialog(mode)}
+				onWarned={() => setDialog(edited?.id ?? "add")}
 			/>
 		</>
 	);

@@ -1,7 +1,7 @@
 //! The end of a work item's worktree: unasked once its pull requests are merged, or on the dev's
 //! click.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-use super::{Chore, Halt, OF_ITS_TRACKER, Run, git, is_worktree, run_chore, worktree_of};
+use super::{Chore, Halt, OF_ITS_TRACKER, Planting, Run, git, is_worktree, run_chore, worktree_of};
 use crate::inbox;
 use crate::poll;
 use crate::processes::kill_tree;
@@ -145,11 +145,19 @@ impl AppState {
         self.rows(last, [run], |r| r.get(0)).first() == Some(&true)
     }
 
-    /// Keeps every run and every other chore away from the worktree until `end_chore`.
-    fn claim_worktree(&self, run: &Run) -> Result<(), Failure> {
-        let (project, number) = (run.project.id, run.number);
+    pub fn check_idle(&self, project: i64, number: i64) -> Result<(), Failure> {
         let planting = self.planting.lock().unwrap();
-        let mut chores = self.chores.lock().unwrap();
+        self.check_idle_with(&planting, &self.chores.lock().unwrap(), project, number)
+    }
+
+    fn check_idle_with(
+        &self,
+        planting: &BTreeMap<(i64, i64), Planting>,
+        chores: &BTreeMap<(i64, i64), Chore>,
+        project: i64,
+        number: i64,
+    ) -> Result<(), Failure> {
+        self.check_not_removing(project)?;
         if let Some(chore) = chores.get(&(project, number)) {
             return Err(chore.in_the_way());
         }
@@ -159,6 +167,15 @@ impl AppState {
             let message = format!("#{number} has an unfinished run. Finish or stop it first");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
+        Ok(())
+    }
+
+    /// Keeps every run and every other chore away from the worktree until `end_chore`.
+    fn claim_worktree(&self, run: &Run) -> Result<(), Failure> {
+        let (project, number) = (run.project.id, run.number);
+        let planting = self.planting.lock().unwrap();
+        let mut chores = self.chores.lock().unwrap();
+        self.check_idle_with(&planting, &chores, project, number)?;
         let chore = Chore {
             run: run.id,
             stage: Stage::Teardown,

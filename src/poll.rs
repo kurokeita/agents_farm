@@ -47,6 +47,7 @@ pub struct PollResult {
     runs: BTreeMap<i64, Vec<ListedRun>>,
     /// The same, for the work items whose folder of a working run is there.
     worktrees: BTreeMap<i64, ListedWorktree>,
+    removal_blockers: Vec<String>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Default)]
@@ -69,6 +70,7 @@ impl PollResult {
             plots,
             runs: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            removal_blockers: vec![],
         }
     }
 
@@ -91,6 +93,7 @@ impl PollResult {
             (number, ListedWorktree { tearing_down })
         });
         self.worktrees = listed.collect();
+        self.removal_blockers = state.removal_blockers(id);
         self
     }
 }
@@ -137,6 +140,9 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
 /// is new: what is planted then stays until it is done, as it does when a sprint ends.
 pub fn reset(state: &AppState, id: i64, tracker: Tracker, keep_plots: bool) {
     let mut polls = state.polls.lock().unwrap();
+    if !polls.contains_key(&id) {
+        return; // A removal can end between the save and here.
+    }
     let plots = if keep_plots {
         state.plots(id)
     } else {
@@ -203,6 +209,7 @@ fn record(
     let there = state.worktrees(id).into_iter();
     let idle = |number| (number, ListedWorktree::default());
     next.worktrees = there.map(idle).collect();
+    next.removal_blockers = state.removal_blockers(id);
     if *poll != next {
         *poll = next;
         let _ = state.changes.send(());
@@ -292,6 +299,7 @@ pub async fn refresh_one(
     let tracker = state
         .tracker(id)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "no such project"))?;
+    state.check_not_removing(id)?;
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
     // A run that ended during the read brought newer facts, so read again.
     let item = loop {

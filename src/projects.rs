@@ -28,7 +28,8 @@ use crate::work_items::State as LocalState;
 
 pub const FARMHAND_LIMIT: i64 = 12;
 
-// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts.
+// Lock order: polls, planting, asked or listeners, chores, moving, then db, freed_farmhands or halts,
+// then removing.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -44,6 +45,8 @@ pub struct AppState {
     pub moving: Mutex<BTreeMap<(i64, i64), Option<LocalState>>>,
     /// Each worktree setup that the dev runs again and each teardown, by project and work item.
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
+    /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
+    pub removing: Mutex<BTreeSet<i64>>,
     /// The last one got free last. In memory only: after a restart nobody is still walking back.
     pub freed_farmhands: Mutex<Vec<i64>>,
     /// By agent and request id.
@@ -136,6 +139,7 @@ impl AppState {
             planting: Mutex::default(),
             moving: Mutex::default(),
             chores: Mutex::default(),
+            removing: Mutex::default(),
             freed_farmhands: Mutex::default(),
             asked: Mutex::default(),
             halts: Mutex::default(),
@@ -238,7 +242,12 @@ impl AppState {
     }
 
     /// With no id, SQLite gives the project a new one.
-    fn save(&self, id: Option<i64>, input: ProjectInput, repo_url: String) -> Project {
+    fn save(
+        &self,
+        id: Option<i64>,
+        input: ProjectInput,
+        repo_url: String,
+    ) -> Result<Project, Failure> {
         let ProjectInput {
             name,
             tracker,
@@ -248,6 +257,8 @@ impl AppState {
             scope,
         } = input;
         let db = self.db.lock().unwrap();
+        // With the lock held, since this would bring back a project that is gone.
+        id.map_or(Ok(()), |id| self.check_not_removing(id))?;
         db.execute(
             "INSERT OR REPLACE INTO projects
                 (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope)
@@ -264,7 +275,7 @@ impl AppState {
             ],
         )
         .unwrap();
-        Project {
+        Ok(Project {
             id: db.last_insert_rowid(),
             name,
             tracker,
@@ -273,7 +284,7 @@ impl AppState {
             repo_url,
             settings,
             scope,
-        }
+        })
     }
 }
 
@@ -654,7 +665,7 @@ async fn save(
             (repo.url(), azure::auth_check(board, &repo).await)
         }
     };
-    let project = state.save(id, input, repo_url);
+    let project = state.save(id, input, repo_url)?;
     match old {
         None => poll::start(state, project.id, tracker),
         Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {

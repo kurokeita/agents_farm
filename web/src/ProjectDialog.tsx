@@ -2,7 +2,8 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import { TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -12,6 +13,7 @@ import {
 	type Project,
 	request,
 	upsertProject,
+	useFarm,
 	type WorktreeEntry,
 } from "./store";
 import { TextField } from "./TextField";
@@ -183,6 +185,56 @@ function Rows<T>(props: {
 	);
 }
 
+function RemoveProject({
+	project,
+	disabled,
+	onConfirm,
+}: {
+	project: Project;
+	disabled: boolean;
+	onConfirm: () => void;
+}) {
+	const blockers =
+		useFarm((s) => s.farm.polls[project.id]?.removalBlockers) ?? [];
+	const blocked = blockers.length > 0;
+	const reason = useId();
+	const trigger = useRef<HTMLButtonElement>(null);
+	const [asking, setAsking] = useState(false);
+	if (asking && blocked) setAsking(false);
+	return (
+		<div className="remove-project">
+			<Button
+				ref={trigger}
+				type="button"
+				className="pixel-button bad"
+				disabled={disabled || blocked}
+				focusableWhenDisabled
+				aria-describedby={blocked ? reason : undefined}
+				onClick={() => setAsking(true)}
+			>
+				Remove project
+			</Button>
+			{blocked && (
+				<small id={reason}>Not possible yet: {blockers.join("; ")}.</small>
+			)}
+			{asking && (
+				<TranscriptsConfirm
+					title={`Remove ${project.name}?`}
+					description="The factory forgets the project, with its settings, plots, inbox entries, runs and transcripts. The clone, its branches and the tracker stay as they are."
+					action="Remove"
+					url={`/api/projects/${project.id}/transcripts`}
+					trigger={trigger}
+					onClose={() => setAsking(false)}
+					onConfirm={() => {
+						setAsking(false);
+						onConfirm();
+					}}
+				/>
+			)}
+		</div>
+	);
+}
+
 function ProjectForm({
 	project,
 	saving,
@@ -272,6 +324,16 @@ function ProjectForm({
 		} else {
 			onClose();
 		}
+	}
+
+	async function remove() {
+		onSaving(true);
+		setError(undefined);
+		const url = `/api/projects/${project?.id}/remove`;
+		const { error } = await request(url, "POST", {});
+		onSaving(false);
+		setError(error);
+		if (!error) onClose();
 	}
 
 	return (
@@ -401,6 +463,13 @@ function ProjectForm({
 				</p>
 			)}
 			<div className="form-actions">
+				{project && (
+					<RemoveProject
+						project={project}
+						disabled={saving}
+						onConfirm={remove}
+					/>
+				)}
 				<Button
 					type="button"
 					className="pixel-button"
