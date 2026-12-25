@@ -1139,7 +1139,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The dev recovers with **Run setup again** in the detail pane, then Retry stage. See Run lifecycle.
 - A setup that fails to start the app gets no check of its own. The first browser stage ends blocked on the port.
 - The host tracks no process id for the app. After teardown the host checks the stored port and raises a Notice if something still listens.
-- The check starts when a teardown ends with the worktree folder gone. An app may need a moment to end, so the host tries the port for as long as the grace period of a paused agent and raises the Notice only when the port still answers then. A folder that the dev deletes by hand gets no check.
+- The check starts when a teardown ends with the worktree folder gone. An app may need a moment to end, so the host tries the port for as long as the grace period of a paused agent and raises the Notice only when the port still answers then. A new run in the meantime changes nothing, since a new worktree gets a port of its own. A folder that the dev deletes by hand gets no check, and a restart during the check ends it.
 - The same port check runs when a project has a setup entry and no teardown entry. Nobody stops the app in that case: the host kills nothing it did not start.
 
 ### How the app survives

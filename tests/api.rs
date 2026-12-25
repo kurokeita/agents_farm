@@ -6619,6 +6619,24 @@ async fn an_app_that_outlives_the_teardown_is_named_by_its_port() {
 }
 
 #[tokio::test]
+async fn an_app_that_outlives_the_teardown_is_named_after_a_new_run_too() {
+    let farm = TriageFarm::stopped().await;
+    let port = farm.latest_run().await["port"].as_u64().unwrap();
+    let _app = std::net::TcpListener::bind(("127.0.0.1", port as u16)).unwrap();
+    assert_eq!(farm.tear_down().await.0, 200);
+    let torn_down = |poll: &Value| poll["worktrees"] == json!({});
+    poll_until(&farm.host, torn_down).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    let named = |s: &Value| {
+        let inbox = s["inbox"].as_array().unwrap();
+        inbox.iter().any(|entry| entry["reason"] == "port in use")
+    };
+    snapshot_until(&farm.host, named).await;
+}
+
+#[tokio::test]
 async fn a_pull_request_that_was_closed_before_a_run_and_merged_after_it_ends_the_worktree() {
     let farm = TriageFarm::drafted(json!({})).await;
     let mut closed = facts(&[], &["kurokeita"]);

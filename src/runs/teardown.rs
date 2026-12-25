@@ -371,12 +371,12 @@ async fn check_port(state: &AppState, run: &Run) {
             sleep(Duration::from_millis(200)).await;
         }
     };
-    // A later run may have cut the worktree again by now. Its app has every right to the port.
-    if timeout(state.grace, ends).await.is_ok() || run.worktree.exists() {
+    // A later run may have cut the worktree again by now, but with a port of its own.
+    if timeout(state.grace, ends).await.is_ok() {
         return;
     }
     let body = format!(
-        "The worktree is gone, but something still listens on its port {port}, most likely the project's app. Stop it by hand."
+        "A worktree was torn down, but something still listens on its port {port}, most likely the project's app. Stop it by hand."
     );
     let stored =
         inbox::insert_port_notice(&state.db.lock().unwrap(), run.project.id, run.number, &body);
