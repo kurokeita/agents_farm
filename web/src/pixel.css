@@ -301,6 +301,10 @@ textarea.pixel-input {
 	border-radius: 0;
 }
 
+.field > :is(.pixel-button, input) {
+	min-height: 38px;
+}
+
 .pixel-input:focus-visible,
 .pixel-option[data-highlighted] {
 	outline: 3px dashed var(--ink);
@@ -331,6 +335,7 @@ textarea.pixel-input {
 
 .form-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 12px;
 	justify-content: flex-end;
 	margin-top: 8px;
@@ -340,6 +345,12 @@ textarea.pixel-input {
 	flex: 1;
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+
+@media (max-width: 385px) {
+	.remove-project {
+		flex-basis: 100%;
+	}
 }
 
 .remove-project small {
