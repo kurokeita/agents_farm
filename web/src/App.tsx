@@ -6,6 +6,7 @@ import { FarmhandsPane } from "./FarmhandsPane";
 import { InboxPanel } from "./Inbox";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
+import { useRemembered } from "./remembered";
 import {
 	activeProject,
 	type MoveAction,
@@ -17,8 +18,6 @@ import {
 } from "./store";
 
 type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
-
-const INBOX_PINNED = "inboxPinned";
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -53,22 +52,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
-	const [inboxPinned, setInboxPinned] = useState(() => {
-		try {
-			return localStorage.getItem(INBOX_PINNED) !== null;
-		} catch {
-			return false; // The browser blocks site data.
-		}
-	});
-	const pinInbox = (pinned: boolean) => {
-		setInboxPinned(pinned);
-		try {
-			if (pinned) localStorage.setItem(INBOX_PINNED, "true");
-			else localStorage.removeItem(INBOX_PINNED);
-		} catch {
-			// The browser blocks site data, so the pin lasts until a reload.
-		}
-	};
+	const [inboxPinned, pinInbox] = useRemembered("inboxPinned");
 	const [pinnedClosed, setPinnedClosed] = useState(false);
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
