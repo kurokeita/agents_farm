@@ -10201,8 +10201,12 @@ async fn a_cut_off_start_on_azure_devops_gives_back_the_owner_the_state_and_the_
     let undone = then(az_patch(5, &undo, 200, &json!({})), "taken.json");
     runs.farm.host.script(&scenario(&untagged, &[undone]));
 
-    let has_notice = |s: &Value| s["inbox"].as_array().unwrap().len() == 1;
-    let notice = snapshot_until(&runs.farm.host, has_notice).await["inbox"][0].clone();
+    // Until the first good poll the inbox can hold the Notice of a failed one.
+    let not_started = |s: &Value| {
+        let inbox = s["inbox"].as_array().unwrap();
+        inbox.len() == 1 && inbox[0]["reason"] == "not started"
+    };
+    let notice = snapshot_until(&runs.farm.host, not_started).await["inbox"][0].clone();
     let body = notice["body"].as_str().unwrap();
     assert!(body.contains("assigned to octocat"), "{notice}");
     assert_eq!(runs.writes(), [json!(undo)]);
