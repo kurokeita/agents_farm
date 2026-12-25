@@ -36,7 +36,11 @@ use crate::transcript::AgentFiles;
 use crate::work_items::{Owner, State as LocalState, WorkItem};
 
 pub mod clip;
+pub mod restart;
 pub mod teardown;
+mod undo;
+
+use undo::{Begun, Cut, take_back, take_back_cut_off};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -59,6 +63,8 @@ pub const TABLES: &str = "
         port INTEGER,
         requested_at INTEGER,
         note TEXT,
+        begun TEXT,
+        teardown_asked INTEGER,
         clip TEXT
     );
     CREATE TABLE IF NOT EXISTS agents (
@@ -365,20 +371,22 @@ impl AppState {
         Some(taken)
     }
 
-    /// Ends a waiting Plant and returns its project. The tracker never heard of it, so nothing is
-    /// undone. `None` when the run is no such one.
-    fn un_plant(&self, run: i64) -> Result<Option<i64>, Failure> {
-        let planting = self.planting.lock().unwrap();
+    /// Ends a waiting Plant and returns its project. `None` when the run is no such one. An error
+    /// leaves it waiting.
+    async fn un_plant(&self, run: i64) -> Result<Option<i64>, Failure> {
+        let _turn = self.turn.lock().await;
         let waiting = "SELECT project_id, work_item FROM runs WHERE id = ?1 AND state = 'waiting'
                 AND NOT EXISTS (SELECT 1 FROM agents WHERE run_id = ?1)";
         let of = self.rows(waiting, [run], |r| Ok((r.get(0)?, r.get(1)?)));
         let Some(of) = of.first() else {
             return Ok(None);
         };
-        if planting.contains_key(of) {
+        if self.planting.lock().unwrap().contains_key(of) {
             let message = "The run is starting. Stop it once it has started";
             return Err(refuse(StatusCode::CONFLICT, message));
         }
+        let taken_back = take_back_cut_off(self, run).await;
+        taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
         let stop = "UPDATE runs SET state = 'stopped' WHERE id = ?1";
         let stopped = self.db.lock().unwrap().execute(stop, [run]);
         stopped.map_err(not_stored)?;
@@ -517,6 +525,7 @@ impl AppState {
     }
 
     fn end_chore(&self, run: &Run) {
+        self.mark_teardown(run.id, false);
         self.chores.lock().unwrap().remove(&run.of());
         poll::refresh(self, run.project.id);
     }
@@ -1002,7 +1011,7 @@ impl AppState {
     fn pause_run(
         self: &Arc<Self>,
         run: &Run,
-        notice: Option<(Status, &str)>,
+        notice: Option<(&str, &str)>,
     ) -> rusqlite::Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -1010,8 +1019,10 @@ impl AppState {
         tx.execute("UPDATE runs SET state = 'paused' WHERE id = ?1", [run.id])?;
         tx.execute(PAUSED_HOLD_NO_FARMHAND, [])?;
         if let Some((reason, body)) = notice {
+            // A Stop that a restart cut off leaves the Notice of the pause before it.
+            inbox::delete_notices_of(&tx, run.id)?;
             let asker = run.asker(run.agents[0].id);
-            inbox::insert_notice(&tx, &asker, reason.name(), body)?;
+            inbox::insert_notice(&tx, &asker, reason, body)?;
         }
         tx.commit()?;
         drop(db);
@@ -1157,13 +1168,14 @@ async fn is_worktree(folder: &Path) -> bool {
 
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
-/// Returns whether the branch is new in the clone.
+/// `branch_exists` is for the clone. After an error the caller takes back what is there.
 async fn cut_worktree(
     clone_path: &str,
     worktree: &Path,
     branch: Option<&str>,
+    branch_exists: bool,
     earlier: bool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let path = worktree.to_string_lossy();
     if worktree.exists() {
         tokio::fs::remove_dir_all(worktree)
@@ -1172,22 +1184,11 @@ async fn cut_worktree(
     }
     // Git may still have the old worktree on record. `add --force` would pass over that, but over
     // its refusal to check out one branch in two worktrees as well.
-    let _ = git(clone_path, &["worktree", "remove", "--force", &path]).await;
-    let branch_existed = match branch {
-        Some(branch) => {
-            let list = ["-C", clone_path, "branch", "--list", branch];
-            !run_command("git", &list).await?.is_empty()
-        }
-        None => false,
-    };
+    let _ = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await;
     let mut source = "HEAD".to_string();
     if let Some(branch) = branch.filter(|_| earlier) {
-        if branch_existed {
-            let added = git(clone_path, &["worktree", "add", &path, branch]).await;
-            if added.is_err() && worktree.exists() {
-                remove_worktree(clone_path, worktree).await;
-            }
-            return added.map(|()| false);
+        if branch_exists {
+            return git(clone_path, &["worktree", "add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
         let list = ["-C", clone_path, "ls-remote", "origin", &on_remote];
@@ -1208,25 +1209,15 @@ async fn cut_worktree(
     add.extend([&*path, &head]);
     let added = git(clone_path, &add).await;
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
-    // A failed post-checkout hook leaves both behind. A branch from before may hold work.
-    if added.is_err() && !branch_existed {
-        undo_cut(clone_path, worktree, branch).await;
-    }
-    added.map(|()| true)
+    added
 }
 
-async fn undo_cut(clone_path: &str, worktree: &Path, branch: Option<&str>) {
-    remove_worktree(clone_path, worktree).await;
-    if let Some(branch) = branch
-        && let Err(e) = git(clone_path, &["branch", "-D", branch]).await
-    {
-        eprintln!("could not delete the new branch {branch}: {e}");
-    }
-}
+/// Twice, since git locks a worktree until its checkout is done.
+const REMOVE_WORKTREE: &[&str] = &["worktree", "remove", "--force", "--force"];
 
 async fn remove_worktree(clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    if let Err(e) = git(clone_path, &["worktree", "remove", "--force", &path]).await {
+    if let Err(e) = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await {
         eprintln!("could not remove {path}: {e}");
     }
 }
@@ -1265,7 +1256,14 @@ async fn start_run(
         Planted::InLine(run, farmhand) => {
             start.waited = Some(run);
             poll::refresh(&state, project_id);
-            tokio::spawn(start_from_line(state, project, number, start, farmhand));
+            let of = (project_id, number);
+            tokio::spawn(start_from_line(
+                state,
+                of,
+                project.tracker_url,
+                start,
+                farmhand,
+            ));
             return Ok(Json(json!({"run": run})));
         }
     };
@@ -1287,24 +1285,29 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
     Ok(project)
 }
 
-/// `before` is the project at the time of the Plant.
+/// `tracker_url` is the project's at the time of the Plant.
 async fn start_from_line(
     state: Arc<AppState>,
-    before: Project,
-    number: i64,
+    of: (i64, i64),
+    tracker_url: String,
     start: Start,
     farmhand: oneshot::Receiver<Farmhand>,
 ) {
-    let of = (before.id, number);
     // Nobody gives one to a run that the dev took out of the line.
     let (Ok(farmhand), Some(run)) = (farmhand.await, start.waited) else {
         return;
     };
-    let Some(planting) = state.plant_waiting(of, run, start.stage, &farmhand) else {
+    let turn = state.turn.lock().await;
+    let planting = state.plant_waiting(of, run, start.stage, &farmhand);
+    drop(turn);
+    let Some(planting) = planting else {
         return;
     };
-    let project = project_to_plant(&state, before.id, &start.settings).and_then(|project| {
-        if project.tracker_url == before.tracker_url {
+    let taken_back = take_back_cut_off(&state, run).await;
+    let taken_back = taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e));
+    let project = taken_back.and_then(|()| {
+        let project = project_to_plant(&state, of.0, &start.settings)?;
+        if project.tracker_url == tracker_url {
             return Ok(project);
         }
         let message = "The project has another Tracker URL now";
@@ -1313,13 +1316,13 @@ async fn start_from_line(
     match project {
         // A failure left its Notice.
         Ok(project) => {
-            let _ = start_planted(state, project, number, start, planting, farmhand).await;
+            let _ = start_planted(state, project, of.1, start, planting, farmhand).await;
         }
         Err(e) => {
             state.end_unstarted(of, run, &e);
             state.planting.lock().unwrap().remove(&of);
             drop(farmhand);
-            poll::refresh(&state, before.id);
+            poll::refresh(&state, of.0);
         }
     }
 }
@@ -1385,7 +1388,7 @@ async fn prepare_run(
         let message = format!("#{number} cannot be {done}{why}");
         Err(refuse(StatusCode::CONFLICT, message))
     };
-    let mut item = read_startable().await?;
+    let item = read_startable().await?;
     let worktree = worktree_of(state, project.id, &tracker, number, stage);
     let earlier = if triages {
         None
@@ -1430,26 +1433,53 @@ async fn prepare_run(
     if sets_up {
         start.stage = Stage::Setup;
     }
-    let new_branch = if kept {
-        false
-    } else {
-        cut_worktree(&project.clone_path, &worktree, branch, earlier.is_some())
-            .await
-            .map_err(failed)?
-    };
-    let mut written = StartWrites::default();
+    let mut begun = Begun::default();
     let started = async {
+        let remember = |begun: &Begun| {
+            state
+                .remember_start(start.waited, Some(begun))
+                .map_err(not_stored)
+        };
+        if !kept {
+            let clone_path = &project.clone_path;
+            let branch_exists = match branch {
+                Some(branch) => {
+                    let list = ["-C", clone_path, "branch", "--list", branch];
+                    !run_command("git", &list).await.map_err(failed)?.is_empty()
+                }
+                None => false,
+            };
+            begun.cut = Some(Cut {
+                clone_path: clone_path.clone(),
+                branch: branch.filter(|_| !branch_exists).map(String::from),
+            });
+            remember(&begun)?;
+            cut_worktree(
+                clone_path,
+                &worktree,
+                branch,
+                branch_exists,
+                earlier.is_some(),
+            )
+            .await
+            .map_err(failed)?;
+        }
         // Again, since the fetch before the cut can take long enough for someone to take the item.
-        item = read_startable().await?;
-        let writes = tracker.start_writes(&item, triages, &mut written);
-        writes.await.map_err(failed)?;
+        let item = read_startable().await?;
+        begun.written = tracker.plan_writes(&item, triages).map_err(failed)?;
+        remember(&begun)?;
+        begun.written = StartWrites::default();
+        tracker
+            .start_writes(&item, triages, &mut begun.written)
+            .await
+            .map_err(failed)?;
         let id = state
             .add_run(
                 &project,
                 number,
                 &start,
                 work.as_ref(),
-                written.claimed,
+                begun.written.claimed,
                 planting,
             )
             .map_err(|e| failed(format!("could not store the run: {e}")))?;
@@ -1463,13 +1493,13 @@ async fn prepare_run(
     .await;
     match started {
         Ok(run) => Ok(run),
-        Err(e) => {
-            tracker.undo_start(&item, &written).await;
-            if !kept {
-                let branch = branch.filter(|_| new_branch);
-                undo_cut(&project.clone_path, &worktree, branch).await;
+        Err((status, Json(mut e))) => {
+            let undone = take_back(state, start.waited, &tracker, number, &worktree, begun).await;
+            if let Err(undo) = undone {
+                let why = e["error"].as_str().unwrap_or_default();
+                e = json!({"error": format!("{why}\n\n{undo}")});
             }
-            Err(e)
+            Err((status, Json(e)))
         }
     }
 }
@@ -1701,33 +1731,14 @@ async fn run_stages(
         outcome.status,
         Status::Failed | Status::Blocked | Status::MissingSkill
     );
-    let notice = ended_badly.then_some((outcome.status, outcome.summary.as_str()));
+    let notice = ended_badly.then_some((outcome.status.name(), outcome.summary.as_str()));
     let result = if stopped {
         stop_run(&state, &run, notice).await
-    } else {
+    } else if outcome.status == Status::Done {
         // A stage that got done before the dev's Pause reached it goes on.
-        let stored = if outcome.status == Status::Done {
-            match wind_up(&state, &run, false).await {
-                Ok(()) => {
-                    let summary = run.branch.is_some().then_some(&*outcome.summary);
-                    state.end_run(&run, "finished", summary)
-                }
-                Err(e) => {
-                    let summary = &outcome.summary;
-                    let e = format!(
-                        "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
-                    );
-                    // The prompt of a retry reads it from here.
-                    let file = AgentFiles::of(&state, run.id, run.agents[0].id).outcome;
-                    if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
-                        eprintln!("could not write the outcome of run {}: {e}", run.id);
-                    }
-                    state.pause_run(&run, Some((Status::Failed, &e)))
-                }
-            }
-        } else {
-            state.pause_run(&run, notice)
-        };
+        finish(&state, &run, &outcome).await
+    } else {
+        let stored = state.pause_run(&run, notice);
         stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
     };
     if let Err(e) = &result {
@@ -1739,12 +1750,35 @@ async fn run_stages(
     }
 }
 
+/// Ends a run whose last stage got done.
+async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(), String> {
+    let stored = match wind_up(state, run, false).await {
+        Ok(()) => {
+            let summary = run.branch.is_some().then_some(&*outcome.summary);
+            state.end_run(run, "finished", summary)
+        }
+        Err(e) => {
+            let summary = &outcome.summary;
+            let e = format!(
+                "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
+            );
+            // The prompt of a retry reads it from here.
+            let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
+            if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
+                eprintln!("could not write the outcome of run {}: {e}", run.id);
+            }
+            state.pause_run(run, Some((Status::Failed.name(), &e)))
+        }
+    };
+    stored.map_err(|e| format!("could not store the end of run {}: {e}", run.id))
+}
+
 /// An error leaves the run paused, so it still remembers a claim that was not released. `notice` is
 /// for that case.
 async fn stop_run(
     state: &Arc<AppState>,
     run: &Run,
-    notice: Option<(Status, &str)>,
+    notice: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let ended = wind_up(state, run, true).await;
     let stored = match &ended {
@@ -1839,7 +1873,15 @@ pub async fn stop(
     if let Some(result) = halt(&state, id, true).await {
         return ended(result);
     }
-    if let Some(project) = state.un_plant(id)? {
+    // A task of its own: a closed browser tab must not cut the undo of its start in half.
+    let un_planting = tokio::spawn({
+        let state = state.clone();
+        async move { state.un_plant(id).await }
+    });
+    let un_planted = un_planting.await;
+    if let Some(project) = un_planted
+        .unwrap_or_else(|e| Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?
+    {
         poll::refresh(&state, project);
         return Ok(Json(json!({})));
     }
@@ -1875,16 +1917,18 @@ pub async fn retry(
         go_on(&state, id, farmhand)?;
     } else {
         poll::refresh(&state, run.project.id);
-        tokio::spawn(async move {
-            // Nobody gives one to a run that the dev took out of the line.
-            if let Ok(farmhand) = farmhand.await
-                && let Err((_, Json(e))) = go_on(&state, id, farmhand)
-            {
-                eprintln!("could not go on with run {id}: {e}");
-            }
-        });
+        tokio::spawn(go_on_from_line(state, id, farmhand));
     }
     Ok(Json(json!({})))
+}
+
+async fn go_on_from_line(state: Arc<AppState>, id: i64, farmhand: oneshot::Receiver<Farmhand>) {
+    // Nobody gives one to a run that the dev took out of the line.
+    if let Ok(farmhand) = farmhand.await
+        && let Err((_, Json(e))) = go_on(&state, id, farmhand)
+    {
+        eprintln!("could not go on with run {id}: {e}");
+    }
 }
 
 /// The end of a run's wait for its Resume or Retry stage. A failure puts it back to paused.

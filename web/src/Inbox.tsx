@@ -147,7 +147,7 @@ function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 					run={run}
 					actions={entry.actions
 						.filter((action) => action !== "dismiss" && action !== "teardown")
-						.filter((action) => !waits || action !== "retry")}
+						.filter((action) => !waits || action === "stop")}
 				/>
 			)}
 			{entry.kind === "notice" &&

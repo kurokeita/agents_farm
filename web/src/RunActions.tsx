@@ -8,6 +8,7 @@ import { commandRun, type RunCommand } from "./store";
 const LABELS: Record<RunCommand, string> = {
 	pause: "Pause",
 	retry: "Retry stage",
+	continue: "Continue",
 	stop: "Stop",
 	setup: "Run setup again",
 };

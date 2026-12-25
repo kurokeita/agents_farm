@@ -229,7 +229,9 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
         assert_eq!(state, place(&seed).unwrap().first_in_progress.as_ref());
     };
     let undo = async {
-        board.undo_start(&seed, &*written.lock().await).await?;
+        board
+            .undo_start(seed.number, &*written.lock().await)
+            .await?;
         is_restored(&seed, &now(&board, &seed).await?)
     };
     let writes = format!("the claim, the state and the tags of {}", seed.url);
@@ -254,7 +256,9 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
         assert_eq!(place(&now).unwrap().rev, place(&seed).unwrap().rev);
     };
     let undo = async {
-        board.undo_start(&seed, &*written.lock().await).await?;
+        board
+            .undo_start(seed.number, &*written.lock().await)
+            .await?;
         is_restored(&seed, &now(&board, &seed).await?)
     };
     undone(&format!("the claim of {}", seed.url), case, undo).await;

@@ -172,7 +172,7 @@ export type QuestionEntry = EntryBase & {
 	multiSelect: boolean;
 };
 
-export type RunCommand = "pause" | "stop" | "retry" | "setup";
+export type RunCommand = "pause" | "stop" | "retry" | "continue" | "setup";
 
 export type NoticeEntry = EntryBase & {
 	kind: "notice";

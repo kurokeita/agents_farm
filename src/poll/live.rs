@@ -67,14 +67,16 @@ async fn a_run_start_claims_and_untags_and_its_undo_takes_both_back() {
     let case = async {
         let mut written = written.lock().await;
         // As if both went through: an edit that fails can have done so all the same.
-        (written.claimed, written.untagged) = (true, true);
+        *written = Tracker::GitHub(repo.clone())
+            .plan_writes(&seed, false)
+            .unwrap();
         repo.start_writes(&seed, &mut written).await.unwrap();
         let now = now().await.unwrap();
         assert!(now.owner == Owner::Mine, "the claim is missing");
         assert_eq!(now.ready_tags(), [""; 0]);
     };
     let undo = async {
-        repo.undo_start(&seed, &*written.lock().await).await?;
+        repo.undo_start(seed.number, &*written.lock().await).await?;
         is_restored(&seed, &now().await?)
     };
     let writes = format!("the claim and the labels of {}", seed.url);
