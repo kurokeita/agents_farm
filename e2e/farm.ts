@@ -23,10 +23,10 @@ export const issue = {
 	stateReason: null,
 	labels: { nodes: [{ name: "needs-info" }] },
 	assignees: { nodes: [{ login: "me" }] },
-	closedByPullRequestsReferences: { nodes: [] as unknown[] },
+	closedByPullRequestsReferences: { nodes: [] },
 };
 
-export function ghCalls(issues: (typeof issue)[]) {
+export function ghCalls(issues: { number: number }[]) {
 	const query = readFileSync("src/github_issues.graphql", "utf8");
 	const graphql = (operation: string, options: string[], answer: unknown) => ({
 		args: [
