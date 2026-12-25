@@ -10043,13 +10043,13 @@ impl TriageFarm {
     }
 
     /// Stores a rework run that is over and was started with `rows`. Its first stage ended with
-    /// `results`.
+    /// `results` and the last commit of the branch.
     fn add_rework_run(&self, id: i64, rows: Value, results: Value) {
-        let run = "INSERT INTO runs (id, project_id, work_item, stage, state, claimed, tracker_url, rework)
-            SELECT ?1, 1, ?2, 'summary', 'finished', 0, tracker_url, ?3 FROM projects";
-        let rework = json!({"rows": rows}).to_string();
+        let run = "INSERT INTO runs (id, project_id, work_item, stage, state, claimed, tracker_url, rework, branch)
+            SELECT ?1, 1, ?2, 'summary', 'finished', 0, tracker_url, ?3, ?4 FROM projects";
+        let rework = json!({"rows": rows, "head": self.head_commit()}).to_string();
         self.db()
-            .execute(run, rusqlite::params![id, TRIAGED as i64, rework])
+            .execute(run, rusqlite::params![id, TRIAGED as i64, rework, BRANCH])
             .unwrap();
         let outcome = json!({"status": "done", "summary": "Fixed.", "rows": results});
         self.add_agent(id, "rework", &outcome);
@@ -10189,36 +10189,293 @@ async fn parked_findings_stay_listed_without_their_transcripts_until_a_rework_ru
 
 #[tokio::test]
 async fn a_thread_that_a_rework_run_fixed_is_addressed_once_it_is_pushed() {
-    let farm = TriageFarm::held(json!({})).await;
-    assert_eq!(farm.work().await.0, 200);
+    // Its push ended before the fix.
+    let farm = TriageFarm::to_fix(json!({
+        "rework": {"run": COMMIT}, "push": {"run": push()},
+    }))
+    .await;
+    farm.fixes(&run_settings(), json!([]), "Fix it.").await;
     farm.until_run_is("finished").await;
-    let threads = [review_thread("a", false), review_thread("b", false)];
-    farm.show_threads(
-        drafted(&["kurokeita"]),
-        review_threads(PULL_REQUEST, &[&threads]),
-    );
-    farm.until_unresolved(2.into()).await;
 
-    farm.add_rework_run(
-        50,
-        json!([{"thread": {"id": "a"}}, {"thread": {"id": "b"}}]),
-        json!([{"row": 1, "result": "fixed"}, {"row": 2, "result": "skipped"}]),
-    );
+    let results = json!([{"row": 1, "result": "fixed"}, {"row": 2, "result": "skipped"}]);
+    let pushes = |outcome: Value| {
+        farm.script_rework(json!({
+            "rework": {"run": COMMIT, "outcome": reworked(&results)},
+            "push": {"outcome": outcome},
+        }));
+    };
+    pushes(json!({"status": "blocked", "summary": "Pushed."}));
+    let rows = json!([{"thread": {"id": "a"}}, {"thread": {"id": "b"}}]);
+    let run = farm.fixes(&run_settings(), rows, "").await;
+    farm.until_run_is_at("paused", "push").await;
     let open = json!([listed_thread("a", false), listed_thread("b", false)]);
     assert_eq!(farm.to_rework().await["threads"], open);
-    let push = |status: &str| json!({"status": status, "summary": "Pushed."});
-    farm.add_agent(50, "push", &push("blocked"));
-    // One that ended before the fix.
-    farm.add_rework_run(49, json!([]), json!([]));
-    farm.add_agent(49, "push", &push("done"));
+
+    // The agent says that it pushed, and git shows that it did not.
+    pushes(json!({"status": "done", "summary": "Pushed."}));
+    assert_eq!(farm.command_of(run, "retry", &json!({})).await.0, 200);
+    let lacks = |entry: &Value| {
+        let body = entry["body"].as_str().unwrap();
+        entry["reason"] == "failed" && body.contains(&format!("{BRANCH} lacks"))
+    };
+    snapshot_until(&farm.host, |s| {
+        s["inbox"].as_array().unwrap().iter().any(lacks)
+    })
+    .await;
+    farm.until_run_is_at("paused", "push").await;
     assert_eq!(farm.to_rework().await["threads"], open);
 
-    // Its push takes the commit of the run before along.
-    farm.add_rework_run(51, json!([]), json!([]));
-    farm.add_agent(51, "push", &push("done"));
+    let silent = json!({"push": {"until": "/never"}});
+    farm.script_rework(silent);
+    assert_eq!(farm.command_of(run, "retry", &json!({})).await.0, 200);
+    wait_for(|| farm.prompts_of("push").len() == 4).await;
+    let told = farm.prompts_of("push").pop().unwrap();
+    assert!(told.contains(&format!("{BRANCH} lacks")), "{told}");
+    farm.stop_run(run).await;
+    assert_eq!(farm.to_rework().await["threads"], open);
+
+    // The push of the next run takes the commit of the run before along.
+    farm.script_rework(json!({"push": {"run": push()}}));
+    farm.fixes(&run_settings(), json!([]), "Look.").await;
+    farm.until_run_is("finished").await;
 
     let addressed = json!([listed_thread("a", true), listed_thread("b", false)]);
     assert_eq!(farm.to_rework().await["threads"], addressed);
+}
+
+fn reworked(results: &Value) -> Value {
+    json!({"status": "done", "summary": "Fixed.", "rows": results})
+}
+
+/// Run 1 parked "Leaks", and its pull request has the threads a and b. `stages` is for the runs
+/// after it.
+async fn with_a_parked_finding(stages: Value) -> TriageFarm {
+    let judged = scored("Leaks", 60, "confirmed");
+    let farm = TriageFarm::held(json!({
+        "review": found(json!([finding("Leaks")])), "judge": found(json!([judged])),
+        "draft-pr": {"run": push()},
+    }))
+    .await;
+    farm.work_with_reviewers(1).await;
+    farm.until_run_is("finished").await;
+    farm.script_rework(stages);
+    farm.until_unresolved(2.into()).await;
+    farm
+}
+
+const FINDING_AND_THREAD: &str =
+    r#"[{"finding": {"run": 1, "number": 1}}, {"thread": {"id": "a"}}]"#;
+
+#[tokio::test]
+async fn with_tracker_writes_off_a_rework_run_ends_without_a_push_and_addresses_no_thread() {
+    let results = json!([{"row": 1, "result": "fixed"}, {"row": 2, "result": "fixed"}]);
+    let farm = with_a_parked_finding(json!({
+        "rework": {"run": COMMIT, "outcome": reworked(&results)},
+    }))
+    .await;
+    std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+    let rows = serde_json::from_str(FINDING_AND_THREAD).unwrap();
+
+    farm.fixes(&run_settings(), rows, "").await;
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.reached().await, ["rework", "push", "summary"]);
+    let left = farm.to_rework().await;
+    assert_eq!(left["findings"], json!([]), "the branch holds its fix");
+    let open = json!([listed_thread("a", false), listed_thread("b", false)]);
+    assert_eq!(left["threads"], open);
+
+    // As a project's own teardown can do it.
+    let clone = farm.clone.path();
+    let worktree = farm.worktree();
+    let remove = ["worktree", "remove", "--force", worktree.to_str().unwrap()];
+    git(clone, &remove);
+    git(clone, &["branch", "-D", BRANCH]);
+    assert_eq!(farm.to_rework().await["findings"][0]["title"], "Leaks");
+}
+
+#[tokio::test]
+async fn a_row_that_is_reported_as_fixed_without_a_commit_stays_listed() {
+    let fixed = reworked(&json!([{"row": 1, "result": "fixed"}, {"row": 2, "result": "fixed"}]));
+    let farm = with_a_parked_finding(json!({"rework": {"outcome": fixed}})).await;
+    let rows = || serde_json::from_str(FINDING_AND_THREAD).unwrap();
+    let is_listed = async || {
+        let left = farm.to_rework().await;
+        assert_eq!(left["findings"][0]["title"], "Leaks", "{left}");
+        assert_eq!(left["threads"][0], listed_thread("a", false));
+    };
+
+    farm.fixes(&run_settings(), rows(), "").await;
+    farm.until_run_is("finished").await;
+    is_listed().await;
+
+    // Forgotten, so the run must not end over it.
+    let forgets = json!({"rework": {"run": "echo x > notes.md", "outcome": fixed}});
+    farm.script_rework(forgets);
+    let run = farm.fixes(&run_settings(), rows(), "").await;
+    farm.until_run_is_at("paused", "rework").await;
+    let entries = farm.inbox_of(3).await;
+    let failed = entries.iter().find(|e| e["reason"] == "failed").unwrap();
+    let body = failed["body"].as_str().unwrap();
+    assert!(body.contains("?? notes.md"), "{body}");
+    is_listed().await;
+
+    // The latest agent's word on a row counts.
+    let gives_up = json!([{"row": 1, "result": "failed"}, {"row": 2, "result": "skipped"}]);
+    farm.script_rework(json!({"rework": {"outcome": reworked(&gives_up)}}));
+    assert_eq!(farm.command_of(run, "retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    let told = farm.prompts_of("rework").pop().unwrap();
+    assert!(told.contains("?? notes.md"), "{told}");
+    assert_eq!(farm.reached().await, ["rework", "summary"]);
+    is_listed().await;
+}
+
+#[tokio::test]
+async fn a_restart_does_not_take_a_push_at_its_word() {
+    let farm = TriageFarm::to_fix(json!({
+        "rework": {"run": COMMIT}, "push": {"stuck": true},
+    }))
+    .await;
+    let run = farm.fixes(&run_settings(), json!([]), "Fix it.").await;
+    farm.until_run_is_at("running", "push").await;
+    wait_for(|| farm.prompts_of("push").len() == 1).await;
+    let agent = farm.latest_run().await["stages"][1]["agents"][0].clone();
+    let report = json!({"status": "done", "summary": "Pushed it."}).to_string();
+    let file = format!("runs/{run}/agent-{agent}.report.json");
+    std::fs::write(farm.data.path().join(file), report).unwrap();
+
+    let stages = json!({"push": {"run": push()}});
+    let scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
+    let farm = farm.restarted(scenario);
+
+    farm.until_run_is_at("paused", "push").await;
+    let entries = farm.inbox_of(1).await;
+    let body = entries[0]["body"].as_str().unwrap();
+    assert!(body.contains(&format!("{BRANCH} lacks")), "{body}");
+    assert_eq!(farm.command_of(run, "retry", &json!({})).await.0, 200);
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.on_remote(), farm.head_commit());
+}
+
+#[tokio::test]
+async fn a_paused_rework_run_resumes_and_goes_on_through_its_later_stages() {
+    let farm = TriageFarm::to_fix(json!({"rework": {"until": "/never"}})).await;
+    let mut settings = run_settings();
+    settings["reviewerCount"] = 1.into();
+    let rows = json!([{"thread": {"id": "a"}}]);
+    let run = farm.fixes(&settings, rows, "").await;
+    wait_for(|| farm.prompts_of("rework").len() == 1).await;
+    let base = farm.head_commit();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "before the pause"];
+    git(&farm.worktree(), &commit);
+    // The prompt of a resumed agent names no stage, so it gets the outcome beside the stages.
+    let resumes = async |stages: Value| {
+        // Only a session that began can go on.
+        let stage = farm.latest_run().await["stages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned();
+        let log = format!("../{run}/agent-{}.jsonl", stage.unwrap()["agents"][0]);
+        let log = farm.run_file(&log);
+        wait_for(|| std::fs::read_to_string(&log).is_ok_and(|l| l.contains("tool_result"))).await;
+        assert_eq!(farm.command_of(run, "pause", &json!({})).await.0, 200);
+        farm.until_run_is("paused").await;
+        let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
+        scenario["claude"]["outcome"] = reworked(&json!([{"row": 1, "result": "fixed"}]));
+        farm.host.script(&scenario);
+        assert_eq!(farm.command_of(run, "retry", &json!({})).await.0, 200);
+    };
+
+    resumes(json!({"push": {"until": "/never"}})).await;
+    farm.until_run_is_at("running", "push").await;
+    wait_for(|| farm.prompts_of("push").len() == 1).await;
+    git(&farm.worktree(), &["push", "-q", "origin", BRANCH]);
+    resumes(json!({})).await;
+
+    farm.until_run_is("finished").await;
+    let through = ["rework", "review", "judge", "push", "summary"];
+    assert_eq!(farm.reached().await, through);
+    let review = farm.prompts_of("review").remove(0);
+    assert!(review.contains(&format!("since the commit {base}")));
+    let sessions = farm.host.calls("claude");
+    let resumed = sessions
+        .iter()
+        .filter(|call| option_value(call, "--resume").is_some());
+    assert_eq!(resumed.count(), 2);
+    let left = farm.to_rework().await;
+    assert_eq!(left["threads"][0], listed_thread("a", true));
+}
+
+#[tokio::test]
+async fn fix_refuses_a_worktree_that_is_not_on_its_branch() {
+    let farm = TriageFarm::to_fix(json!({})).await;
+    let by_hand = farm.push_by_hand();
+    for (checkout, named) in [
+        (&["checkout", "-q", "-b", "mine"][..], "mine"),
+        (&["checkout", "-q", "--detach"], "no branch"),
+    ] {
+        git(&farm.worktree(), checkout);
+
+        let (status, body) = farm.fix(&run_settings(), json!([]), "Fix it.").await;
+
+        assert_eq!(status, 409, "{body}");
+        let error = body["error"].as_str().unwrap();
+        for part in [named, BRANCH, farm.worktree().to_str().unwrap()] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert_ne!(farm.head_commit(), by_hand);
+    }
+}
+
+#[tokio::test]
+async fn fix_says_what_keeps_the_worktree_from_the_commits_of_the_remote_branch() {
+    let farm = TriageFarm::to_fix(json!({})).await;
+    let worktree = farm.worktree();
+    let theirs = clone_with_origin(farm.remote.path().to_str());
+    let theirs = theirs.path();
+    git(theirs, &["fetch", "-q"]);
+    git(theirs, &["checkout", "-q", BRANCH]);
+    std::fs::write(theirs.join("notes.md"), "theirs").unwrap();
+    git(theirs, &["add", "notes.md"]);
+    git(theirs, &["commit", "-q", "-m", "theirs"]);
+    git(theirs, &["push", "-q", "origin", BRANCH]);
+    std::fs::write(worktree.join("notes.md"), "mine").unwrap();
+    let refusal = async || {
+        let (status, body) = farm.fix(&run_settings(), json!([]), "Fix it.").await;
+        assert_eq!(status, 409, "{body}");
+        let error = body["error"].as_str().unwrap().to_string();
+        assert!(!error.contains("hint:"), "{error}");
+        error
+    };
+
+    let error = refusal().await;
+    assert!(error.contains("notes.md"), "{error}");
+    assert!(!error.contains("Merge them"), "{error}");
+
+    let commit = ["commit", "-q", "--allow-empty", "-m", "mine"];
+    git(&worktree, &commit);
+    let error = refusal().await;
+    assert!(error.contains("Merge them"), "{error}");
+}
+
+#[tokio::test]
+async fn a_move_goes_through_while_the_review_threads_cannot_be_read() {
+    let farm = TriageFarm::to_fix(json!({})).await;
+    let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], json!({}));
+    scenario["gh"][0]["exit"] = 1.into();
+    let write = format!("pr ready {PULL_REQUEST}");
+    let args: Vec<_> = write.split(' ').collect();
+    let calls = scenario["gh"].as_array_mut().unwrap();
+    calls.push(json!({"args": args}));
+    farm.host.script(&scenario);
+
+    let (status, body) = farm.move_to("publish").await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(farm.gh_writes(), [write]);
+    farm.until_unresolved(2.into()).await;
 }
 
 /// What a Push agent runs.
@@ -10626,29 +10883,36 @@ async fn a_rework_run_keeps_its_rows_in_the_line_and_its_commits_over_a_retry_an
     assert_eq!(farm.on_remote(), farm.head_commit());
 }
 
+impl TriageFarm {
+    /// Starts run 2, a rework run whose final browser check leaves a clip. Returns the `gh` call that
+    /// posts it.
+    async fn fixes_with_a_clip(&self, mut stages: Value) -> Value {
+        self.put_run_file("walk.webm");
+        let mut comment = self.clip_comment(&json!({}));
+        let folder = self.data.path().join("runs/2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("walk.webm"), CLIP).unwrap();
+        let args = comment["args"].as_array_mut().unwrap();
+        *args.last_mut().unwrap() = json!(folder.join("walk.webm").canonicalize().unwrap());
+        stages["final-browser-check"] = clipped(&"walk.webm".into());
+        let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
+        let args = json!({"gh": comment["args"]});
+        scenario["gh"].as_array_mut().unwrap().push(comment);
+        self.host.script(&scenario);
+        let mut settings = run_settings();
+        settings["browserChecks"] = true.into();
+        assert_eq!(self.fixes(&settings, json!([]), "Fix it.").await, 2);
+        args
+    }
+}
+
 #[tokio::test]
 async fn the_clip_of_a_rework_run_is_posted_after_its_push() {
     let farm = TriageFarm::to_fix(json!({})).await;
-    farm.put_run_file("walk.webm");
-    let mut comment = farm.clip_comment(&json!({}));
-    let folder = farm.data.path().join("runs/2");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("walk.webm"), CLIP).unwrap();
-    let args = comment["args"].as_array_mut().unwrap();
-    *args.last_mut().unwrap() = json!(folder.join("walk.webm").canonicalize().unwrap());
     let go = farm.fake_file("go");
-    let stages = json!({
-        "rework": {"run": COMMIT}, "push": {"until": go},
-        "final-browser-check": clipped(&"walk.webm".into()),
-    });
-    let mut scenario = TriageFarm::reviewed(drafted(&["kurokeita"]), &[], stages);
-    let args = json!({"gh": comment["args"]});
-    scenario["gh"].as_array_mut().unwrap().push(comment);
-    farm.host.script(&scenario);
-    let mut settings = run_settings();
-    settings["browserChecks"] = true.into();
+    let stages = json!({"rework": {"run": COMMIT}, "push": {"until": go, "run": push()}});
 
-    assert_eq!(farm.fixes(&settings, json!([]), "Fix it.").await, 2);
+    let args = farm.fixes_with_a_clip(stages).await;
 
     farm.until_run_is_at("running", "push").await;
     assert!(farm.host.calls("gh").is_empty());
@@ -10656,6 +10920,26 @@ async fn the_clip_of_a_rework_run_is_posted_after_its_push() {
     farm.until_run_is("finished").await;
     wait_for(|| !farm.host.calls("gh").is_empty()).await;
     assert_eq!(farm.host.calls("gh"), [args]);
+}
+
+#[tokio::test]
+async fn a_rework_run_keeps_its_pull_request_when_the_project_gets_another_tracker_url() {
+    let farm = TriageFarm::to_fix(json!({})).await;
+    let go = farm.fake_file("go");
+    let stages = json!({"rework": {"until": go, "run": COMMIT}, "push": {"run": push()}});
+    let args = farm.fixes_with_a_clip(stages).await;
+    wait_for(|| farm.prompts_of("rework").len() == 1).await;
+
+    let widgets = json!({"trackerUrl": "https://github.com/acme/widgets"});
+    assert_eq!(farm.save_settings(widgets).await.0, 200);
+    std::fs::write(&go, "").unwrap();
+
+    wait_for(|| farm.host.calls("gh").contains(&args)).await;
+    wait_for(|| farm.prompts_of("summary").len() == 2).await;
+    for stage in ["push", "summary"] {
+        let prompt = farm.prompts_of(stage).pop().unwrap();
+        assert!(prompt.contains(PULL_REQUEST), "{stage}: {prompt}");
+    }
 }
 
 #[tokio::test]

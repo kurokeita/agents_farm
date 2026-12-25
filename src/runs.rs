@@ -1503,6 +1503,8 @@ async fn prepare_run(
             .map_err(failed)?;
         }
         if let (Some(rework), Some(branch)) = (&mut start.rework, branch) {
+            let opened = state.opened_pull_request(project.id, number);
+            rework.pull_request = opened.unwrap_or_default().0;
             (rework.base, rework.unpushed) = rework::catch_up(&worktree, branch).await?;
         }
         // Again, since the fetch before the cut can take long enough for someone to take the item.
@@ -1607,10 +1609,6 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
         rework: run.rework.as_ref().map(|rework| Reworking {
             rework,
             results: state.row_results(run.id),
-            pull_request: state
-                .opened_pull_request(run.project.id, run.number)
-                .unwrap_or_default()
-                .0,
         }),
     }
     .prompt();
@@ -1734,21 +1732,39 @@ fn stage_outcome(mut outcomes: Vec<Outcome>, done_before: bool) -> Outcome {
     Outcome::new(status, summary)
 }
 
-/// For a run whose stage got done. `None` ends the run.
+/// For a run whose stage got done. `None` ends the run. An error is for the dev, and for the agent
+/// that tries the stage again.
 async fn next_stage(state: &AppState, run: &Run) -> Result<Option<Stage>, String> {
-    if let Some(rework) = &run.rework
-        && run.stage == Stage::Rework
-        && rework::last_commit(&run.worktree).await? == rework.base
+    let next = match (&run.rework, run.stage) {
+        (Some(rework), Stage::Rework) => match rework::check_fix(state, run, rework).await {
+            Ok(false) if rework.unpushed => Ok(Some(Stage::Push)),
+            Ok(false) => Ok(Some(Stage::Summary)),
+            checked => checked.map(|_| None),
+        },
+        (_, Stage::Push) => rework::check_push(state, run).await.map(|()| None),
+        _ => Ok(None),
+    };
+    if let Err(e) = &next
+        && let Some(mut outcome) = state.outcome_of(run.id, run.agents[0].id)
     {
-        return Ok(Some(if rework.unpushed {
-            Stage::Push
-        } else {
-            Stage::Summary
-        }));
+        outcome.status = Status::Failed;
+        outcome.summary = format!("{e}\n\nWhat the stage did: {}", outcome.summary);
+        store_failure(state, run, &outcome);
+    }
+    if let Some(next) = next? {
+        return Ok(Some(next));
     }
     let checks = run.settings.browser_checks();
     let reworks = run.rework.is_some();
     Ok(run.stage.next(&state.review_of(run), checks, reworks))
+}
+
+/// The prompt of a retry reads it from there.
+fn store_failure(state: &AppState, run: &Run, outcome: &Outcome) {
+    let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
+    if let Err(e) = std::fs::write(file, json!(outcome).to_string()) {
+        eprintln!("could not write the outcome of run {}: {e}", run.id);
+    }
 }
 
 /// Runs the turns and then the stages after them, until one does not end done or the dev halts the
@@ -1835,11 +1851,7 @@ async fn finish(state: &Arc<AppState>, run: &Run, outcome: &Outcome) -> Result<(
             let e = format!(
                 "The stage got done, but the run could not end: {e}\n\nWhat the stage did: {summary}"
             );
-            // The prompt of a retry reads it from here.
-            let file = AgentFiles::of(state, run.id, run.agents[0].id).outcome;
-            if let Err(e) = std::fs::write(file, json!(failed(e.clone())).to_string()) {
-                eprintln!("could not write the outcome of run {}: {e}", run.id);
-            }
+            store_failure(state, run, &failed(e.clone()));
             state.pause_run(run, Some((Status::Failed.name(), &e)))
         }
     };

@@ -11,28 +11,33 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{OF_ITS_TRACKER, git, start_run};
+use super::{OF_ITS_TRACKER, Run, git, start_run, teardown};
 use crate::poll;
 use crate::projects::{AppState, Failure, bad_request, refuse, run_command};
 use crate::review::{Finding, Judgment};
 use crate::run_settings::RunSettings;
 use crate::stages::Stage;
-use crate::stream::{Outcome, RowEnd, RowResult, Status};
+use crate::stream::{Outcome, RowEnd, RowResult};
+use crate::tracker_writes;
 use crate::work_items::Thread;
 
-/// What a rework run was started with, as its run stores it.
-#[derive(Serialize, Deserialize)]
+/// What a rework run was started with, and what git showed of it since, as its run stores it.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Rework {
     rows: Vec<Picked>,
     /// The dev's, for no row in particular.
-    #[serde(default)]
     pub instructions: String,
+    /// The link of the pull request, which the project loses with another Tracker URL.
+    pub pull_request: String,
     /// The last commit of the branch before the run. Empty until the run begins.
-    #[serde(default)]
     pub base: String,
     /// An earlier run stopped before its push, so the remote branch lacks `base`.
-    #[serde(default)]
     pub unpushed: bool,
+    /// The last commit of the first Fix. Empty when it made none.
+    head: String,
+    /// The remote branch had `head` after a push, of this run or of a later one.
+    pushed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,30 +133,110 @@ pub(super) async fn fetch(at: &str, worktree: &Path, source: &str) -> Result<Str
     Ok(head)
 }
 
-pub(super) async fn last_commit(worktree: &Path) -> Result<String, String> {
+async fn last_commit(worktree: &Path) -> Result<String, String> {
     let head = ["-C", &worktree.to_string_lossy(), "rev-parse", "HEAD"];
     Ok(run_command("git", &head).await?.trim().into())
+}
+
+/// `false` too when the repository at `at` lacks one of the two.
+async fn holds(at: &str, branch: &str, commit: &str) -> bool {
+    let is_in = ["merge-base", "--is-ancestor", commit, branch];
+    git(at, &is_in).await.is_ok()
 }
 
 /// Takes over the commits that only the remote branch has, and returns the last commit and whether
 /// the remote branch lacks it.
 pub(super) async fn catch_up(worktree: &Path, branch: &str) -> Result<(String, bool), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
+    let conflict = |message: String| refuse(StatusCode::CONFLICT, message);
     let path = worktree.to_string_lossy();
+    let current = ["-C", &path, "branch", "--show-current"];
+    let current = run_command("git", &current).await.map_err(failed)?;
+    let current = current.trim();
+    if current != branch {
+        let has = match current {
+            "" => "no branch".into(),
+            other => format!("the branch {other}"),
+        };
+        return Err(conflict(format!(
+            "The worktree {path} has {has} checked out, not {branch}. Check out {branch} there, then press Fix again."
+        )));
+    }
     let source = format!("refs/heads/{branch}");
     let head = fetch(&path, worktree, &source).await.map_err(failed)?;
     let merged = git(&path, &["merge", "--quiet", "--ff-only", &head]).await;
+    let has_diverged = merged.is_err() && !holds(&path, &head, "HEAD").await;
     let on_remote = run_command("git", &["-C", &path, "rev-parse", &head]).await;
     let _ = git(&path, &["update-ref", "-d", &head]).await;
     merged.map_err(|e| {
-        let message = format!(
-            "The remote branch {branch} has commits that the worktree {path} cannot take over without a merge. Merge them into the local branch, then press Fix again.\n\n{e}"
+        let cannot = format!(
+            "The remote branch {branch} has commits that the worktree {path} cannot take over"
         );
-        refuse(StatusCode::CONFLICT, message)
+        if has_diverged {
+            return conflict(format!(
+                "{cannot} without a merge. Merge them into the local branch, then press Fix again."
+            ));
+        }
+        let why: Vec<_> = e.lines().filter(|l| !l.starts_with("hint:")).collect();
+        conflict(format!("{cannot}.\n\n{}", why.join("\n")))
     })?;
     let last = last_commit(worktree).await.map_err(failed)?;
     let unpushed = on_remote.map_err(failed)?.trim() != last;
     Ok((last, unpushed))
+}
+
+fn is_fixed(results: &[RowResult], place: usize) -> bool {
+    let result = results.iter().find(|result| result.row == place);
+    result.is_some_and(|result| result.result == RowEnd::Fixed)
+}
+
+/// Whether the first Fix of `run` made a commit, which git says and not the agent. An error is for a
+/// Fix that left its work uncommitted.
+pub(super) async fn check_fix(
+    state: &AppState,
+    run: &Run,
+    rework: &Rework,
+) -> Result<bool, String> {
+    let last = last_commit(&run.worktree).await?;
+    if last != rework.base {
+        state.store_in_rework(run.id, "$.head", &json!(last))?;
+        return Ok(true);
+    }
+    let results = state.row_results(run.id);
+    if (1..=rework.rows.len()).any(|place| is_fixed(&results, place)) {
+        let changes = teardown::uncommitted(&run.worktree.to_string_lossy()).await?;
+        if !changes.is_empty() {
+            return Err(format!(
+                "The agent reported rows as fixed, but it made no commit and left these changes in the worktree:\n\n{}",
+                changes.join("\n")
+            ));
+        }
+    }
+    Ok(false)
+}
+
+/// Asks the remote whether the push of `run` got there, whatever the agent said.
+pub(super) async fn check_push(state: &AppState, run: &Run) -> Result<(), String> {
+    let path = run.worktree.to_string_lossy();
+    let branch = run.branch.as_deref().unwrap_or_default();
+    let fetched = fetch(&path, &run.worktree, &format!("refs/heads/{branch}")).await;
+    let is_there = match &fetched {
+        Ok(head) => holds(&path, head, "HEAD").await,
+        Err(_) => false,
+    };
+    if let Ok(head) = &fetched {
+        let _ = git(&path, &["update-ref", "-d", head]).await;
+    }
+    if is_there {
+        return state.store_pushed(run, &path).await;
+    }
+    if !tracker_writes::are_on() {
+        return Ok(());
+    }
+    fetched?;
+    Err(format!(
+        "The remote branch {branch} lacks commits of the worktree {path}, so the push did not get there."
+    ))
 }
 
 impl AppState {
@@ -187,30 +272,64 @@ impl AppState {
         outcomes.flat_map(|outcome| outcome.rows).collect()
     }
 
-    /// The rows that the rework runs of a work item fixed. A thread counts once its fix is pushed,
-    /// which a later run does too: the commit stays on the branch.
-    fn fixed_rows(&self, project_id: i64, number: i64) -> BTreeSet<Row> {
+    fn store_in_rework(&self, run: i64, field: &str, value: &Value) -> Result<(), String> {
+        let store = "UPDATE runs SET rework = json_set(rework, ?1, json(?2)) WHERE id = ?3";
+        let db = self.db.lock().unwrap();
+        let stored = db.execute(store, params![field, value.to_string(), run]);
+        stored.map_err(|e| format!("could not store what git shows of run {run}: {e}"))?;
+        Ok(())
+    }
+
+    /// The remote branch has all commits of `run`, so those of earlier rework runs on it too.
+    async fn store_pushed(&self, run: &Run, worktree: &str) -> Result<(), String> {
+        self.store_in_rework(run.id, "$.pushed", &json!(true))?;
+        // By the run's own Tracker URL, since the project can have another one by now.
+        let earlier = "SELECT id, rework FROM runs WHERE rework IS NOT NULL AND id <> ?1
+            AND (project_id, work_item, tracker_url) =
+                (SELECT project_id, work_item, tracker_url FROM runs WHERE id = ?1)";
+        let earlier: Vec<(i64, Option<String>)> =
+            self.rows(earlier, [run.id], |r| Ok((r.get(0)?, r.get(1)?)));
+        for (id, rework) in earlier {
+            if let Some(rework) = Rework::stored(rework)
+                && !rework.pushed
+                && !rework.head.is_empty()
+                && holds(worktree, "HEAD", &rework.head).await
+            {
+                self.store_in_rework(id, "$.pushed", &json!(true))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows that the rework runs of a work item fixed: only with a commit, which has to be on the
+    /// remote branch for a thread, and at least on the local one for a finding.
+    async fn fixed_rows(&self, project_id: i64, number: i64) -> BTreeSet<Row> {
         let reworks = format!(
-            "SELECT id, rework FROM runs WHERE project_id = ?1 AND work_item = ?2
-                AND rework IS NOT NULL AND {OF_ITS_TRACKER} ORDER BY id DESC"
+            "SELECT id, rework, COALESCE(branch, ''),
+                COALESCE(clone_path, (SELECT clone_path FROM projects WHERE id = ?1))
+             FROM runs WHERE project_id = ?1 AND work_item = ?2
+                AND rework IS NOT NULL AND {OF_ITS_TRACKER}"
         );
-        let reworks: Vec<(i64, String)> = self.rows(&reworks, [project_id, number], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        });
+        let reworks: Vec<(i64, String, String, String)> =
+            self.rows(&reworks, [project_id, number], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            });
         let mut fixed = BTreeSet::new();
-        let mut is_pushed = false;
-        for (run, rework) in reworks {
+        for (run, rework, branch, clone_path) in reworks {
             let Ok(rework) = serde_json::from_str::<Rework>(&rework) else {
                 eprintln!("run {run} has unreadable rows to rework");
                 continue;
             };
-            let mut pushes = self.outcomes_of(run, Stage::Push);
-            is_pushed |= pushes.any(|push| push.status == Status::Done);
+            let branch = format!("refs/heads/{branch}");
+            if rework.head.is_empty()
+                || !rework.pushed && !holds(&clone_path, &branch, &rework.head).await
+            {
+                continue;
+            }
             let results = self.row_results(run);
             for (place, picked) in (1..).zip(rework.rows) {
-                let result = results.iter().find(|result| result.row == place);
-                let is_fixed = result.is_some_and(|result| result.result == RowEnd::Fixed);
-                if is_fixed && (is_pushed || matches!(picked.row, Row::Finding { .. })) {
+                let counts = rework.pushed || matches!(picked.row, Row::Finding { .. });
+                if counts && is_fixed(&results, place) {
                     fixed.insert(picked.row);
                 }
             }
@@ -246,12 +365,12 @@ impl AppState {
         parked
     }
 
-    fn left_to_fix(&self, project_id: i64, number: i64) -> Result<LeftToFix, Failure> {
+    async fn left_to_fix(&self, project_id: i64, number: i64) -> Result<LeftToFix, Failure> {
         let item = poll::last_read(self, project_id, number).ok_or_else(|| {
             let message = format!("#{number} is not on the board");
             refuse(StatusCode::NOT_FOUND, message)
         })?;
-        let fixed = self.fixed_rows(project_id, number);
+        let fixed = self.fixed_rows(project_id, number).await;
         let mut findings = self.parked_findings(project_id, number);
         findings.retain(|parked| {
             let (run, number) = (parked.run, parked.number);
@@ -295,14 +414,15 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
 ) -> Result<Json<LeftToFix>, Failure> {
-    state.left_to_fix(project_id, number).map(Json)
+    state.left_to_fix(project_id, number).await.map(Json)
 }
 
 #[derive(Deserialize)]
 pub struct Fix {
     settings: RunSettings,
-    #[serde(flatten)]
-    rework: Rework,
+    rows: Vec<Picked>,
+    #[serde(default)]
+    instructions: String,
 }
 
 pub async fn start(
@@ -310,19 +430,25 @@ pub async fn start(
     UrlPath((project_id, number)): UrlPath<(i64, i64)>,
     Json(Fix {
         settings,
-        mut rework,
+        mut rows,
+        instructions,
     }): Json<Fix>,
 ) -> Result<Json<Value>, Failure> {
-    if rework.rows.is_empty() && rework.instructions.trim().is_empty() {
+    if rows.is_empty() && instructions.trim().is_empty() {
         return Err(bad_request("Pick a row or write an instruction"));
     }
-    let left = state.left_to_fix(project_id, number)?;
-    for picked in &mut rework.rows {
+    let left = state.left_to_fix(project_id, number).await?;
+    for picked in &mut rows {
         picked.subject = left.subject_of(&picked.row).ok_or_else(|| {
             let message = "A picked row is no longer in the list";
             refuse(StatusCode::CONFLICT, message)
         })?;
     }
+    let rework = Rework {
+        rows,
+        instructions,
+        ..Rework::default()
+    };
     start_run(
         state,
         project_id,

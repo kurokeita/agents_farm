@@ -1217,6 +1217,8 @@ A rework run is a new, short run on a work item that already has a pull request.
 - A rework run follows the same failure, pause, stop and retry rules as any run. See Run lifecycle.
 - **The remote branch has commits that the worktree lacks:** the start takes them over when that needs no merge, and a start that fails later leaves them there. They are not commits of the run, so its Review leaves them out.
 - **The two have diverged:** the run does not start, and the error says why and names the worktree. The dev merges them by hand and presses Fix again.
+- **Something else keeps the worktree from those commits,** such as an uncommitted change to the same file: the run does not start, and the error gives git's reason.
+- **The worktree has another branch checked out, or none:** the run does not start, and the error names both branches.
 - **It happens during the run:** Push ends blocked and the run pauses. The dev brings the two together in the worktree, then presses Retry stage.
 - **The pull request is merged or closed during the run:** while the work item stays open, the run goes on. Its Push agent reads the state of the pull request first, pushes nothing, ends blocked and says which of the two it was.
 - An outside edit stops a rework run like any other run. A Drafted or Ready-for-merge work item is no such edit. See Run lifecycle.
@@ -1240,7 +1242,8 @@ A rework run is a new, short run on a work item that already has a pull request.
 
 - There is no dismiss action. The factory stores nothing about rows the dev does not want fixed.
 - A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
-- A parked finding stays listed until a rework run fixes it. The outcome of that run's first Fix says so, whether the run got to its push or not: the commit is on the branch, and the next push takes it along.
+- A row counts as fixed only when the first Fix of its run reported it so and git shows a commit of that Fix. It counts as pushed only when the remote branch has that commit, whatever the Push agent reported.
+- A parked finding stays listed until a rework run fixes it. The run need not get to its push: the commit is on the local branch, and the next push takes it along. When the local branch goes before that push, the finding is listed again.
 - A finding joins the list once its run is finished or stopped.
 - A review thread that an earlier rework run fixed and pushed, but nobody resolved, is still listed, with an "addressed" mark. When that run ended before its push, the push of a later rework run takes the commit along and counts too.
 - Findings parked by a rework run's own Review pass join the list.
@@ -1268,6 +1271,8 @@ A rework run goes through these stages in order:
 - See Pipeline for how Review and Judge work.
 - When the worktree is gone, the project's setup runs before the first Fix, as in Worktree and branch reuse.
 - The host sees whether the run made a commit: it compares the last commit of the branch with the one from before the run. A Retry stage of the first Fix keeps the commits of the agent before it, and they count.
+- When the first Fix reports a row as fixed, makes no commit and leaves uncommitted changes, the run pauses as failed and names the changes. With no row reported as fixed it goes on.
+- After Push the host reads the remote branch. When it lacks the worktree's last commit, the run pauses as failed and says so. With tracker writes off the run goes on, and nothing counts as pushed.
 - An earlier run can stop before its push. When the next rework run commits nothing itself, it goes from the first Fix straight to Push, which takes the earlier commits along. The host sees them at the start, when it compares the branch with the remote one.
 - In the stored run, the outcome files and the API the first Fix is `rework`, the second `fix` and the push `push`.
 - The push adds the new commits to the same branch. It never forces, merges or rebases. A rework run opens no pull request.
@@ -1679,7 +1684,7 @@ The SQLite file holds:
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
-- The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. Each has its instruction, its Details tick and its text as the list had it at the start. With them go the dialog-wide instructions and the last commit of the branch from before the run. What became of each row is in the outcome file.
+- The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. Each has its instruction, its Details tick and its text as the list had it at the start. With them go the dialog-wide instructions, the link of the pull request, the last commit of the branch from before the run and the one after its first Fix, and whether the remote branch has the latter. What became of each row is in the outcome file.
 - Each agent's session id, and its farmhand number until its run pauses.
 - The default run settings, as one row for the whole factory.
 - The tab title prefix, as one row for the whole factory. No run stores a copy of it.
@@ -1750,7 +1755,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
-- Fix is `POST` on the same path, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, and a remote branch that has diverged.
+- Fix is `POST` on the same path, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
 - From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.

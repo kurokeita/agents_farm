@@ -231,7 +231,6 @@ fn quoted(text: &str) -> String {
 pub struct Reworking<'a> {
     pub rework: &'a Rework,
     pub results: Vec<RowResult>,
-    pub pull_request: String,
 }
 
 pub struct Work<'a> {
@@ -322,8 +321,9 @@ impl Work<'_> {
             ""
         };
         let path = match &self.rework {
-            Some(Reworking { pull_request, .. }) => format!(
-                "reworks the open pull request {pull_request} of {issue}, in stages, each with a fresh agent: rework, {review}{final_check}push, summary"
+            Some(Reworking { rework, .. }) => format!(
+                "reworks the open pull request {} of {issue}, in stages, each with a fresh agent: rework, {review}{final_check}push, summary",
+                rework.pull_request
             ),
             None => format!(
                 "takes {issue} to a draft pull request, in stages, each with a fresh agent: verify, implement, {check}simplify, {review}{final_check}draft-pr, summary"
@@ -509,10 +509,7 @@ The dev's instructions for no row in particular:
     }
 
     fn became_of_the_rows(&self) -> String {
-        let Some(Reworking {
-            rework, results, ..
-        }) = &self.rework
-        else {
+        let Some(Reworking { rework, results }) = &self.rework else {
             return String::new();
         };
         let ended = rework.ended(results);
