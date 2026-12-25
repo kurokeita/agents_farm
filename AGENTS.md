@@ -21,6 +21,8 @@ Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.js
 
 When the user asks you to start implementing an issue, always load the `work-pipeline` skill before the first edit, even when the user does not name it.
 
+Exception: when your prompt says that you are an agent of a factory run, never load `work-pipeline`. The factory runs those stages itself, so do only your own.
+
 ### Issue tracker
 
 Issues live in GitHub Issues on kurokeita/agents_farm, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
