@@ -285,12 +285,20 @@ function EntryRow({
 }
 
 // A list that shrinks at its end leaves the end, and then no longer follows it.
-const observeRect: typeof observeElementRect = (list, onRect) =>
-	observeElementRect(list, (rect) => {
-		const shrunkBy = (list.scrollRect?.height ?? 0) - rect.height;
+const observeRect: typeof observeElementRect = (list, onRect) => {
+	// By what the list last knew: the page may already show a smaller box and more text at once.
+	list.isAtEnd = (threshold = 1) =>
+		list.getTotalSize() -
+			(list.scrollRect?.height ?? 0) -
+			(list.scrollOffset ?? 0) <=
+		threshold;
+	return observeElementRect(list, (rect) => {
+		const shrunk = rect.height < (list.scrollRect?.height ?? 0);
+		const follow = shrunk && list.isAtEnd();
 		onRect(rect);
-		if (shrunkBy > 0 && list.isAtEnd(shrunkBy + 1)) list.scrollToEnd();
+		if (follow) list.scrollToEnd();
 	});
+};
 
 function TranscriptList({ stage }: { stage: string }) {
 	const entries = useTranscript((s) => s.entries);
@@ -300,6 +308,9 @@ function TranscriptList({ stage }: { stage: string }) {
 		getScrollElement: () => box.current,
 		estimateSize: () => 60,
 		overscan: 6,
+		// Here and not in the CSS, where the list would not count it and would take 16 px for the end.
+		paddingStart: 8,
+		paddingEnd: 8,
 		anchorTo: "end",
 		followOnAppend: true,
 		observeElementRect: observeRect,
