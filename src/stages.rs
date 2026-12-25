@@ -80,21 +80,14 @@ impl Stage {
         Stage::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// `None` ends the run. `committed` is whether a rework run made a commit, and `None` in any other
-    /// run.
-    pub fn next(
-        self,
-        review: &Review,
-        browser_checks: bool,
-        committed: Option<bool>,
-    ) -> Option<Stage> {
+    /// `None` ends the run. A rework run that committed nothing leaves this path after its first stage.
+    pub fn next(self, review: &Review, browser_checks: bool, reworks: bool) -> Option<Stage> {
         match self {
-            Stage::Setup if committed.is_some() => Some(Stage::Rework),
+            Stage::Setup if reworks => Some(Stage::Rework),
             Stage::Setup => Some(Stage::Verify),
             Stage::Verify => Some(Stage::Implement),
             Stage::Implement if browser_checks => Some(Stage::BrowserCheck),
             Stage::Implement | Stage::BrowserCheck => Some(Stage::Simplify),
-            Stage::Rework if committed == Some(false) => Some(Stage::Summary),
             Stage::Simplify | Stage::Rework if review.reviewers > 0 => Some(Stage::Review),
             Stage::Review => Some(Stage::Judge),
             Stage::Judge if !review.to_fix().is_empty() => Some(Stage::Fix),
@@ -105,10 +98,7 @@ impl Stage {
             | Stage::Rework
             | Stage::Judge
             | Stage::Fix
-            | Stage::FinalBrowserCheck => Some(match committed {
-                Some(_) => Stage::Push,
-                None => Stage::DraftPr,
-            }),
+            | Stage::FinalBrowserCheck => Some(if reworks { Stage::Push } else { Stage::DraftPr }),
             Stage::DraftPr | Stage::Push => Some(Stage::Summary),
             Stage::Triage | Stage::Summary | Stage::Teardown => None,
         }

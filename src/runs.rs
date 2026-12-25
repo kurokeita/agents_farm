@@ -1736,18 +1736,19 @@ fn stage_outcome(mut outcomes: Vec<Outcome>, done_before: bool) -> Outcome {
 
 /// For a run whose stage got done. `None` ends the run.
 async fn next_stage(state: &AppState, run: &Run) -> Result<Option<Stage>, String> {
-    let committed = match &run.rework {
-        Some(rework) if run.stage == Stage::Rework => {
-            let committed = rework::last_commit(&run.worktree).await? != rework.base;
-            if !committed && rework.unpushed {
-                return Ok(Some(Stage::Push));
-            }
-            Some(committed)
-        }
-        rework => rework.as_ref().map(|_| true),
-    };
+    if let Some(rework) = &run.rework
+        && run.stage == Stage::Rework
+        && rework::last_commit(&run.worktree).await? == rework.base
+    {
+        return Ok(Some(if rework.unpushed {
+            Stage::Push
+        } else {
+            Stage::Summary
+        }));
+    }
     let checks = run.settings.browser_checks();
-    Ok(run.stage.next(&state.review_of(run), checks, committed))
+    let reworks = run.rework.is_some();
+    Ok(run.stage.next(&state.review_of(run), checks, reworks))
 }
 
 /// Runs the turns and then the stages after them, until one does not end done or the dev halts the
