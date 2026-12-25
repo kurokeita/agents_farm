@@ -540,9 +540,10 @@ async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
 /// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
 // shortcut: such a command is left to end by itself; kill it once they pile up.
 async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
-    timeout(CHECK_LIMIT, check)
-        .await
-        .unwrap_or_else(|_| Err(format!("it took longer than {CHECK_LIMIT:?}")))
+    timeout(CHECK_LIMIT, check).await.unwrap_or_else(|_| {
+        let limit = CHECK_LIMIT.as_secs();
+        Err(format!("The check took longer than {limit} seconds."))
+    })
 }
 
 fn run_with_worktree(state: &AppState, project_id: i64, number: i64) -> Result<Run, Failure> {
