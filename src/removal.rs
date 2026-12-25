@@ -69,29 +69,6 @@ impl AppState {
         blockers
     }
 
-    /// From the folders alone, so one of an earlier Tracker URL or of a triage counts too.
-    fn worktree_folders(&self, id: i64) -> Vec<String> {
-        let folders = std::fs::read_dir(self.data_dir.join("worktrees"));
-        let mut found: Vec<String> = folders
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|folder| {
-                let name = folder.file_name().into_string().ok()?;
-                let is_ours = ["work", "triage"].map(|kind| format!("{kind}-{id}-"));
-                let is_ours = is_ours.iter().any(|start| name.starts_with(start));
-                let number = name.rsplit('-').next().filter(|_| is_ours)?;
-                let path = folder.path();
-                Some(format!(
-                    "#{number} still has a worktree in {}",
-                    path.display()
-                ))
-            })
-            .collect();
-        found.sort();
-        found
-    }
-
     /// The folders go first: a row that is gone could no longer name one that is left behind.
     fn delete_project(&self, id: i64) -> Result<(), Failure> {
         for (run, agent) in self.agents_of(id, None) {

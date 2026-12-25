@@ -985,6 +985,34 @@ fn worktree_of(
     state.data_dir.join("worktrees").join(name)
 }
 
+impl AppState {
+    /// Each folder that `worktree_of` named for the project, as a removal blocker. From the folders
+    /// alone, so one of an earlier Tracker URL or of a triage counts too.
+    pub fn worktree_folders(&self, project: i64) -> Vec<String> {
+        let folders = std::fs::read_dir(self.data_dir.join("worktrees"));
+        let mut found: Vec<String> = folders
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|folder| {
+                let name = folder.file_name().into_string().ok()?;
+                let rest = name
+                    .strip_prefix("work-")
+                    .or_else(|| name.strip_prefix("triage-"))?;
+                let rest = rest.strip_prefix(&format!("{project}-"))?;
+                let number = rest.rsplit('-').next()?;
+                let path = folder.path();
+                Some(format!(
+                    "#{number} still has a worktree in {}",
+                    path.display()
+                ))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+}
+
 fn uuid_v4(hex: &str) -> String {
     format!(
         "{}-{}-4{}-8{}-{}",
