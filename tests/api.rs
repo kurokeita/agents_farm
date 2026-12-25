@@ -6637,6 +6637,21 @@ async fn an_app_that_outlives_the_teardown_is_named_after_a_new_run_too() {
 }
 
 #[tokio::test]
+async fn an_open_page_hears_of_a_worktree_that_was_deleted_by_hand() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut page = EventStream::open(&farm.host).await;
+
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+
+    page.find(|name, data| {
+        let snapshot: Value = serde_json::from_str(data).unwrap_or_default();
+        let is_gone = snapshot["farm"]["polls"]["1"]["worktrees"] == json!({});
+        (name == "snapshot" && is_gone).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_remote_that_never_answers_leaves_the_worktree_to_the_dev() {
     let farm = TriageFarm::drafted(json!({})).await;
     let silent = "sleep 25; git-upload-pack";

@@ -49,7 +49,7 @@ pub struct PollResult {
     worktrees: BTreeMap<i64, ListedWorktree>,
 }
 
-#[derive(Serialize, Clone, PartialEq)]
+#[derive(Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 struct ListedWorktree {
     tearing_down: bool,
@@ -199,6 +199,10 @@ fn record(
         }
         Err(_) => next.status = Status::Failed,
     }
+    // Only so that a folder which came or went counts as a change.
+    let there = state.worktrees(id).into_iter();
+    let idle = |number| (number, ListedWorktree::default());
+    next.worktrees = there.map(idle).collect();
     if *poll != next {
         *poll = next;
         let _ = state.changes.send(());
