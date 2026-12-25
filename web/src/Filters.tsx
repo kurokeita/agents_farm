@@ -1,6 +1,6 @@
 import { Button } from "@base-ui/react/button";
 import { Select } from "@base-ui/react/select";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { SelectField } from "./SelectField";
@@ -8,6 +8,7 @@ import {
 	type Filter,
 	type FilteredPanel,
 	request,
+	type UnsavedFilter,
 	useFarm,
 	type WorkItem,
 } from "./store";
@@ -33,46 +34,64 @@ function passes({ labels, number }: WorkItem, { tags, match, id }: Filter) {
 	return byTag && `${number}`.includes(id);
 }
 
+/** Both by `project/panel`, so a switch to another project neither drops nor reorders a save. */
+const pauses = new Map<string, ReturnType<typeof setTimeout>>();
+const lastSaves = new Map<string, Promise<void>>();
+
 export function useFilter(
 	project: number | undefined,
 	panel: FilteredPanel,
 	items: WorkItem[],
 ) {
+	const key = `${project}/${panel}`;
 	const saved = useFarm((s) => s.filters[`${project}`]?.[panel]);
-	/** Shown until it is saved, so a snapshot in between does not undo it. */
-	const [unsaved, setUnsaved] = useState<Filter>();
-	const [error, setError] = useState<string>();
-	const pause = useRef<ReturnType<typeof setTimeout>>(undefined);
-	const lastSave = useRef(Promise.resolve());
-	const filter = unsaved ?? saved ?? NO_FILTER;
+	const unsaved = useFarm((s) => s.unsavedFilters[key]);
+	const filter = unsaved?.filter ?? saved ?? NO_FILTER;
+
+	const setUnsaved = (unsaved: UnsavedFilter | undefined) =>
+		useFarm.setState(({ unsavedFilters }) => ({
+			unsavedFilters: { ...unsavedFilters, [key]: unsaved },
+		}));
 
 	async function save(filter: Filter) {
 		const url = `/api/projects/${project}/filters/${panel}`;
 		const { error } = await request(url, "PUT", filter);
-		setError(error && `Saving the filter failed. ${error}`);
-		if (error) return;
-		useFarm.setState(({ filters }) => ({
-			filters: {
-				...filters,
-				[`${project}`]: { ...filters[`${project}`], [panel]: filter },
-			},
-		}));
-		setUnsaved((latest) => (latest === filter ? undefined : latest));
+		if (!error) {
+			useFarm.setState(({ filters }) => ({
+				filters: {
+					...filters,
+					[`${project}`]: { ...filters[`${project}`], [panel]: filter },
+				},
+			}));
+		}
+		// A later change has a save of its own.
+		if (useFarm.getState().unsavedFilters[key]?.filter !== filter) return;
+		setUnsaved(
+			error
+				? { filter, error: `Saving the filter failed. ${error}` }
+				: undefined,
+		);
 	}
 
 	function change(changes: Partial<Filter>, wait = 0) {
 		const next = { ...filter, ...changes };
-		setUnsaved(next);
-		clearTimeout(pause.current);
-		// It outlives the panel, so a quick switch to another project still saves the change.
-		pause.current = setTimeout(() => {
-			// One at a time, so the factory never stores an older change last.
-			lastSave.current = lastSave.current.then(() => save(next));
-		}, wait);
+		setUnsaved({ filter: next });
+		clearTimeout(pauses.get(key));
+		pauses.set(
+			key,
+			setTimeout(() => {
+				// One at a time, so the factory never stores an older change last.
+				const last = lastSaves.get(key) ?? Promise.resolve();
+				lastSaves.set(
+					key,
+					last.then(() => save(next)),
+				);
+			}, wait),
+		);
 	}
 
 	const shown = items.filter((item) => passes(item, filter));
-	return { items, shown, filter, change, error };
+	return { items, shown, filter, change, error: unsaved?.error };
 }
 
 function TagSelect(props: {
@@ -82,19 +101,26 @@ function TagSelect(props: {
 }) {
 	const id = useId();
 	const { offered, chosen } = props;
-	const tags = [...new Set([...offered, ...chosen])].sort((a, b) =>
+	/** Once unticked, a tag that no work item carries keeps its option, which has the focus. */
+	const [kept, setKept] = useState<string[]>([]);
+	const tags = [...new Set([...offered, ...chosen, ...kept])].sort((a, b) =>
 		a.localeCompare(b),
 	);
 	return (
 		<div className="field">
 			<span id={id}>Tags</span>
-			<Select.Root multiple value={chosen} onValueChange={props.onChange}>
+			<Select.Root
+				multiple
+				value={chosen}
+				onValueChange={props.onChange}
+				onOpenChange={(open) => open && setKept([...kept, ...chosen])}
+			>
 				<Select.Trigger
 					className="pixel-button"
 					aria-labelledby={id}
 					disabled={tags.length === 0}
 				>
-					<Select.Value>
+					<Select.Value className="chosen-tags">
 						{(tags: string[]) => tags.join(", ") || "No tags chosen"}
 					</Select.Value>
 				</Select.Trigger>

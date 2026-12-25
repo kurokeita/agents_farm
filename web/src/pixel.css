@@ -423,12 +423,20 @@ textarea.pixel-input {
 	min-width: 140px;
 }
 
-.filtered {
-	align-items: center;
+.filters {
+	align-items: flex-start;
 }
 
-.filtered .pixel-button.tiny {
-	margin: 0;
+.chosen-tags {
+	display: -webkit-box;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.filtered {
+	align-items: center;
 }
 
 .tag-options {
@@ -578,6 +586,10 @@ textarea.pixel-input {
 	padding: 5px 6px;
 	font-size: 8px;
 	box-shadow: 2px 2px 0 var(--ink);
+}
+
+.filtered .pixel-button.tiny {
+	margin: 0;
 }
 
 .pane-backdrop {

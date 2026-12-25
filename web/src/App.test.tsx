@@ -38,6 +38,7 @@ beforeEach(() => {
 		tabTitlePrefix: "Agents Farm",
 		hideOthers: false,
 		filters: {},
+		unsavedFilters: {},
 		path: "/",
 	});
 	history.replaceState(null, "", "/");
@@ -1263,14 +1264,50 @@ test("each change of a filter is one save, typing waits for a pause, and a snaps
 	);
 });
 
-test("a filter that is not saved stays on and says why", async () => {
+test("a filter that is not saved stays on and says why, also after a look at another project", async () => {
 	stubFetch(500, { error: "not saved: disk full" });
-	const warehouse = openWarehouse(tagged(12), tagged(7));
+	openWarehouse(tagged(12), tagged(7));
+	const warehouse = () => screen.getByRole("dialog", { name: /^Warehouse/ });
 	fill("Work item id", "12");
-	expect(await within(warehouse).findByRole("alert")).toHaveTextContent(
-		"Saving the filter failed. not saved: disk full",
+	const why = "Saving the filter failed. not saved: disk full";
+	expect(await within(warehouse()).findByRole("alert")).toHaveTextContent(why);
+	expect(rowsOf(warehouse())).toEqual(["Item 12"]);
+
+	const { polls } = farm();
+	act(() =>
+		useFarm.setState({
+			farm: {
+				...farm(),
+				projects: [widgets, gadgets],
+				polls: { "2": polls[1] },
+			},
+			path: "/projects/2",
+		}),
 	);
-	expect(rowsOf(warehouse)).toEqual(["Item 12"]);
+	expect(rowsOf(warehouse())).toEqual(["Item 12", "Item 7"]);
+	expect(warehouse()).not.toHaveTextContent(why);
+
+	act(() =>
+		useFarm.setState({ farm: { ...farm(), polls }, path: "/projects/1" }),
+	);
+	expect(rowsOf(warehouse())).toEqual(["Item 12"]);
+	expect(warehouse()).toHaveTextContent(why);
+});
+
+test("a tag that no work item carries keeps its option, and so the focus, once it is unticked", async () => {
+	stubFetch(200, {});
+	const gone = { tags: ["gone"], match: "or" as const, id: "" };
+	useFarm.setState({ filters: { "1": { warehouse: gone } } });
+	openWarehouse(tagged(1));
+	fireEvent.click(screen.getByRole("combobox", { name: "Tags" }));
+	const option = await screen.findByRole("option", { name: "gone" });
+	expect(option).toHaveAttribute("aria-selected", "true");
+
+	fireEvent.pointerDown(option);
+	fireEvent.click(option);
+
+	expect(option).toBeInTheDocument();
+	expect(option).toHaveAttribute("aria-selected", "false");
 });
 
 test("Edit project does not take the place of the seed bag", () => {
