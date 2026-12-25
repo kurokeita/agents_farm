@@ -7,6 +7,7 @@ import { flushSync } from "react-dom";
 import { CommandButton } from "./CommandButton";
 import { DeleteTranscripts } from "./DeleteTranscripts";
 import { FeedbackBox } from "./FeedbackBox";
+import { Fix } from "./Fix";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
@@ -70,18 +71,22 @@ const RUN_STATES = {
 	finished: { label: "✔ FINISHED", chip: "passed" },
 };
 
-function workingStages({ stages, reviewers, browserChecks }: Run): Stage[] {
+function workingStages(run: Run): Stage[] {
+	const { stages, reviewers, browserChecks, rework } = run;
 	const reached = (chore: Stage) =>
 		stages.some(({ stage }) => stage === chore) ? [chore] : [];
-	return [
-		...reached("setup"),
+	const build: Stage[] = [
 		"verify",
 		"implement",
 		...(browserChecks ? (["browser-check"] as const) : []),
 		"simplify",
+	];
+	return [
+		...reached("setup"),
+		...(rework ? (["rework"] as const) : build),
 		...(reviewers > 0 ? (["review", "judge", "fix"] as const) : []),
 		...(browserChecks ? (["final-browser-check"] as const) : []),
-		"draft-pr",
+		rework ? "push" : "draft-pr",
 		"summary",
 		...reached("teardown"),
 	];
@@ -524,7 +529,7 @@ function PaneTabs({
 								</Button>
 								{isWaitingPlant(run) ? (
 									<CommandButton
-										label="Un-plant"
+										label={run.rework ? "Stop" : "Un-plant"}
 										send={() => commandRun(run.id, "stop", {})}
 									/>
 								) : (
@@ -700,6 +705,19 @@ export function DetailPane({
 							number={number}
 							offered={
 								item?.state === "working" &&
+								!item.agentActive &&
+								!item.pending &&
+								item.owner !== "other"
+							}
+						/>
+						<Fix
+							project={project}
+							number={number}
+							url={item?.url ?? project.trackerUrl}
+							offered={
+								(item?.state === "drafted" ||
+									item?.state === "ready-for-merge") &&
+								item.unresolvedThreads !== null &&
 								!item.agentActive &&
 								!item.pending &&
 								item.owner !== "other"

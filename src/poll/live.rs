@@ -42,6 +42,25 @@ async fn an_issue_lists_the_draft_that_closes_it() {
 
 #[tokio::test]
 #[ignore = "live"]
+async fn the_standing_draft_has_an_unresolved_review_thread() {
+    let Some(item) = standing_issue().await else {
+        return;
+    };
+    let draft = place("AGENTS_FARM_LIVE_GITHUB_PULL_REQUEST").unwrap();
+    let link = format!("{URL}/pull/{draft}");
+
+    let threads = repo().threads(&item, &link).await.unwrap();
+
+    let threads = threads.expect("the draft is an open pull request of the issue");
+    let is_whole = |t: &Thread| t.file.is_some() && !t.comments.is_empty();
+    assert!(
+        threads.iter().any(is_whole),
+        "{link} has no unresolved thread on a file"
+    );
+}
+
+#[tokio::test]
+#[ignore = "live"]
 async fn the_auth_check_passes() {
     let path = repo().path();
     assert_eq!(auth_check(&path, &path).await, None);

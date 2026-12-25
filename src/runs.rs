@@ -298,6 +298,7 @@ pub struct ListedRun {
     stages: Vec<ReachedStage>,
     reviewers: usize,
     browser_checks: bool,
+    rework: bool,
     /// What no agent has read yet, the oldest first.
     feedback: Vec<String>,
 }
@@ -616,7 +617,8 @@ impl AppState {
                                 AND w.work_item = r.work_item AND w.branch IS NOT NULL)
                         THEN r.port END, r.run_settings,
                     r.state = 'running' AND NOT EXISTS (SELECT 1 FROM agents h
-                        WHERE h.run_id = r.id AND h.farmhand IS NOT NULL)
+                        WHERE h.run_id = r.id AND h.farmhand IS NOT NULL),
+                    r.rework IS NOT NULL
                  FROM runs r WHERE r.project_id = ?1 AND r.{OF_ITS_TRACKER} ORDER BY r.id DESC"
             ),
             [project_id],
@@ -646,6 +648,7 @@ impl AppState {
                     port: port.filter(|_| worktrees.contains(&work_item)),
                     reviewers: settings.reviewer_count(),
                     browser_checks: settings.browser_checks(),
+                    rework: r.get(8)?,
                     stage,
                     stages,
                     feedback: feedback.remove(&id).unwrap_or_default(),
@@ -1500,7 +1503,7 @@ async fn prepare_run(
             .map_err(failed)?;
         }
         if let (Some(rework), Some(branch)) = (&mut start.rework, branch) {
-            rework.base = rework::catch_up(&worktree, branch).await?;
+            (rework.base, rework.unpushed) = rework::catch_up(&worktree, branch).await?;
         }
         // Again, since the fetch before the cut can take long enough for someone to take the item.
         let item = read_startable().await?;
@@ -1735,7 +1738,11 @@ fn stage_outcome(mut outcomes: Vec<Outcome>, done_before: bool) -> Outcome {
 async fn next_stage(state: &AppState, run: &Run) -> Result<Option<Stage>, String> {
     let committed = match &run.rework {
         Some(rework) if run.stage == Stage::Rework => {
-            Some(rework::last_commit(&run.worktree).await? != rework.base)
+            let committed = rework::last_commit(&run.worktree).await? != rework.base;
+            if !committed && rework.unpushed {
+                return Ok(Some(Stage::Push));
+            }
+            Some(committed)
         }
         rework => rework.as_ref().map(|_| true),
     };

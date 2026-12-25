@@ -366,6 +366,31 @@ async fn the_comment_command_of_the_triage_prompt_posts_markdown() {
 
 #[tokio::test]
 #[ignore = "live"]
+async fn a_linked_draft_has_an_unresolved_review_thread() {
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let mut drafts = items.iter().flat_map(|item| {
+        let ids = item.open_pull_requests(true);
+        ids.map(move |id| (item, id))
+    });
+    let Some((item, draft)) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+    let repo = format!("{}/_git/{}", board.url(), encoded(&board.project));
+    let link = format!("{repo}/pullrequest/{draft}");
+
+    let threads = board.threads(item, &link, &repo).await.unwrap();
+
+    let threads = threads.expect("the draft is an open pull request of the work item");
+    let is_whole = |t: &Thread| t.file.is_some() && !t.comments.is_empty();
+    assert!(
+        threads.iter().any(is_whole),
+        "{link} has no active thread on a file"
+    );
+}
+
+#[tokio::test]
+#[ignore = "live"]
 async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
     if !can_write() {
         return;

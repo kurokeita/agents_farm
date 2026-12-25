@@ -5,6 +5,57 @@ import { freeFarmhands } from "./farmhands";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { type RunSettings, type StartCommand, useFarm } from "./store";
 
+export function StartSettings({
+	settings,
+	onChange,
+	triageOnly,
+	instructionFiles,
+	hasBrowserSkill,
+}: {
+	settings: RunSettings;
+	onChange: (changes: Partial<RunSettings>) => void;
+	triageOnly?: boolean;
+	instructionFiles: string[];
+	hasBrowserSkill: boolean;
+}) {
+	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
+	const ticked = settings.instructionFiles;
+	return (
+		<>
+			<RunSettingsFields
+				settings={settings}
+				onChange={onChange}
+				triageOnly={triageOnly}
+				noBrowserChecksBecause={
+					hasBrowserSkill ? undefined : "This project has no browser skill."
+				}
+			/>
+			{instructionFiles.length > 0 && (
+				<fieldset className="field">
+					<legend>Instruction files</legend>
+					{instructionFiles.map((file) => (
+						<Tick
+							key={file}
+							label={file}
+							checked={ticked.includes(file)}
+							onChange={(tick) =>
+								onChange({
+									instructionFiles: instructionFiles.filter((f) =>
+										f === file ? tick : ticked.includes(f),
+									),
+								})
+							}
+						/>
+					))}
+				</fieldset>
+			)}
+			{allBusy && (
+				<p role="status">No farmhand is free, so the run will wait for one.</p>
+			)}
+		</>
+	);
+}
+
 export function RunSettingsDialog({
 	number,
 	command: only,
@@ -21,7 +72,6 @@ export function RunSettingsDialog({
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
-	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
 	const [command, setCommand] = useState(only ?? "triage");
 	const [chosen, setChosen] = useState<RunSettings>({
 		...useFarm.getState().runDefaults,
@@ -32,9 +82,6 @@ export function RunSettingsDialog({
 		browserChecks:
 			chosen.browserChecks && hasBrowserSkill && command === "work",
 	};
-	const change = (changes: Partial<RunSettings>) =>
-		setChosen({ ...chosen, ...changes });
-	const ticked = settings.instructionFiles;
 	const choice = (of: StartCommand) => ({
 		className: `pixel-button ${command === of ? "go" : ""}`,
 		"aria-pressed": command === of,
@@ -63,38 +110,13 @@ export function RunSettingsDialog({
 							</Button>
 						</div>
 					)}
-					<RunSettingsFields
+					<StartSettings
 						settings={settings}
-						onChange={change}
+						onChange={(changes) => setChosen({ ...chosen, ...changes })}
 						triageOnly={command === "triage"}
-						noBrowserChecksBecause={
-							hasBrowserSkill ? undefined : "This project has no browser skill."
-						}
+						instructionFiles={instructionFiles}
+						hasBrowserSkill={hasBrowserSkill}
 					/>
-					{instructionFiles.length > 0 && (
-						<fieldset className="field">
-							<legend>Instruction files</legend>
-							{instructionFiles.map((file) => (
-								<Tick
-									key={file}
-									label={file}
-									checked={ticked.includes(file)}
-									onChange={(tick) =>
-										change({
-											instructionFiles: instructionFiles.filter((f) =>
-												f === file ? tick : ticked.includes(f),
-											),
-										})
-									}
-								/>
-							))}
-						</fieldset>
-					)}
-					{allBusy && (
-						<p role="status">
-							No farmhand is free, so the run will wait for one.
-						</p>
-					)}
 					<div className="form-actions">
 						<Button className="pixel-button" onClick={onClose}>
 							Cancel

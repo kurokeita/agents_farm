@@ -60,6 +60,9 @@ export type Stage =
 	| "fix"
 	| "final-browser-check"
 	| "draft-pr"
+	/** The first Fix of a rework run. */
+	| "rework"
+	| "push"
 	| "summary"
 	| "teardown";
 
@@ -71,6 +74,7 @@ export type Run = {
 	/** 0 leaves Review, Judge and Fix out. */
 	reviewers: number;
 	browserChecks: boolean;
+	rework: boolean;
 	/** A waiting run waits for a farmhand. */
 	state: "waiting" | "running" | "paused" | "stopped" | "finished";
 	/** The dev's Pause or Stop ended an agent, so a paused run goes on with Resume. */
@@ -316,6 +320,41 @@ export async function request<T>(
 
 export type StartCommand = "triage" | "work";
 
+/** The texts in it are other people's or an agent's, so never safe to show unsanitized. */
+export type LeftToFix = {
+	findings: {
+		run: number;
+		number: number;
+		title: string;
+		file: string;
+		line: number | null;
+		body: string;
+		score: number;
+		verdict: "confirmed" | "refuted" | "unchecked";
+		/** Why the run did not fix it. */
+		reason: string;
+	}[];
+	threads: {
+		id: string;
+		url: string;
+		/** Null for one on the whole pull request. */
+		file: string | null;
+		line: number | null;
+		comments: { author: string; body: string }[];
+		/** A rework run has pushed a fix, but nobody has resolved it. */
+		addressed: boolean;
+	}[];
+};
+
+export type ReworkRow =
+	{ finding: { run: number; number: number } } | { thread: { id: string } };
+
+export type Rework = {
+	settings: RunSettings;
+	rows: (ReworkRow & { instruction: string; details: boolean })[];
+	instructions: string;
+};
+
 export type MoveAction =
 	| "ready-for-agent"
 	| "ready-for-human"
@@ -329,11 +368,12 @@ export async function postCommand(
 	number: number,
 	command:
 		| StartCommand
+		| "rework"
 		| "refresh"
 		| "move"
 		| "teardown"
 		| "delete-transcripts",
-	data: RunSettings | { action?: MoveAction } = {},
+	data: RunSettings | Rework | { action?: MoveAction } = {},
 ) {
 	const url = `/api/projects/${projectId}/work-items/${number}/${command}`;
 	return (await request(url, "POST", data)).error;

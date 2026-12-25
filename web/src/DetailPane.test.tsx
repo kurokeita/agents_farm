@@ -81,9 +81,9 @@ const pane = () => screen.getByRole("dialog", { name: "Add a farewell" });
 const openTranscriptTab = () =>
 	fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
 
-let loaded: (url: string) => Response | Promise<Response>;
-const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
-	loaded(url),
+let loaded: (url: string, init?: RequestInit) => Response | Promise<Response>;
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
+	loaded(url, init),
 );
 const transcriptOf = (
 	events: LoggedEvent[],
@@ -267,6 +267,7 @@ test("every run has a header, and only the latest is open until another is click
 		stages: [{ stage: "implement", agents: [4] }],
 		reviewers: 0,
 		browserChecks: false,
+		rework: false,
 		state: "stopped",
 		interrupted: false,
 		feedback: [],
@@ -896,11 +897,12 @@ test("a run with reviewers has a chip for Review, Judge and Fix too", () => {
 	expect(screen.getByRole("button", { name: "Interrupt now" })).toBeVisible();
 });
 
+const names = () => {
+	const bar = screen.getByRole("group", { name: "Run" });
+	return [...bar.querySelectorAll(".chip")].map((c) => c.textContent);
+};
+
 test("a run with browser checks has their two chips, with and without reviewers", () => {
-	const names = () => {
-		const bar = screen.getByRole("group", { name: "Run" });
-		return [...bar.querySelectorAll(".chip")].map((c) => c.textContent);
-	};
 	show(item({ state: "working" }), {
 		run: { ...reviewing, browserChecks: true },
 	});
@@ -928,6 +930,49 @@ test("a run with browser checks has their two chips, with and without reviewers"
 		"draft-pr",
 		"summary",
 	]);
+});
+
+test("a rework run has the chips of its own stages", () => {
+	const reworking: Run = {
+		...running,
+		stage: "rework",
+		stages: [
+			{ stage: "setup", agents: [4] },
+			{ stage: "rework", agents: [5] },
+		],
+		reviewers: 1,
+		browserChecks: true,
+		rework: true,
+	};
+	show(item({ state: "drafted" }), { run: reworking });
+	openTranscriptTab();
+	expect(names()).toEqual([
+		"setup",
+		"rework",
+		"review",
+		"judge",
+		"fix",
+		"final-browser-check",
+		"push",
+		"summary",
+	]);
+
+	const small: Run = {
+		...reworking,
+		stage: "push",
+		stages: [
+			{ stage: "rework", agents: [5] },
+			{ stage: "push", agents: [6] },
+		],
+		reviewers: 0,
+		browserChecks: false,
+	};
+	pollBrings({ runs: { "7": [small] } });
+	expect(names()).toEqual(["rework", "push", "summary"]);
+	expect(screen.getByRole("button", { name: "push" })).toHaveAttribute(
+		"aria-current",
+		"step",
+	);
 });
 
 test("a stage with several agents shows the one that is picked, also after a Resume", async () => {
@@ -1043,6 +1088,201 @@ test.each([
 	expect(screen.queryByRole("button", { name: "Start work" })).toBeNull();
 });
 
+const REWORK = "/api/projects/1/work-items/7/rework";
+const reviewed = item({
+	state: "drafted",
+	owner: "mine",
+	unresolvedThreads: 1,
+});
+const leaks = {
+	run: 2,
+	number: 3,
+	title: "The pump leaks",
+	file: "src/pump.ts",
+	line: 4,
+	body: "Close it, **always**.<img src=x onerror=alert(1)>",
+	score: 60,
+	verdict: "confirmed",
+	reason: "It leaks only at night.",
+};
+const slow = {
+	id: "a",
+	url: "https://github.com/acme/widgets/pull/9#discussion_a",
+	file: null,
+	line: null,
+	comments: [
+		{ author: "someone", body: "Too `slow`." },
+		{ author: "ghost", body: "Still." },
+	],
+	addressed: true,
+};
+const fixButton = () => screen.queryByRole("button", { name: "Fix" });
+const fixDialog = () => screen.getByRole("dialog", { name: "Fix #7" });
+const inFix = () => within(fixDialog());
+const row = (name: string) => within(inFix().getByRole("group", { name }));
+const leaksRow = () => row("The pump leaks");
+const slowRow = () => row("Thread on the pull request");
+const typeIn = (box: HTMLElement, value: string) =>
+	fireEvent.change(box, { target: { value } });
+function reworkAnswers(list: object, start = { status: 200, body: {} }) {
+	loaded = (_, init) =>
+		init?.method === "POST"
+			? Response.json(start.body, { status: start.status })
+			: Response.json(list);
+}
+async function openFix() {
+	const button = fixButton() as HTMLElement;
+	act(() => button.focus());
+	fireEvent.click(button);
+	await waitFor(() =>
+		expect(inFix().queryByText("Reading what is left to fix…")).toBeNull(),
+	);
+}
+
+test.each([
+	[{}, true],
+	[{ state: "ready-for-merge", unresolvedThreads: 0 }, true],
+	[{ unresolvedThreads: null }, false],
+	[{ state: "working" }, false],
+	[{ agentActive: true }, false],
+	[{ pending: true }, false],
+	[{ owner: "other" }, false],
+] as const)("a drafted work item with %o offers Fix: %s", (changes, offers) => {
+	show({ ...reviewed, ...changes });
+	expect(fixButton() !== null).toBe(offers);
+});
+
+test("the Fix dialog lists findings and threads, and sends the picked ones", async () => {
+	reworkAnswers({ findings: [leaks], threads: [slow] });
+	show(reviewed);
+	useFarm.setState({
+		farm: {
+			...useFarm.getState().farm,
+			projects: [{ ...widgets, instructionFiles: ["AGENTS.md"] }],
+		},
+	});
+	const button = fixButton();
+	await openFix();
+	await waitFor(() => expect(fixDialog()).toHaveFocus());
+
+	expect(fixDialog()).toHaveTextContent("src/pump.ts:4 · 60 confirmed · run 2");
+	expect(leaksRow().getByText("always").tagName).toBe("STRONG");
+	expect(fixDialog().querySelector("img")).toBeNull();
+	expect(leaksRow().getByText(/It leaks only at night/)).toBeVisible();
+	expect(slowRow().getByText("addressed")).toBeVisible();
+	expect(slowRow().getByText("someone")).toBeVisible();
+	expect(slowRow().getByText("Still.")).toBeVisible();
+	expect(slowRow().getByRole("link", { name: /tracker/ })).toHaveAttribute(
+		"href",
+		slow.url,
+	);
+	expect(leaksRow().queryByText("addressed")).toBeNull();
+	expect(
+		inFix().getByRole("combobox", { name: "Reviewers" }),
+	).toHaveTextContent("1");
+	expect(
+		inFix().getByRole("checkbox", { name: "AGENTS.md" }),
+	).not.toBeChecked();
+
+	const fix = inFix().getByRole("button", { name: "Fix" });
+	expect(fix).toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(fix);
+	expect(leaksRow().queryByRole("textbox")).toBeNull();
+	fireEvent.click(leaksRow().getByRole("checkbox", { name: "The pump leaks" }));
+	typeIn(leaksRow().getByRole("textbox"), "Close it at the end.");
+	fireEvent.click(leaksRow().getByRole("checkbox", { name: "Details" }));
+	expect(fix).not.toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(fix);
+
+	await waitFor(() =>
+		expect(screen.queryByRole("dialog", { name: "Fix #7" })).toBeNull(),
+	);
+	expect(button).toHaveFocus();
+	const picked = {
+		finding: { run: 2, number: 3 },
+		instruction: "Close it at the end.",
+		details: true,
+	};
+	const settings = { ...runSettings, reviewerCount: 1 };
+	expect(posted()).toEqual([
+		[REWORK, { settings, rows: [picked], instructions: "" }],
+	]);
+});
+
+test("what the dev typed outlives a poll and a refused start, which reads the list again", async () => {
+	const why = "A picked row is no longer in the list";
+	const refused = { status: 409, body: { error: why } };
+	reworkAnswers({ findings: [leaks], threads: [slow] }, refused);
+	show(reviewed);
+	await openFix();
+	fireEvent.click(leaksRow().getByRole("checkbox"));
+	fireEvent.click(slowRow().getByRole("checkbox"));
+	typeIn(slowRow().getByRole("textbox"), "Cache it.");
+	const all = inFix().getByRole("textbox", { name: /anything else/i });
+	typeIn(all, "Keep it small.");
+
+	pollBrings({ workItems: [{ ...reviewed, pending: true }] });
+	const actions = document.querySelector(".pane-actions");
+	expect(actions).not.toHaveTextContent("Fix");
+	expect(all).toHaveValue("Keep it small.");
+	expect(slowRow().getByRole("textbox")).toHaveValue("Cache it.");
+
+	reworkAnswers({ findings: [], threads: [slow] }, refused);
+	fireEvent.click(inFix().getByRole("button", { name: "Fix" }));
+
+	expect(await inFix().findByRole("alert")).toHaveTextContent(why);
+	expect(inFix().queryByRole("group", { name: "The pump leaks" })).toBeNull();
+	expect(all).toHaveValue("Keep it small.");
+	expect(slowRow().getByRole("textbox")).toHaveValue("Cache it.");
+
+	reworkAnswers({ findings: [], threads: [] });
+	fireEvent.click(inFix().getByRole("button", { name: "Fix" }));
+	await waitFor(() =>
+		expect(screen.queryByRole("dialog", { name: "Fix #7" })).toBeNull(),
+	);
+	expect(pane()).toContainElement(focused());
+	const thread = { thread: { id: "a" }, instruction: "Cache it." };
+	expect(posted().at(-1)?.[1]).toMatchObject({
+		rows: [{ ...thread, details: false }],
+		instructions: "Keep it small.",
+	});
+});
+
+test("with nothing left to fix, instructions alone start a rework run", async () => {
+	reworkAnswers({ findings: [], threads: [] });
+	show(reviewed);
+	await openFix();
+	expect(fixDialog()).toHaveTextContent("Nothing is left to fix");
+	const all = inFix().getByRole("textbox");
+	const fix = inFix().getByRole("button", { name: "Fix" });
+	typeIn(all, "  ");
+	expect(fix).toHaveAttribute("aria-disabled", "true");
+	typeIn(all, "Rename the pump.");
+	fireEvent.click(fix);
+	await waitFor(() => expect(posted()).toHaveLength(1));
+	expect(posted()[0][1]).toMatchObject({
+		rows: [],
+		instructions: "Rename the pump.",
+	});
+});
+
+test("the Fix dialog says that it reads the list, and why a read failed", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(reviewed);
+	fireEvent.click(fixButton() as HTMLElement);
+	expect(inFix().getByRole("status")).toHaveTextContent(
+		"Reading what is left to fix…",
+	);
+	await act(async () =>
+		answer(Response.json({ error: "#7 is not on the board" }, { status: 404 })),
+	);
+	expect(inFix().getByRole("alert")).toHaveTextContent(
+		"Could not read what is left to fix. #7 is not on the board",
+	);
+	expect(inFix().getByRole("status")).toBeEmptyDOMElement();
+});
+
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
 	openTranscriptTab();
@@ -1114,6 +1354,21 @@ test("a Plant that waits offers only Un-plant", async () => {
 	const bar = within(screen.getByRole("group", { name: "Run" }));
 	expect(bar.queryByRole("button", { name: RUN_ACTION })).toBeNull();
 	fireEvent.click(bar.getByRole("button", { name: "Un-plant" }));
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/stop", {}]]);
+});
+
+test("a rework run that waits for its first farmhand offers only Stop", async () => {
+	const waiting = { ...running, stages: [], rework: true };
+	show(item({ state: "drafted" }), {
+		run: { ...waiting, stage: "rework", state: "waiting" },
+	});
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	const actions = bar.getAllByRole("button", { name: RUN_ACTION });
+	expect(actions.map((button) => button.textContent)).toEqual(["Stop"]);
+	expect(bar.queryByRole("button", { name: "Un-plant" })).toBeNull();
+	fireEvent.click(actions[0]);
 	await act(async () => {});
 	expect(posted()).toEqual([["/api/runs/3/stop", {}]]);
 });

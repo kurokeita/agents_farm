@@ -1218,6 +1218,8 @@ A rework run is a new, short run on a work item that already has a pull request.
 - **The remote branch has commits that the worktree lacks:** the start takes them over when that needs no merge, and a start that fails later leaves them there. They are not commits of the run, so its Review leaves them out.
 - **The two have diverged:** the run does not start, and the error says why and names the worktree. The dev merges them by hand and presses Fix again.
 - **It happens during the run:** Push ends blocked and the run pauses. The dev brings the two together in the worktree, then presses Retry stage.
+- **The pull request is merged or closed during the run:** while the work item stays open, the run goes on. Its Push agent reads the state of the pull request first, pushes nothing, ends blocked and says which of the two it was.
+- An outside edit stops a rework run like any other run. A Drafted or Ready-for-merge work item is no such edit. See Run lifecycle.
 
 ### Fix dialog
 
@@ -1226,7 +1228,8 @@ A rework run is a new, short run on a work item that already has a pull request.
 - The dialog lists two sources of rows:
   - every parked finding from all earlier runs on the work item that no rework run has fixed;
   - the pull request review threads the tracker reports as unresolved.
-- Each row, finding or thread, has a tick, an instruction box for that row, and a Details checkbox.
+- Each row, finding or thread, has a tick, an instruction box for that row, and a Details checkbox. The box and the checkbox show once the row is ticked, so a long list stays short.
+- The dialog reads its rows when it opens. A poll changes neither the rows nor what the dev typed. A refused start keeps the dialog open with the reason and everything typed, and reads the rows again.
 - One dialog-wide instructions box covers anything not tied to a row.
 - The Fix action is enabled when at least one row is ticked or the dialog-wide box is not empty. Free-text instructions alone can start a rework run.
 - The dialog shows the same run settings as Plant, with the project's instruction files all unticked. See Pipeline for the settings.
@@ -1256,7 +1259,7 @@ A rework run goes through these stages in order:
 | 3 | Judge | the run made a commit and the reviewer count is above 0 |
 | 4 | Fix (second) | the run made a commit, the reviewer count is above 0 and the Judge left something to fix |
 | 5 | Final browser check | the run made a commit and browser checks are on for this run |
-| 6 | Push | the run made a commit |
+| 6 | Push | the run made a commit, or an earlier run left commits that the remote branch lacks |
 | 7 | Summary | always |
 
 - The Review and Judge pass covers only the new commits of this rework run.
@@ -1265,6 +1268,7 @@ A rework run goes through these stages in order:
 - See Pipeline for how Review and Judge work.
 - When the worktree is gone, the project's setup runs before the first Fix, as in Worktree and branch reuse.
 - The host sees whether the run made a commit: it compares the last commit of the branch with the one from before the run. A Retry stage of the first Fix keeps the commits of the agent before it, and they count.
+- An earlier run can stop before its push. When the next rework run commits nothing itself, it goes from the first Fix straight to Push, which takes the earlier commits along. The host sees them at the start, when it compares the branch with the remote one.
 - In the stored run, the outcome files and the API the first Fix is `rework`, the second `fix` and the push `push`.
 - The push adds the new commits to the same branch. It never forces, merges or rebases. A rework run opens no pull request.
 - In a rework run, the host posts the clip on the pull request after the push. See Pipeline.
@@ -1282,7 +1286,7 @@ A rework run goes through these stages in order:
 - A row with Details ticked is explained before it is fixed.
 - The rework run's Fix agent sends one inbox Question per Details row. The Question carries the explanation and the answers Fix and Skip, plus free text. See Inbox.
 - The Fix agent waits for the answers, then fixes what the dev kept.
-- When the run makes no commit (every Details row skipped and nothing else asked for), it goes straight to Summary. Review, Judge, the second Fix, Final browser check and the push are skipped, and no reply is proposed.
+- When the run makes no commit (every Details row skipped and nothing else asked for), it goes straight to Summary. Review, Judge, the second Fix, Final browser check and the push are skipped, and no reply is proposed. Only commits that an earlier run left unpushed still get their push. See Stages.
 
 ### Outcome and proposed replies
 
@@ -2013,6 +2017,7 @@ The farm is the v1 view of a project.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
+- The two stages that only a rework run has get no growth step of their own: its first Fix shows the step of Fix, and its Push that of Draft PR.
 - Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
@@ -2158,6 +2163,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - For a triage run the dialog shows only what triage uses: the judging group's model and effort, and the instruction files.
 - For a New or Ready-for-human seed the choice between triage and work sits at the top of the same dialog. Start work there reveals the other settings.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
+- The Fix dialog ends with the same settings. See Rework for how it fills them.
 
 ### Detail pane
 
@@ -2167,7 +2173,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, how many review threads are unresolved, Refresh and Close.
 - It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Review, Judge, `fix`, Final browser check, `push` and Summary.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
@@ -2185,7 +2191,7 @@ The pane shows:
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
-- **Fix:** a button that opens the Fix dialog. See Rework.
+- **Fix:** a button in the header that opens the Fix dialog. It shows on a Drafted or Ready-for-merge work item whose pull request a factory run opened, unless a run is unfinished or the work item is another person's. A waiting rework run offers Stop there, and no Un-plant, since its work item stays on its plot. See Rework.
 - **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
@@ -2269,7 +2275,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 | Backend, unit | Unit tests | Pure logic only: local state derivation, waiting-line order, the stream parser, plot placement |
 | Frontend, component | A simulated DOM, fed fake snapshots and events | The seed bag, detail pane, inbox and dialogs, and the keyboard and focus rules |
 | Farm scene | Logic only | Which plot, which crop stage, which farmhand goes where |
-| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft |
+| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft, fix a finding and a thread on it |
 
 - Most tests are backend tests through the API.
 - The farm scene gets no pixel or screenshot comparison.

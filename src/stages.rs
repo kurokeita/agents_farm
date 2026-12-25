@@ -474,6 +474,7 @@ The findings to fix, each with its number:
             ),
             Stage::Push => format!(
                 "- Commit nothing. When the worktree holds uncommitted changes, end blocked and name them.
+- Read the state of the pull request first. When it was merged or closed, push nothing, end blocked and say which of the two it was.
 - Push the branch with exactly `git push origin {}`. That adds the run's commits to its open pull request, so open none and edit none.
 - When the remote refuses the push because its branch has commits that this worktree lacks, end blocked and name them. The dev brings the two together, so do not pull, merge, rebase or force.
 ",

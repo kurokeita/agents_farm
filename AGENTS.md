@@ -26,8 +26,8 @@ Only the dev runs it. An agent never does, unless the dev asks for it: it uses t
 Set up once, with the places in `.env` (see `.env.example`):
 
 1. Log in with `gh auth login` and `az login`, install the extension with `az extension add --name azure-devops`, and log in to `claude`. The plugin `mattpocock-skills` has to be on for every folder.
-2. In this repository, a standing open issue: unassigned, with the label `ready-for-agent`. A standing draft pull request whose description says `Fixes #<issue>`. Never merge, publish or close either.
-3. A scratch Azure DevOps project with the Scrum process, a repo named after the project, and a current iteration for its default team. It needs an unassigned work item in the state New with the tag `ready-for-agent`, one assigned to you, one with a Markdown description, one with a linked draft pull request, and a completed pull request whose branch is deleted. The refresh reads the area `Greenhouse` in `Sprint 1`, and needs the 12 work items and 2 active pull requests of the committed fixture there.
+2. In this repository, a standing open issue: unassigned, with the label `ready-for-agent`. A standing draft pull request whose description says `Fixes #<issue>`, with an unresolved review thread on a file. Never merge, publish or close either.
+3. A scratch Azure DevOps project with the Scrum process, a repo named after the project, and a current iteration for its default team. It needs an unassigned work item in the state New with the tag `ready-for-agent`, one assigned to you, one with a Markdown description, one with a linked draft pull request that has an active review thread on a file, and a completed pull request whose branch is deleted. The refresh reads the area `Greenhouse` in `Sprint 1`, and needs the 12 work items and 2 active pull requests of the committed fixture there.
 
 ## Agent skills
 

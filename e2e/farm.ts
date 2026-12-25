@@ -26,7 +26,9 @@ export const issue = {
 	closedByPullRequestsReferences: { nodes: [] },
 };
 
-export function ghCalls(issues: { number: number }[]) {
+export const pullRequest = `${trackerUrl}/pull/9`;
+
+export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 	const query = readFileSync("src/github_issues.graphql", "utf8");
 	const graphql = (operation: string, options: string[], answer: unknown) => ({
 		args: [
@@ -39,6 +41,7 @@ export function ghCalls(issues: { number: number }[]) {
 	const page = (repository: unknown) => ({
 		data: { viewer: { login: "me" }, repository },
 	});
+	const reviewThreads = { pageInfo: {}, nodes: threads };
 	const auth = `issue list --repo ${repo} --state all --limit 1 --json number`;
 	return [
 		graphql(
@@ -48,6 +51,11 @@ export function ghCalls(issues: { number: number }[]) {
 		),
 		...issues.map((issue) =>
 			graphql("OneIssue", ["-F", `number=${issue.number}`], page({ issue })),
+		),
+		graphql(
+			"ReviewThreads",
+			["--paginate", "--slurp", "-F", "number=9"],
+			[page({ pullRequest: { url: pullRequest, reviewThreads } })],
 		),
 		{ args: auth.split(" "), stdout: "[]" },
 		{ args: ["repo", "view", repo, "--json", "nameWithOwner"], stdout: "{}" },

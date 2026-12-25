@@ -3275,7 +3275,7 @@ async fn a_transcript_opened_late_holds_what_the_stream_carried() {
         json!({"id": id, "stage": "triage", "state": "finished",
             "interrupted": false, "lastEventAt": last_event_at, "port": null, "feedback": [],
             "stages": [{"stage": "triage", "agents": [id]}], "reviewers": 0,
-            "browserChecks": false})
+            "browserChecks": false, "rework": false})
     };
     let runs = json!({TRIAGED.to_string():
         [run(2, &second["lastEventAt"]), run(1, &loaded["lastEventAt"])]});
@@ -10330,6 +10330,7 @@ async fn a_rework_run_goes_only_through_the_stages_it_needs() {
         assert!(prompt.contains(&format!("`git push origin {BRANCH}`")));
         assert!(!prompt.contains("pr create"), "{prompt}");
         assert!(prompt.contains(PULL_REQUEST), "{prompt}");
+        assert!(prompt.contains("was merged or closed"), "{prompt}");
     }
 
     let setup = json!({"worktreeSetup": script_running(SETUP)});
@@ -10384,6 +10385,7 @@ async fn a_rework_run_gets_the_picked_rows_and_reports_what_became_of_each() {
     assert_eq!(question["body"], "a is about a race.");
     assert_eq!(question["options"], input["questions"][0]["options"]);
     farm.until("drafted", true).await;
+    assert_eq!(farm.latest_run().await["rework"], true);
     assert_eq!(farm.answer(question, &["Skip"]).await, 200);
     farm.until_run_is("finished").await;
     assert_eq!(farm.reached().await, ["rework", "push", "summary"]);
@@ -10459,6 +10461,84 @@ async fn a_rework_run_takes_over_a_remote_branch_that_moved_on_and_never_forces_
     farm.fixes(&run_settings(), json!([]), "Again.").await;
     farm.until_run_is("finished").await;
     assert_eq!(farm.on_remote(), farm.head_commit());
+}
+
+#[tokio::test]
+async fn a_rework_run_without_a_commit_pushes_what_an_earlier_one_left_unpushed() {
+    let farm = TriageFarm::to_fix(json!({
+        "rework": {"run": COMMIT}, "push": {"until": "/never"},
+    }))
+    .await;
+    let run = farm.fixes(&run_settings(), json!([]), "Fix it.").await;
+    farm.until_run_is_at("running", "push").await;
+    farm.stop_run(run).await;
+    assert_ne!(farm.on_remote(), farm.head_commit());
+    farm.script_rework(json!({"push": {"run": push()}}));
+    let mut settings = run_settings();
+    settings["reviewerCount"] = 1.into();
+
+    farm.fixes(&settings, json!([]), "Look.").await;
+
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.reached().await, ["rework", "push", "summary"]);
+    assert_eq!(farm.on_remote(), farm.head_commit());
+
+    farm.fixes(&settings, json!([]), "Look again.").await;
+    farm.until_run_is("finished").await;
+    assert_eq!(farm.reached().await, ["rework", "summary"]);
+}
+
+#[tokio::test]
+async fn an_outside_edit_stops_a_rework_run_and_keeps_its_work() {
+    let taken = || TriageFarm::reviewed(drafted(&["someone-else"]), &[], json!({}));
+    let done = || triage_scenario(closed("COMPLETED"), &[], json!({}));
+    for paused in [false, true] {
+        for over in [false, true] {
+            let farm = TriageFarm::to_fix(json!({"rework": {"until": "/never"}})).await;
+            let run = farm.fixes(&run_settings(), json!([]), "Fix it.").await;
+            wait_for(|| farm.prompts_of("rework").len() == 1).await;
+            if paused {
+                let pause = farm.command_of(run, "pause", &json!({})).await;
+                assert_eq!(pause.0, 200, "{pause:?}");
+                farm.until_run_is("paused").await;
+            }
+
+            farm.host.script(&if over { done() } else { taken() });
+
+            farm.until_run_is("stopped").await;
+            if over {
+                let notice = farm.teardown_notice().await;
+                assert!(notice["body"].as_str().unwrap().contains("It is done."));
+            } else {
+                farm.stopped_outside("assigned to someone-else").await;
+            }
+            assert!(farm.worktree().exists() && farm.has_branch(BRANCH));
+            assert!(farm.host.tracker_writes().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paused_rework_run_does_not_go_on_with_a_work_item_that_someone_else_took() {
+    let farm = TriageFarm::to_fix(json!({"rework": {"until": "/never"}})).await;
+    let run = farm.fixes(&run_settings(), json!([]), "Fix it.").await;
+    wait_for(|| farm.prompts_of("rework").len() == 1).await;
+    assert_eq!(farm.command_of(run, "pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+    // No poll brings the new owner, only the dev's Refresh.
+    let mut unlisted = TriageFarm::reviewed(drafted(&["someone-else"]), &[], json!({}));
+    unlisted["gh"][1]["exit"] = 1.into();
+    farm.host.script(&unlisted);
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+    let refresh = format!("/api/projects/1/work-items/{TRIAGED}/refresh");
+    let answer = send(reqwest::Method::POST, &farm.host, &refresh, &json!({})).await;
+    assert_eq!(answer.0, 200, "{answer:?}");
+
+    let refused = farm.command_of(run, "retry", &json!({})).await;
+
+    let why = json!({"error": "#41 is assigned to someone-else"});
+    assert_eq!(refused, (409, why));
+    farm.until_run_is("paused").await;
 }
 
 #[tokio::test]

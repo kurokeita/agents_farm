@@ -30,6 +30,9 @@ pub struct Rework {
     /// The last commit of the branch before the run. Empty until the run begins.
     #[serde(default)]
     pub base: String,
+    /// An earlier run stopped before its push, so the remote branch lacks `base`.
+    #[serde(default)]
+    pub unpushed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,13 +133,15 @@ pub(super) async fn last_commit(worktree: &Path) -> Result<String, String> {
     Ok(run_command("git", &head).await?.trim().into())
 }
 
-/// Takes over the commits that only the remote branch has, and returns the last commit.
-pub(super) async fn catch_up(worktree: &Path, branch: &str) -> Result<String, Failure> {
+/// Takes over the commits that only the remote branch has, and returns the last commit and whether
+/// the remote branch lacks it.
+pub(super) async fn catch_up(worktree: &Path, branch: &str) -> Result<(String, bool), Failure> {
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
     let path = worktree.to_string_lossy();
     let source = format!("refs/heads/{branch}");
     let head = fetch(&path, worktree, &source).await.map_err(failed)?;
     let merged = git(&path, &["merge", "--quiet", "--ff-only", &head]).await;
+    let on_remote = run_command("git", &["-C", &path, "rev-parse", &head]).await;
     let _ = git(&path, &["update-ref", "-d", &head]).await;
     merged.map_err(|e| {
         let message = format!(
@@ -144,7 +149,9 @@ pub(super) async fn catch_up(worktree: &Path, branch: &str) -> Result<String, Fa
         );
         refuse(StatusCode::CONFLICT, message)
     })?;
-    last_commit(worktree).await.map_err(failed)
+    let last = last_commit(worktree).await.map_err(failed)?;
+    let unpushed = on_remote.map_err(failed)?.trim() != last;
+    Ok((last, unpushed))
 }
 
 impl AppState {
@@ -312,7 +319,7 @@ pub async fn start(
     let left = state.left_to_fix(project_id, number)?;
     for picked in &mut rework.rows {
         picked.subject = left.subject_of(&picked.row).ok_or_else(|| {
-            let message = "A picked row is no longer in the list. Open Fix again";
+            let message = "A picked row is no longer in the list";
             refuse(StatusCode::CONFLICT, message)
         })?;
     }
