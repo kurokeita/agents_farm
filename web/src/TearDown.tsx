@@ -124,6 +124,7 @@ export function TearDown({
 	const blocked =
 		worktree?.tearingDown || poll?.runs[number]?.some((run) => !isOver(run));
 	if (asking && (!worktree || blocked)) setAsking(false);
+	if (error && worktree?.tearingDown) setError(undefined);
 
 	if (!worktree) return null;
 	return (

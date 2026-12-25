@@ -595,6 +595,10 @@ test("Tear down names the uncommitted and unpushed work before it starts", async
 	fireEvent.click(go);
 	expect(await screen.findByRole("alert")).toHaveTextContent("all busy");
 	expect(posted()).toEqual([["/api/projects/1/work-items/7/teardown", {}]]);
+
+	pollBrings({ worktrees: { "7": { tearingDown: true } } });
+	pollBrings(idleWorktree);
+	expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("Tear down still works when the check for unsaved work fails", async () => {
