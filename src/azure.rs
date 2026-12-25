@@ -194,16 +194,17 @@ impl Repo {
         az::<Value>(&self.organization, &args, None).await.map(drop)
     }
 
-    /// The thread is closed, so a policy on open comments does not hold the pull request up.
+    /// The thread is closed, so a policy on open comments does not hold the pull request up. An inner
+    /// error is one of the thread, an outer one comes before it.
     pub async fn post_clip(
         &self,
         pull_request: u64,
         text: &str,
         clip: &Path,
         name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Result<(), String>, String> {
         if !tracker_writes::allow(&format!("the clip on pull request {pull_request}")) {
-            return Ok(());
+            return Ok(Ok(()));
         }
         let url = self.attach(pull_request, clip, name).await?;
         let content = format!("{text}\n\n[{name}]({url})");
@@ -211,9 +212,9 @@ impl Repo {
         let thread = json!({"comments": [comment], "status": "closed"});
         let repository = (&*self.project, &*self.name);
         let body = Some(thread);
-        pull_request_threads::<Value>(&self.organization, repository, pull_request, body)
-            .await
-            .map(drop)
+        let added =
+            pull_request_threads::<Value>(&self.organization, repository, pull_request, body).await;
+        Ok(added.map(drop))
     }
 
     /// Leaves the thread as open as it was. `false` when tracker writes are off.

@@ -506,7 +506,8 @@ async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
     let case = async {
         let number = draft.parse().unwrap();
         let clip = crate::live::clip();
-        repo.post_clip(number, MARK, &clip, &name).await.unwrap();
+        let posted = repo.post_clip(number, MARK, &clip, &name).await;
+        posted.unwrap().unwrap();
         let threads = threads().await.unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0]["status"], "closed");

@@ -7846,15 +7846,19 @@ async fn clip_notice(host: &Host) -> String {
     find(&snapshot).unwrap()["body"].as_str().unwrap().into()
 }
 
+const MAY_BE_THERE: &str =
+    "The clip may not be on the pull request. Look there before you add it by hand:";
+
 #[tokio::test]
-async fn a_refused_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes_on() {
+async fn a_failed_clip_raises_a_notice_with_the_trackers_error_and_the_run_goes_on() {
     let refused = json!({"stderr": "no comment was posted: file too large", "exit": 1});
     let farm = TriageFarm::posting(json!({}), &refused).await;
 
     farm.until_run_is("finished").await;
 
     let body = clip_notice(&farm.host).await;
-    assert!(body.contains("file too large"), "{body}");
+    let error = "no comment was posted: file too large";
+    assert_eq!(body, format!("{MAY_BE_THERE} {error}"));
     assert_eq!(farm.host.calls("gh").len(), 1);
 }
 
@@ -7870,7 +7874,8 @@ async fn the_clip_goes_on_no_pull_request_of_another_repository() {
         farm.until_run_is("finished").await;
 
         let body = clip_notice(&farm.host).await;
-        assert!(body.contains("is not a pull request of"), "{body}");
+        let expected = format!("The clip is not on the pull request: `{link}` is not a pull");
+        assert!(body.starts_with(&expected), "{body}");
         assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
     }
 }
@@ -7976,6 +7981,15 @@ impl AzureRuns {
     /// A run with a clip that ends finished. `uploaded` is what `curl` prints with the login of each
     /// tenant, the default one first: the answer and its code.
     async fn finished_with_a_clip(uploaded: &[&str], tracker_writes: &str) -> AzureRuns {
+        AzureRuns::finished_after_a_post(uploaded, tracker_writes, &json!({})).await
+    }
+
+    /// The same. `answer` has the fields of how the call ends that adds the thread.
+    async fn finished_after_a_post(
+        uploaded: &[&str],
+        tracker_writes: &str,
+        answer: &Value,
+    ) -> AzureRuns {
         let seed = azure_seed("New", "ready-for-agent", "");
         let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &json!({}))).await;
         let url = runs.remote.path().to_str().unwrap();
@@ -7999,10 +8013,13 @@ impl AzureRuns {
             "draft-pr": {"outcome": opened},
         }));
         let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+        let mut thread = runs.clip_thread();
+        let answer = answer.as_object().unwrap().clone();
+        thread.as_object_mut().unwrap().extend(answer);
         let mut writes = vec![
             az_update(&CLAIM_AND_COMMIT, &claimed),
             az_patch(4, &[set_tags("")], 200, &json!({})),
-            runs.clip_thread(),
+            thread,
         ];
         let attachments = "https://dev.azure.com/acme/agents-farm/_apis/git/repositories/agents-farm/pullRequests/1/attachments";
         let mut uploads = vec![];
@@ -8124,9 +8141,21 @@ async fn a_clip_that_azure_devops_refuses_raises_a_notice_and_opens_no_thread() 
     let runs = AzureRuns::finished_with_a_clip(&[refused, ATTACHED], "on").await;
 
     let body = clip_notice(&runs.farm.host).await;
-    assert!(body.contains("The attachment is too large."), "{body}");
+    let expected = "The clip is not on the pull request: The attachment is too large.";
+    assert_eq!(body, expected);
     assert_eq!(runs.logins().len(), 1);
     assert_eq!(runs.threads(), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn a_clip_whose_thread_gets_no_answer_may_be_on_the_pull_request() {
+    let lost = json!({"stdout": "", "stderr": "ERROR: Connection aborted.", "exit": 1});
+
+    let runs = AzureRuns::finished_after_a_post(&[ATTACHED], "on", &lost).await;
+
+    let body = clip_notice(&runs.farm.host).await;
+    assert_eq!(body, format!("{MAY_BE_THERE} ERROR: Connection aborted."));
+    assert_eq!(runs.threads().len(), 1);
 }
 
 #[tokio::test]

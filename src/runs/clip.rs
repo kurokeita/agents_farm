@@ -144,16 +144,23 @@ fn post(state: &Arc<AppState>, run: &Run, link: String) {
     tokio::spawn(async move {
         let posted = async { upload(&repo_url, &link, run, &clip?).await }.await;
         let (result, notice) = match posted {
-            Ok(()) => ("posted", None),
-            Err(e) => ("failed", Some(e)),
+            Ok(Ok(())) => ("posted", None),
+            Ok(Err(e)) => {
+                let may_be =
+                    "The clip may not be on the pull request. Look there before you add it by hand";
+                ("failed", Some(format!("{may_be}: {e}")))
+            }
+            Err(e) => {
+                let body = format!("The clip is not on the pull request: {e}");
+                ("failed", Some(body))
+            }
         };
         let store = || {
             let mut db = state.db.lock().unwrap();
             let tx = db.transaction()?;
             let end = "UPDATE runs SET clip = ?1 WHERE id = ?2";
             tx.execute(end, params![result, run])?;
-            if let Some(e) = notice {
-                let body = format!("The clip is not on the pull request: {e}");
+            if let Some(body) = notice {
                 insert_clip_notice(&tx, project, number, &body)?;
             }
             tx.commit()
@@ -190,7 +197,13 @@ pub async fn on_github(repo: Repo, link: &str) -> Result<Result<(Repo, u64), Str
     Ok(number_in(&repo).map(|number| (repo, number)))
 }
 
-async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(), String> {
+/// An inner error is one of the call that posts, which can have gone through all the same.
+async fn upload(
+    repo_url: &str,
+    link: &str,
+    run: i64,
+    clip: &Path,
+) -> Result<Result<(), String>, String> {
     if let Some(repo) = azure::Repo::of(repo_url) {
         let number = pull_request(link, &format!("{}/pullrequest/", repo.url()))?;
         let end = clip.extension().unwrap_or_default().display();
@@ -200,7 +213,7 @@ async fn upload(repo_url: &str, link: &str, run: i64, clip: &Path) -> Result<(),
     }
     let repo = Repo::of(repo_url).ok_or("the clone's origin is on no known tracker")?;
     let (repo, number) = on_github(repo, link).await??;
-    repo.post_clip(number, TEXT, clip).await
+    Ok(repo.post_clip(number, TEXT, clip).await)
 }
 
 /// Answers a request for a part of the file too, which a player needs to jump.
