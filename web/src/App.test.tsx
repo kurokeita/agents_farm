@@ -137,6 +137,19 @@ test("with no project the add-project dialog is open and holds the four fields",
 	expect(screen.getByRole("combobox", { name: "Tracker" })).toBeVisible();
 });
 
+test("the second click of a double click leaves the dialog that the first one opened open", () => {
+	showProjects("/projects/1", widgets);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const dialog = screen.getByRole("dialog", { name: "Edit project" });
+	const backdrop = document.querySelector(".dialog-backdrop") as HTMLElement;
+	fireEvent.pointerDown(backdrop);
+	fireEvent.click(backdrop, { detail: 2 });
+	expect(dialog).toBeVisible();
+	fireEvent.pointerDown(backdrop);
+	fireEvent.click(backdrop, { detail: 1 });
+	expect(dialog).not.toBeInTheDocument();
+});
+
 test("the add-project dialog keeps what was typed while the stream is down", () => {
 	render(<App reconnect={() => {}} />);
 	fill("Name", "Widgets");
