@@ -20,8 +20,6 @@ import {
 } from "./store";
 import { TearDown } from "./TearDown";
 
-type OpenItem = (id: number, project: number, workItem: number) => void;
-
 const NO_DRAFT: Draft = { chosen: [], text: "" };
 const openId = (entry: number | undefined) => `open-entry-${entry}`;
 
@@ -103,7 +101,7 @@ function Question({ entry }: { entry: QuestionEntry }) {
 	);
 }
 
-function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenItem }) {
+function Entry({ entry, onOpen }: { entry: InboxEntry; onOpen?: OpenEntry }) {
 	const { id, workItem, run } = entry;
 	const project = useFarm((s) =>
 		s.farm.projects.find((p) => p.id === entry.project),
@@ -163,7 +161,7 @@ export function InboxEntries({
 	onOpen,
 }: {
 	entries: InboxEntry[];
-	onOpen?: OpenItem;
+	onOpen?: OpenEntry;
 }) {
 	if (entries.length === 0) return <p>Nothing waits on you.</p>;
 	return (
