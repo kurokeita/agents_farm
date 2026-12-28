@@ -931,6 +931,27 @@ test.each(["Cancel", "Escape"])(
 	},
 );
 
+test("the warning gives the focus back to the project dialog, not to the pane behind it", async () => {
+	await showSwitchedOn();
+	arrive(greeting);
+	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
+	const pane = screen.getByRole("dialog", { name: "Add a farewell" });
+	await waitFor(() => expect(pane).toContainElement(focused()));
+	const edit = { name: "Edit project", hidden: true };
+	fireEvent.click(screen.getByRole("button", edit));
+	const dialog = screen.getByRole("dialog", { name: "Edit project" });
+	await waitFor(() => expect(dialog).toContainElement(focused()));
+	nameField().focus();
+	rename("Gizmos");
+	clickNotification();
+	const asked = screen.getByRole("dialog", warning);
+	await waitFor(() => expect(asked).toContainElement(focused()));
+	leave("Cancel");
+	await waitFor(() => expect(asked).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(nameField()).toHaveFocus();
+});
+
 test("leaving the project dialog drops what was typed and opens the work item", async () => {
 	await showEditedProject(greeting);
 	clickNotification();
