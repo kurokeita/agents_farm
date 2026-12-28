@@ -40,7 +40,7 @@ pub enum Status {
 
 /// The latest poll of one project. Only its plots are stored. Any status but `Ok` is the stale mark.
 /// The work items hold tracker facts alone: `with_runs` puts the factory's runs on top.
-#[derive(Serialize, Clone, PartialEq)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PollResult {
     #[serde(skip)]
@@ -48,7 +48,11 @@ pub struct PollResult {
     /// Counts `replace` calls, so a poll that began before one is dropped as outdated.
     #[serde(skip)]
     replaced: u64,
+    #[serde(skip)]
+    error: Option<String>,
     status: Status,
+    /// From the start of a poll, or from the command that asks for one, to its end.
+    reading: bool,
     work_items: Option<Vec<WorkItem>>,
     plots: Plots,
     /// By work item number. Empty until `with_runs`.
@@ -59,7 +63,7 @@ pub struct PollResult {
     removal_blockers: Vec<String>,
 }
 
-#[derive(Serialize, Clone, PartialEq)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ListedWorktree {
     tearing_down: bool,
@@ -76,7 +80,9 @@ impl PollResult {
         PollResult {
             tracker,
             replaced: 0,
+            error: None,
             status: Status::Waiting,
+            reading: true,
             work_items: None,
             plots,
             runs: BTreeMap::new(),
@@ -137,7 +143,7 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
     let state = state.clone();
     tokio::spawn(async move {
         while let Some(tracker) = state.tracker(id) {
-            let replaced = replaced(&state, id);
+            let replaced = begin(&state, id);
             let begun = state.begun_runs(id);
             let result = match tracker.read_all(&kept(&state, id)).await {
                 Ok(mut items) => {
@@ -160,6 +166,14 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
             }
         }
     });
+}
+
+fn begin(state: &AppState, id: i64) -> Option<u64> {
+    let mut polls = state.polls.lock().unwrap();
+    let poll = polls.get_mut(&id)?;
+    poll.reading = true;
+    let _ = state.changes.send(());
+    Some(poll.replaced)
 }
 
 /// For a new tracker scope: the next poll starts at once. The plots go, unless only the iteration
@@ -227,21 +241,17 @@ fn record(
     if let Err(e) = state.report_poll(id, work_items.as_ref().err().map(String::as_str)) {
         eprintln!("could not store the poll notice of project {id}: {e}");
     }
-    let mut next = poll.clone();
+    poll.reading = false;
+    poll.error = work_items.as_ref().err().cloned();
     match work_items {
         Ok(items) => {
-            next.status = Status::Ok;
-            next.work_items = Some(items);
-            settle_plots(state, id, &mut next);
+            poll.status = Status::Ok;
+            poll.work_items = Some(items);
+            settle_plots(state, id, poll);
         }
-        Err(_) => next.status = Status::Failed,
+        Err(_) => poll.status = Status::Failed,
     }
-    // Only so that a folder which came or went counts as a change.
-    next.removal_blockers = state.worktree_folders(id);
-    if *poll != next {
-        *poll = next;
-        let _ = state.changes.send(());
-    }
+    let _ = state.changes.send(());
     true
 }
 
@@ -405,6 +415,42 @@ pub async fn refresh_one(
     replace(&state, id, &tracker, number, item);
     refresh(&state, id);
     Ok(Json(json!({})))
+}
+
+/// Refresh in the top bar: the project's next poll starts now. During a poll it waits for that one.
+pub async fn refresh_project(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<i64>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let no_project = || refuse(StatusCode::NOT_FOUND, "no such project");
+    let mut changes = state.changes.subscribe();
+    {
+        let mut polls = state.polls.lock().unwrap();
+        let poll = polls.get_mut(&id).ok_or_else(no_project)?;
+        state.check_not_removing(id)?;
+        if !poll.reading {
+            poll.reading = true;
+            let _ = state.changes.send(());
+            poll_now(&state, id);
+        }
+    }
+    loop {
+        {
+            let polls = state.polls.lock().unwrap();
+            let poll = polls.get(&id).ok_or_else(no_project)?;
+            if !poll.reading {
+                let failed = poll
+                    .error
+                    .clone()
+                    .map(|e| refuse(StatusCode::BAD_GATEWAY, e));
+                return failed.map_or(Ok(Json(json!({}))), Err);
+            }
+        }
+        // An error is only that it missed some.
+        let _ = changes.recv().await;
+    }
 }
 
 /// What a run start wrote, so that one that fails can take it back.

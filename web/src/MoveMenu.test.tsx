@@ -32,6 +32,7 @@ function brings(workItem: WorkItem) {
 					runs: {},
 					worktrees: {},
 					removalBlockers: [],
+					reading: false,
 				},
 			},
 		},

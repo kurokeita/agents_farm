@@ -195,6 +195,7 @@ async fn main() {
         .route("/api/projects", post(projects::add))
         .route("/api/projects/{id}", put(projects::edit))
         .route("/api/projects/{id}/remove", post(removal::remove))
+        .route("/api/projects/{id}/poll", post(poll::refresh_project))
         .route(
             "/api/projects/{id}/transcripts",
             get(transcript::size_of_project),
