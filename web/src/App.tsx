@@ -124,6 +124,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		poll?.workItems ? `${label} · ${belong.length}` : label;
 	const seedsLabel = counted("Seed bag", seeds);
 	const warehouseLabel = counted("Warehouse", done);
+	const workingIn = (project: number) => {
+		const count = farmhands.busy.filter((b) => b.project === project).length;
+		return count > 0 ? ` (${count})` : "";
+	};
 
 	return (
 		<>
@@ -146,6 +150,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 								</span>
 							)}
 							{p.name}
+							{workingIn(p.id)}
 						</Button>
 					))}
 				</div>
