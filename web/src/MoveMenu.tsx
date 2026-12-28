@@ -50,12 +50,12 @@ function confirmOf(
 		case "publish":
 			return {
 				title: `Publish #${number}?`,
-				text: "Every draft pull request of this work item is published. Reviewers are notified, and that cannot be taken back.",
+				text: "Every draft pull request of this work item is published, except those that belong to another project of this factory. Reviewers are notified, and that cannot be taken back.",
 			};
 		case "unpublish":
 			return {
 				title: `Un-publish #${number}?`,
-				text: "Every open pull request of this work item goes back to a draft.",
+				text: "Every open pull request of this work item goes back to a draft, except those that belong to another project of this factory.",
 			};
 		case "send-back":
 			if (onAzure) {

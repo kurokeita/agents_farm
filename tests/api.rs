@@ -13826,12 +13826,11 @@ async fn a_changed_clone_path_is_refused_while_a_run_is_about_to_cut_its_worktre
 /// only when they are saved, so all that a test sees after that comes from the factory itself.
 struct OneBoard {
     farm: TriageFarm,
-    _web: tempfile::TempDir,
+    web: tempfile::TempDir,
 }
 
-impl OneBoard {
-    async fn start(scenario: &Value) -> OneBoard {
-        let farm = TriageFarm::start_polling(scenario, 600_000).await;
+impl TriageFarm {
+    async fn add_web(&self) -> tempfile::TempDir {
         let web = clone_with_origin(Some("https://github.com/acme/web.git"));
         git(
             web.path(),
@@ -13839,11 +13838,19 @@ impl OneBoard {
         );
         let mut body = project_body(web.path(), OUR_URL);
         body["name"] = "Web".into();
-        let (status, body) = send(reqwest::Method::POST, &farm.host, "/api/projects", &body).await;
+        let (status, body) = send(reqwest::Method::POST, &self.host, "/api/projects", &body).await;
         assert_eq!(status, 200, "{body}");
-        let local = farm.remote.path().to_str().unwrap();
+        let local = self.remote.path().to_str().unwrap();
         git(web.path(), &["remote", "set-url", "origin", local]);
-        let board = OneBoard { farm, _web: web };
+        web
+    }
+}
+
+impl OneBoard {
+    async fn start(scenario: &Value) -> OneBoard {
+        let farm = TriageFarm::start_polling(scenario, 600_000).await;
+        let web = farm.add_web().await;
+        let board = OneBoard { farm, web };
         board.until(2, |poll| poll["status"] == "ok").await;
         board
     }
@@ -14223,6 +14230,680 @@ async fn an_azure_devops_work_item_leaves_the_other_project_on_its_board() {
         };
         assert_eq!(runs.writes(), written);
     }
+}
+
+const IN_WEB: &str = "https://github.com/acme/web/pull/3";
+
+#[tokio::test]
+async fn each_project_counts_and_writes_only_the_pull_requests_of_its_own_repository() {
+    for (pull_requests, states, moves) in [
+        (
+            vec![(true, PULL_REQUEST), (false, IN_WEB)],
+            ["drafted", "ready-for-merge"],
+            [
+                ("publish", format!("pr ready {PULL_REQUEST}")),
+                ("unpublish", format!("pr ready {IN_WEB} --undo")),
+            ],
+        ),
+        // A repository that is no project of the factory counts in every one.
+        (
+            vec![
+                (false, PULL_REQUEST),
+                (false, IN_WEB),
+                (true, IN_ANOTHER_REPO),
+            ],
+            ["drafted", "drafted"],
+            [
+                ("publish", format!("pr ready {IN_ANOTHER_REPO}")),
+                ("publish", format!("pr ready {IN_ANOTHER_REPO}")),
+            ],
+        ),
+    ] {
+        let allowed = moves.each_ref().map(|(_, write)| write.as_str());
+        let scenario = move_scenario(linked(&pull_requests), &allowed);
+        let board = OneBoard::start(&scenario).await;
+        for (project, state) in [1, 2].into_iter().zip(states) {
+            let is = |p: &Value| item(p, TRIAGED).is_some_and(|w| w["state"] == state);
+            board.until(project, is).await;
+            let path = format!("/api/projects/{project}/work-items/{TRIAGED}/threads");
+            let listed = board.farm.get(&path).await["pullRequests"].clone();
+            let listed: Vec<_> = listed.as_array().unwrap().iter().collect();
+            let listed: Vec<_> = listed.iter().map(|pr| pr["url"].clone()).collect();
+            let other = if project == 1 { IN_WEB } else { PULL_REQUEST };
+            let mut own: Vec<_> = pull_requests.iter().map(|(_, url)| json!(url)).collect();
+            own.retain(|url| url != other);
+            assert_eq!(listed, own, "project {project}");
+        }
+
+        let switch = board.farm.fake_file(".env");
+        std::fs::write(&switch, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+        for (project, (action, _)) in [1, 2].into_iter().zip(&moves) {
+            let action = json!({ "action": action });
+            assert_eq!(board.command(project, "move", &action).await.0, 409);
+        }
+        assert_eq!(board.farm.gh_writes(), [""; 0]);
+
+        std::fs::write(&switch, "AGENTS_FARM_TRACKER_WRITES=on\n").unwrap();
+        for (project, (action, _)) in [1, 2].into_iter().zip(&moves) {
+            let action = json!({ "action": action });
+            let (status, body) = board.command(project, "move", &action).await;
+            assert_eq!(status, 200, "project {project}: {body}");
+        }
+        assert_eq!(board.farm.gh_writes(), moves.map(|(_, write)| write));
+    }
+}
+
+#[tokio::test]
+async fn a_merge_in_one_repository_ends_no_worktree_of_the_project_of_another() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let _web = farm.add_web().await;
+    let head = farm.head_commit();
+    let with_ours = |state: &str| {
+        let mut facts = merged(&head);
+        let nodes = &mut facts["closedByPullRequestsReferences"]["nodes"];
+        let mut in_web = nodes[0].clone();
+        in_web["url"] = IN_WEB.into();
+        nodes[0]["state"] = state.into();
+        nodes.as_array_mut().unwrap().push(in_web);
+        facts
+    };
+    // Only the one of the other repository.
+    let mut in_web = with_ours("MERGED");
+    let nodes = &mut in_web["closedByPullRequestsReferences"]["nodes"];
+    nodes.as_array_mut().unwrap().remove(0);
+
+    farm.polled(&in_web).await;
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("not seen every pull request"), "{body}");
+    assert!(farm.worktree().exists());
+
+    // Its own is merged, and the other one is open now.
+    let mut ours = with_ours("MERGED");
+    ours["closedByPullRequestsReferences"]["nodes"][1]["state"] = "OPEN".into();
+    farm.show(ours);
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+impl TriageFarm {
+    /// Its own pull request is merged, one in Web is `in_web`, and the work item is open again.
+    fn reopened_beside(&self, in_web: &str) -> Value {
+        let mut reopened = merged(&self.head_commit());
+        reopened["state"] = "OPEN".into();
+        let nodes = &mut reopened["closedByPullRequestsReferences"]["nodes"];
+        let mut other = nodes[0].clone();
+        other["url"] = IN_WEB.into();
+        other["state"] = in_web.into();
+        nodes.as_array_mut().unwrap().push(other);
+        reopened
+    }
+
+    async fn keeps_its_worktree(&self, facts: &Value) {
+        self.polled(facts).await;
+        let poll = poll_until(&self.host, |_| true).await;
+        let worktree = &poll["worktrees"][TRIAGED.to_string()];
+        assert_eq!(worktree["tearingDown"], false, "{poll}");
+        assert_eq!(self.inbox_of(1).await[0]["reason"], "run finished");
+    }
+}
+
+#[tokio::test]
+async fn an_old_merge_stays_old_when_the_project_of_one_of_its_pull_requests_is_removed() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let _web = farm.add_web().await;
+    let reopened = farm.reopened_beside("MERGED");
+    let notes = farm.worktree().join("notes.md");
+    std::fs::write(&notes, "mine").unwrap();
+    farm.show(reopened.clone());
+    farm.teardown_notice().await;
+    std::fs::remove_file(&notes).unwrap();
+    farm.work_again().await;
+
+    assert_eq!(remove(&farm.host, 2).await.0, 200);
+
+    farm.keeps_its_worktree(&reopened).await;
+}
+
+#[tokio::test]
+async fn an_old_merge_stays_old_when_a_new_project_takes_over_what_was_closed_beside_it() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut reopened = farm.reopened_beside("CLOSED");
+    farm.polled(&reopened).await;
+    farm.work_again().await;
+
+    let _web = farm.add_web().await;
+
+    let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
+    snapshot_until(&farm.host, is_read).await;
+    farm.keeps_its_worktree(&reopened).await;
+
+    // One that was only closed when the run began ends its worktree once it is merged.
+    let nodes = &mut reopened["closedByPullRequestsReferences"]["nodes"];
+    nodes[1]["state"] = "MERGED".into();
+    assert_eq!(remove(&farm.host, 2).await.0, 200);
+    farm.show(reopened);
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+#[tokio::test]
+async fn an_old_merge_stays_old_when_a_new_project_takes_over_one_of_its_pull_requests() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let reopened = farm.reopened_beside("MERGED");
+    let notes = farm.worktree().join("notes.md");
+    std::fs::write(&notes, "mine").unwrap();
+    farm.show(reopened.clone());
+    farm.teardown_notice().await;
+    std::fs::remove_file(&notes).unwrap();
+    farm.work_again().await;
+
+    let _web = farm.add_web().await;
+
+    let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
+    snapshot_until(&farm.host, is_read).await;
+    farm.keeps_its_worktree(&reopened).await;
+}
+
+/// Pull requests, each with its state, on a work item of the dev's.
+fn linked_in(pull_requests: &[(&str, &str)]) -> Value {
+    let urls: Vec<_> = pull_requests.iter().map(|(_, url)| (false, *url)).collect();
+    let mut facts = linked(&urls);
+    let nodes = &mut facts["closedByPullRequestsReferences"]["nodes"];
+    for (node, (state, _)) in nodes.as_array_mut().unwrap().iter_mut().zip(pull_requests) {
+        node["state"] = (*state).into();
+    }
+    facts
+}
+
+#[tokio::test]
+async fn a_linked_pull_request_holds_its_work_item_for_the_project_of_its_repository() {
+    let of_nobody = ("OPEN", IN_ANOTHER_REPO);
+    for (pull_requests, kept_from) in [
+        (&[("OPEN", PULL_REQUEST)][..], Some((2, "Widgets"))),
+        (&[("CLOSED", PULL_REQUEST)], Some((2, "Widgets"))),
+        (&[("MERGED", IN_WEB), of_nobody], Some((1, "Web"))),
+        (&[("CLOSED", PULL_REQUEST), ("OPEN", IN_WEB)], None),
+        (&[of_nobody], None),
+    ] {
+        let board = OneBoard::start(&move_scenario(linked_in(pull_requests), &[])).await;
+        let host = &board.farm.host;
+        let switch = board.farm.fake_file(".env");
+        for tracker_writes in ["off", "on"] {
+            std::fs::write(
+                &switch,
+                format!("AGENTS_FARM_TRACKER_WRITES={tracker_writes}\n"),
+            )
+            .unwrap();
+            for project in [1, 2] {
+                let Some((_, holder)) = kept_from.filter(|(kept, _)| *kept == project) else {
+                    board.until(project, |p| item(p, TRIAGED).is_some()).await;
+                    continue;
+                };
+                board.is_kept_from(project, holder).await;
+                let send_back = json!({"action": "send-back"});
+                let (status, body) = board.command(project, "move", &send_back).await;
+                assert_eq!(status, 409, "{body}");
+                let why = match tracker_writes {
+                    "on" => "a linked pull request is in the repository of that project",
+                    _ => "Tracker writes are off",
+                };
+                assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+            }
+        }
+
+        host.script(&move_scenario(facts(&[], &["kurokeita"]), &[]));
+        for project in [1, 2] {
+            let path = format!("/api/projects/{project}/poll");
+            let polled = send(reqwest::Method::POST, host, &path, &json!({})).await;
+            assert_eq!(polled.0, 200);
+        }
+        for project in [1, 2] {
+            let poll = board.until(project, |p| item(p, TRIAGED).is_some()).await;
+            assert_eq!(poll["plots"], json!([TRIAGED]), "project {project}");
+        }
+        assert_eq!(board.farm.gh_writes(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_pull_request_that_no_poll_has_seen_yet_refuses_a_start_and_a_move() {
+    let free = move_scenario(facts(&[], &["kurokeita"]), &[]);
+    let held = move_scenario(linked(&[(false, PULL_REQUEST)]), &[]);
+    let board = OneBoard::start(&free).await;
+    let (farm, web) = (&board.farm, board.web.path());
+    let refused = |(status, body): (u16, Value)| {
+        assert_eq!(status, 409, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("project Widgets "), "{error}");
+    };
+    let settings = run_settings();
+    // With an earlier run, the worktree that the next one cuts counts at once.
+    board.start_run(2, "work").await;
+    farm.stop_run(1).await;
+    let torn_down = board.command(2, "teardown", &json!({})).await;
+    assert_eq!(torn_down.0, 200, "{}", torn_down.1);
+    board.until(2, |p| p["worktrees"] == json!({})).await;
+    let [begun, go] = ["begun", "go"].map(|name| farm.fake_file(name));
+    let upload =
+        format!("touch '{begun}'; while ! test -f '{go}'; do sleep 0.02; done; git-upload-pack");
+    git(web, &["config", "remote.origin.uploadpack", &upload]);
+    let link = async {
+        wait_for(|| Path::new(&begun).exists()).await;
+        farm.host.script(&held);
+        std::fs::write(&go, "").unwrap();
+    };
+
+    let (during_the_cut, ()) = tokio::join!(board.command(2, "work", &settings), link);
+
+    refused(during_the_cut);
+    assert_eq!(git(web, &["branch", "--list", "*/41-*"]), "");
+    assert_eq!(git(web, &["worktree", "list"]).lines().count(), 1);
+    for command in ["triage", "work"] {
+        refused(board.command(2, command, &settings).await);
+    }
+    let poll = board.until(2, |_| true).await;
+    assert!(item(&poll, TRIAGED).is_some(), "still as polled");
+    refused(
+        board
+            .command(2, "move", &json!({"action": "send-back"}))
+            .await,
+    );
+    let poll = board.until(2, |p| item(p, TRIAGED).is_none()).await;
+    let runs = poll["runs"][TRIAGED.to_string()].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "only the earlier one");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_waiting_plant_does_not_start_once_a_pull_request_of_another_project_is_linked() {
+    let board = OneBoard::start(&claimed_with_items(json!({"until": "/never"}), 100..101)).await;
+    let farm = &board.farm;
+    assert_eq!(save_limit(&farm.host, json!(1)).await.0, 200);
+    assert_eq!(farm.plant_item(100).await.0, 200);
+    farm.until_agents_started(1).await;
+    board.start_run(2, "work").await;
+    let in_widgets = move_scenario(linked(&[(false, PULL_REQUEST)]), &[]);
+    farm.host.script(&beside(in_widgets, 100..101));
+
+    farm.stop_run(1).await;
+
+    let notice = farm.inbox_of(1).await.remove(0);
+    let about = ["reason", "project", "workItem"].map(|field| &notice[field]);
+    assert_eq!(about, [&json!("not started"), &json!(2), &json!(TRIAGED)]);
+    let body = notice["body"].as_str().unwrap();
+    let why = "project Widgets holds #41: a linked pull request ";
+    assert!(body.contains(why), "{body}");
+    let poll = board.until(2, |_| true).await;
+    assert_eq!(poll["runs"][TRIAGED.to_string()][0]["state"], "stopped");
+    assert_eq!(farm.host.calls("claude").len(), 1, "only the one of #100");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_project_that_gets_another_repository_lets_go_of_what_the_old_one_held() {
+    let scenario = move_scenario(linked(&[(false, IN_WEB)]), &[]);
+    let board = OneBoard::start(&scenario).await;
+    let poll = board.until(1, |p| item(p, TRIAGED).is_none()).await;
+    assert_eq!(poll["plots"], json!([null]));
+    let web = board.web.path();
+    let origin = "https://github.com/acme/site.git";
+    git(web, &["remote", "set-url", "origin", origin]);
+
+    let (status, body) = edit_project(&board.farm.host, 2, web, OUR_URL).await;
+
+    assert_eq!(status, 200, "{body}");
+    for project in [1, 2] {
+        let poll = board.until(project, |_| true).await;
+        assert_eq!(poll["plots"], json!([TRIAGED]), "project {project}");
+        assert!(item(&poll, TRIAGED).is_some(), "project {project}");
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_holds_beside_the_pull_request_of_another_project_until_it_is_gone() {
+    let stages = json!({"verify": {"until": "/never"}});
+    let board = OneBoard::start(&TriageFarm::held_scenario(stages.clone())).await;
+    let farm = &board.farm;
+    board.start_run(1, "work").await;
+    assert_eq!(farm.command("stop", &json!({})).await.0, 200);
+    let in_web = linked(&[(false, IN_WEB)]);
+    farm.host
+        .script(&triage_scenario(in_web, &[], working(stages)));
+    for project in [1, 2] {
+        let path = format!("/api/projects/{project}/poll");
+        let polled = send(reqwest::Method::POST, &farm.host, &path, &json!({})).await;
+        assert_eq!(polled.0, 200);
+        board.until(project, |p| item(p, TRIAGED).is_some()).await;
+    }
+
+    board.start_run(1, "work").await;
+
+    let (status, body) = board.command(2, "work", &run_settings()).await;
+    assert_eq!(status, 409, "{body}");
+    let why = "it has an unfinished run";
+    assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+    farm.stop_run(2).await;
+    let (status, body) = farm.tear_down().await;
+    assert_eq!(status, 200, "{body}");
+    board.until(1, |p| item(p, TRIAGED).is_none()).await;
+    let poll = board.until(2, |_| true).await;
+    assert!(item(&poll, TRIAGED).is_some());
+}
+
+const IN_AZURE_PROJECT: &str = "00000000-0000-0000-0000-000000000001";
+
+/// Work item 1 with pull requests, each with the last digit of its repository: 2 is the one of the
+/// farm and 3 is Web. An active one says whether it is a draft.
+fn azure_linked(pull_requests: &[(u8, Option<bool>)], writes: &[Value]) -> Value {
+    azure_linked_to(azure_seed("Committed", "", "me"), pull_requests, writes)
+}
+
+fn azure_linked_to(
+    mut seed: Value,
+    pull_requests: &[(u8, Option<bool>)],
+    writes: &[Value],
+) -> Value {
+    let repository = |n: u8| format!("00000000-0000-0000-0000-00000000000{n}");
+    let numbered = || (1..).zip(pull_requests);
+    let links = numbered().map(|(number, (of, _))| {
+        let path = format!("{IN_AZURE_PROJECT}%2f{}%2f{number}", repository(*of));
+        json!({"rel": "ArtifactLink", "url": format!("vstfs:///Git/PullRequestId/{path}")})
+    });
+    seed["items"]["value"][0]["relations"] = links.collect();
+    let active = numbered().filter_map(|(number, (_, is_draft))| {
+        Some(json!({"pullRequestId": number, "isDraft": (*is_draft)?}))
+    });
+    seed["prs"] = active.collect();
+    let mut scenario = azure_run_scenario(&seed, writes, &json!({}));
+    for (name, of) in [("agents-farm", 2), ("web", 3)] {
+        let show = ["repos", "show", "--project", "agents-farm", "--repository"];
+        let shown = json!({"id": repository(of), "project": {"id": IN_AZURE_PROJECT}});
+        let show = az_call(&[&show[..], &[name]].concat(), Value::Null, &shown);
+        scenario["az"].as_array_mut().unwrap().insert(0, show);
+    }
+    scenario
+}
+
+#[tokio::test]
+async fn a_linked_azure_devops_pull_request_holds_its_work_item_for_the_project_of_its_repository()
+{
+    for (pull_requests, kept_from) in [
+        (&[(2, Some(false))][..], Some((2, "Widgets"))),
+        // Not in the list of the active ones, so it is closed.
+        (&[(2, None)], Some((2, "Widgets"))),
+        (&[(3, None), (4, Some(false))], Some((1, "Web"))),
+        (&[(2, None), (3, Some(true))], None),
+        (&[(4, Some(false))], None),
+    ] {
+        let runs = AzureRuns::start(azure_linked(pull_requests, &[])).await;
+        let host = &runs.farm.host;
+        std::fs::write(runs.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = azure_body(web.path(), &json!({"name": "Web"}));
+        let (status, body) = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(status, 200, "{body}");
+        let until = async |shown: [bool; 2]| {
+            let is = |s: &Value| {
+                ["1", "2"].map(|id| {
+                    let poll = &s["farm"]["polls"][id];
+                    (poll["status"] == "ok").then(|| item(poll, 1).is_some())
+                }) == shown.map(Some)
+            };
+            snapshot_until(host, is).await;
+        };
+        let kept = kept_from.map(|(project, _)| project);
+
+        until([1, 2].map(|project| kept != Some(project))).await;
+
+        if let Some((project, holder)) = kept_from {
+            let path = format!("/api/projects/{project}/work-items/{SEED}/triage");
+            let answer = send(reqwest::Method::POST, host, &path, &run_settings()).await;
+            assert_eq!(answer.0, 409, "{}", answer.1);
+            let why = format!("project {holder} holds #1: a linked pull request ");
+            let error = answer.1["error"].as_str().unwrap();
+            assert!(error.contains(&why), "{error}");
+        }
+        host.script(&azure_linked(&[], &[]));
+        until([true, true]).await;
+        assert_eq!(runs.writes(), [json!(null); 0]);
+    }
+}
+
+/// The pull requests before and after an edit at the same moment, and whether a write of Widgets still
+/// fits: the open one of Web does not count there, but alone it holds the work item for Web.
+type Overtaken = (
+    &'static [(u8, Option<bool>)],
+    &'static [(u8, Option<bool>)],
+    bool,
+);
+const OVERTAKEN: [Overtaken; 2] = [
+    (
+        &[(2, None), (3, Some(true))],
+        &[(2, None), (3, Some(true))],
+        true,
+    ),
+    (&[], &[(3, Some(true))], false),
+];
+
+async fn azure_runs_beside_web(scenario: Value) -> (AzureRuns, tempfile::TempDir) {
+    let runs = AzureRuns::start(scenario).await;
+    let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+    let body = azure_body(web.path(), &json!({"name": "Web"}));
+    let host = &runs.farm.host;
+    let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+    assert_eq!(added.0, 200, "{}", added.1);
+    snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+    (runs, web)
+}
+
+#[tokio::test]
+async fn a_run_start_that_an_edit_overtakes_counts_only_the_pull_requests_of_its_project() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let claude = json!({"until": "/never"});
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let undo = [set_field("AssignedTo", ""), set_field("State", "New")];
+    for (before, after, fits) in OVERTAKEN {
+        let writes = [
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            then(az_patch(4, &[set_tags("")], 412, &stale), "edited.json"),
+        ];
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let mut scenario = azure_linked_to(seed, before, &writes);
+        scenario["claude"]
+            .as_object_mut()
+            .unwrap()
+            .extend(claude.as_object().unwrap().clone());
+        let (runs, _web) = azure_runs_beside_web(scenario).await;
+        let last = if fits { &[set_tags("")][..] } else { &undo };
+        let retry = [az_patch(5, last, 200, &json!({}))];
+        let mut edited = azure_linked_to(with_rev(claimed.clone(), 5), after, &retry);
+        edited["claude"]
+            .as_object_mut()
+            .unwrap()
+            .extend(claude.as_object().unwrap().clone());
+        runs.put("edited.json", &edited);
+
+        let (status, body) = runs.command("work", &run_settings()).await;
+
+        assert_eq!(status, if fits { 200 } else { 502 }, "{body}");
+        assert_eq!(runs.writes()[2..], [json!(last)]);
+    }
+}
+
+#[tokio::test]
+async fn a_move_that_an_edit_overtakes_counts_only_the_pull_requests_of_its_project() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    for (action, seed, change) in [
+        (
+            "ready-for-agent",
+            azure_seed("New", "", ""),
+            set_tags("ready-for-agent"),
+        ),
+        (
+            "new",
+            azure_seed("New", "ready-for-agent", ""),
+            set_tags(""),
+        ),
+        (
+            "send-back",
+            azure_seed("Committed", "", "me"),
+            set_field("State", "New"),
+        ),
+    ] {
+        for (before, after, fits) in OVERTAKEN {
+            let change = [change.clone()];
+            let overtaken = then(az_patch(3, &change, 412, &stale), "edited.json");
+            let scenario = azure_linked_to(seed.clone(), before, &[overtaken]);
+            let (runs, _web) = azure_runs_beside_web(scenario).await;
+            let retry = [az_patch(4, &change, 200, &json!({}))];
+            let edited = azure_linked_to(with_rev(seed.clone(), 4), after, &retry);
+            runs.put("edited.json", &edited);
+
+            let (status, body) = runs.move_to(action).await;
+
+            assert_eq!(status, if fits { 200 } else { 502 }, "{action}: {body}");
+            assert_eq!(runs.writes().len(), if fits { 2 } else { 1 }, "{action}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_azure_devops_project_holds_from_the_moment_another_one_joins_its_tracker() {
+    let args = ["repos", "pr", "update", "--id", "1", "--draft", "false"];
+    let publishes = [az_call(&args, Value::Null, &json!({}))];
+    for (pull_request, is_from_an_older_version) in [
+        ((2, Some(true)), true),
+        ((2, None), true),
+        ((2, Some(true)), false),
+    ] {
+        let scenario = azure_linked(&[pull_request], &publishes);
+        let farm = AzureFarm::start(scenario, 600_000).await;
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        if is_from_an_older_version {
+            let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite"));
+            let forget = "UPDATE projects SET repo_id = NULL";
+            db.unwrap().execute(forget, []).unwrap();
+        }
+
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = azure_body(web.path(), &json!({"name": "Web"}));
+        let added = send(reqwest::Method::POST, &farm.host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+
+        let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
+        let snapshot = snapshot_until(&farm.host, is_read).await;
+        assert_eq!(item(&snapshot["farm"]["polls"]["2"], 1), None);
+        for (command, body) in [
+            ("move", json!({"action": "publish"})),
+            ("work", run_settings()),
+        ] {
+            let path = format!("/api/projects/2/work-items/{SEED}/{command}");
+            let answer = send(reqwest::Method::POST, &farm.host, &path, &body).await;
+            assert_eq!(answer.0, 409, "{command}: {}", answer.1);
+            let error = answer.1["error"].as_str().unwrap();
+            assert!(error.contains("project Widgets holds #1"), "{error}");
+        }
+        assert_eq!(farm.host.calls("az").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_save_neither_fails_nor_hangs_on_the_repository_of_another_project() {
+    for never_answers in [false, true] {
+        let mut scenario = azure_linked(&[], &[]);
+        let data = tempfile::tempdir().unwrap();
+        let clone = clone_with_origin(Some(AZURE_ORIGIN));
+        let interval = ("AGENTS_FARM_POLL_INTERVAL_MS", 600_000);
+        let env = [TRACKER_TIMEOUT, interval];
+        let host = Host::start_with_env(data.path(), scenario.clone(), &env);
+        let farm = AzureFarm { host, clone, data };
+        assert_eq!(farm.save(reqwest::Method::POST, "", json!({})).await.0, 200);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite"));
+        let forget = "UPDATE projects SET repo_id = NULL";
+        db.unwrap().execute(forget, []).unwrap();
+        if never_answers {
+            farm.host.hang_after("az", "--repository agents-farm");
+        } else {
+            let calls = scenario["az"].as_array_mut().unwrap();
+            let is_of_widgets = |c: &Value| c["args"][1] == "show" && c["args"][5] == "agents-farm";
+            calls.retain(|call| !is_of_widgets(call));
+            farm.host.script(&scenario);
+        }
+
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = azure_body(web.path(), &json!({"name": "Web"}));
+        let started = std::time::Instant::now();
+        let (status, body) = send(reqwest::Method::POST, &farm.host, "/api/projects", &body).await;
+
+        assert_eq!((status, &body["warning"]), (200, &Value::Null), "{body}");
+        let waited = started.elapsed();
+        if never_answers {
+            assert!(waited >= Duration::from_millis(TRACKER_TIMEOUT.1));
+        }
+        // The call that never answers would take 60 s.
+        assert!(waited < Duration::from_secs(30), "{waited:?}");
+    }
+}
+
+#[tokio::test]
+async fn each_azure_devops_project_counts_only_the_pull_requests_of_its_own_repository() {
+    let update = |id: &str, draft: &str| {
+        let args = ["repos", "pr", "update", "--id", id, "--draft", draft];
+        az_call(&args, Value::Null, &json!({}))
+    };
+    let writes = [
+        update("1", "false"),
+        update("2", "true"),
+        update("3", "true"),
+    ];
+    // The third one is in a repository that is no project of the factory.
+    let pull_requests = [(2, Some(true)), (3, Some(false)), (4, Some(false))];
+    let runs = AzureRuns::start(azure_linked(&pull_requests, &writes)).await;
+    let host = &runs.farm.host;
+    runs.until("drafted", false).await;
+    host.let_go();
+    host.hold("az");
+    let count = |what: &str| host.held_calls().matches(what).count();
+    let polls = async |more: usize| {
+        let all = count("--resource workItemTypes ") + more;
+        wait_for(|| count("--resource workItemTypes ") >= all).await;
+    };
+    polls(3).await;
+    assert_eq!(count("repos show"), 0, "alone on its tracker");
+
+    let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+    let body = azure_body(web.path(), &json!({"name": "Web"}));
+    let (status, body) = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+    assert_eq!(status, 200, "{body}");
+
+    let states = |s: &Value| {
+        ["1", "2"].map(|id| {
+            let poll = &s["farm"]["polls"][id];
+            item(poll, 1).map_or(Value::Null, |w| w["state"].clone())
+        })
+    };
+    snapshot_until(host, |s| states(s) == ["drafted", "ready-for-merge"]).await;
+    polls(6).await;
+    // The auth check of the new project. That of the first one has read its repository too.
+    assert_eq!(count("repos show"), 1);
+
+    let switch = runs.fake_file(".env");
+    let web_move = format!("/api/projects/2/work-items/{SEED}/move");
+    let unpublish = json!({"action": "unpublish"});
+    for (tracker_writes, answers) in [("off", 409), ("on", 200)] {
+        let setting = format!("AGENTS_FARM_TRACKER_WRITES={tracker_writes}\n");
+        std::fs::write(&switch, setting).unwrap();
+        assert_eq!(runs.move_to("publish").await.0, answers);
+        let moved = send(reqwest::Method::POST, host, &web_move, &unpublish).await;
+        assert_eq!(moved.0, answers, "{}", moved.1);
+        if tracker_writes == "off" {
+            assert_eq!(runs.writes(), [json!(null); 0]);
+        }
+    }
+    let written = [("1", "false"), ("2", "true"), ("3", "true")];
+    let written = written.map(|(id, draft)| json!(["--id", id, "--draft", draft]));
+    assert_eq!(runs.writes(), written);
 }
 
 #[tokio::test]

@@ -15,8 +15,8 @@ use crate::runs::clip;
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Comment, Discussion, Facts, Format, ItemComment,
-    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
+    Action, Category, Comment, Discussion, Facts, Format, ItemComment, LinkedPullRequest, Owner,
+    Place, PullRequestStatus, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
     WorkItem, derive, derive_shown, is_hidden,
 };
 
@@ -185,7 +185,7 @@ impl Repo {
         Ok(threads.filter(|t| !t.thread.comments.is_empty()).collect())
     }
 
-    async fn check(&self) -> Result<(), String> {
+    async fn show(&self) -> Result<Value, String> {
         let args = [
             "repos",
             "show",
@@ -194,7 +194,14 @@ impl Repo {
             "--repository",
             &self.name,
         ];
-        az::<Value>(&self.organization, &args, None).await.map(drop)
+        az(&self.organization, &args, None).await
+    }
+
+    /// As the link of a pull request names it.
+    pub async fn id(&self) -> Result<String, String> {
+        let shown = self.show().await?;
+        let id = shown["id"].as_str().map(String::from);
+        id.ok_or_else(|| "unexpected az output: a repo without an id".into())
     }
 
     /// The thread is closed, so a policy on open comments does not hold the pull request up. An inner
@@ -497,7 +504,7 @@ impl Board {
             return Ok(None);
         };
         let open = item.open_pull_request(|id| id == number.to_string());
-        let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
+        let Some((project, repository)) = open.and_then(|pr| pr.ids.as_ref()) else {
             return Ok(None);
         };
         let threads: List<CommentThread> =
@@ -701,33 +708,24 @@ impl Board {
                 .into_iter()
                 .collect(),
             category,
-            open_pull_requests: pull_requests
-                .iter()
-                .filter_map(|(repository, id)| {
-                    Some(OpenPullRequest {
-                        is_draft: *evidence.drafts.get(id)?,
-                        handle: id.to_string(),
-                        repository: Some(repository.clone()),
-                    })
-                })
-                .collect(),
-            closed_pull_requests: pull_requests
-                .iter()
-                .filter(|(_, id)| !evidence.drafts.contains_key(id))
-                .map(|(_, id)| ClosedPullRequest {
-                    handle: id.to_string(),
-                    merged: None,
-                })
-                .collect(),
             pull_requests: pull_requests
-                .iter()
+                .into_iter()
                 .map(|((project, name), id)| {
                     let repo = Repo {
                         organization: self.organization.clone(),
                         project: project.clone(),
                         name: name.clone(),
                     };
-                    format!("{}/pullrequest/{id}", repo.url())
+                    LinkedPullRequest {
+                        url: format!("{}/pullrequest/{id}", repo.url()),
+                        handle: id.to_string(),
+                        ids: Some((project, name)),
+                        status: match evidence.drafts.get(&id) {
+                            Some(true) => PullRequestStatus::Draft,
+                            Some(false) => PullRequestStatus::Published,
+                            None => PullRequestStatus::Closed { merged: None },
+                        },
+                    }
                 })
                 .collect(),
             place: Some(Place {
@@ -797,11 +795,17 @@ fn hides(item: &WorkItem) -> bool {
     place.is_some_and(|at| is_hidden(&item.labels, at.category))
 }
 
-fn still_fits(item: &WorkItem, action: Action) -> Option<()> {
-    (!hides(item) && item.target_of(action).is_some()).then_some(())
+fn still_fits(
+    item: &WorkItem,
+    action: Action,
+    own: impl Fn(&WorkItem) -> Option<WorkItem>,
+) -> Option<()> {
+    (!hides(item) && own(item)?.target_of(action).is_some()).then_some(())
 }
 
-/// Each write answers `false` when tracker writes are off, so nothing was written.
+/// Each write answers `false` when tracker writes are off, so nothing was written. `own` gives a work
+/// item as the project counts it, since `patch` reads it again with the pull requests of every
+/// project. `None` is one that another project holds.
 impl Board {
     /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
     /// undo. The ready tags take a second one: only this CLI command knows who the dev is, and it
@@ -811,6 +815,7 @@ impl Board {
         item: &WorkItem,
         first: Stage,
         written: &mut StartWrites,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<(), String> {
         let mut item = item.clone();
         let moved = start_move(&item, first)?;
@@ -845,7 +850,7 @@ impl Board {
         written.untagged = ready_tags;
         if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
-                let fits = !hides(item) && item.can_start(first);
+                let fits = !hides(item) && own(item)?.can_start(first);
                 fits.then(|| vec![without_ready_tags(item)])
             };
             if !self.patch(item, untag).await? {
@@ -910,7 +915,12 @@ impl Board {
         }
     }
 
-    pub async fn make_move(&self, item: &WorkItem, action: Action) -> Result<bool, String> {
+    pub async fn make_move(
+        &self,
+        item: &WorkItem,
+        action: Action,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
+    ) -> Result<bool, String> {
         match action {
             Action::Publish | Action::Unpublish => {
                 let publishes = matches!(action, Action::Publish);
@@ -923,11 +933,17 @@ impl Board {
                 }
                 Ok(true)
             }
-            Action::ReadyForAgent => self.set_triage_tag(item, action, READY_FOR_AGENT).await,
-            Action::ReadyForHuman => self.set_triage_tag(item, action, READY_FOR_HUMAN).await,
+            Action::ReadyForAgent => {
+                self.set_triage_tag(item, action, READY_FOR_AGENT, own)
+                    .await
+            }
+            Action::ReadyForHuman => {
+                self.set_triage_tag(item, action, READY_FOR_HUMAN, own)
+                    .await
+            }
             Action::New => {
                 let untag = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![without_ready_tags(item)])
                 };
                 self.patch(item.clone(), untag).await
@@ -936,7 +952,7 @@ impl Board {
                 let state = place(item)?.first_proposed.as_ref();
                 let state = first_state(state, item, "Proposed")?;
                 let send_back = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![set("System.State", state)])
                 };
                 self.patch(item.clone(), send_back).await
@@ -949,9 +965,10 @@ impl Board {
         item: &WorkItem,
         action: Action,
         tag: &str,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<bool, String> {
         let retag = |item: &WorkItem| {
-            still_fits(item, action)?;
+            still_fits(item, action, &own)?;
             let mut tags = tags_without(item, &item.triage_tags_besides(tag));
             if !item.has_label(tag) {
                 tags.push(tag);
@@ -1016,10 +1033,12 @@ impl Board {
     }
 }
 
-/// Two read calls, one against the tracker scope and one against the repo, as a warning to show.
-pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
+/// Two read calls, one against the tracker scope and one against the repo, as a warning to show. Also
+/// the id of the repo, as in `Repo::id`.
+pub async fn auth_check(board: &Board, repo: &Repo) -> (Option<String>, Option<String>) {
     let scope = board.in_scope(&[]);
-    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.check());
+    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.show());
+    let repo_id = (repo_read.as_ref().ok()).and_then(|shown| shown["id"].as_str().map(Into::into));
     let tracker = tracker
         .err()
         .map(|e| format!("Auth check failed for the tracker scope: {e}"));
@@ -1027,7 +1046,8 @@ pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
         .err()
         .map(|e| format!("Auth check failed for the repo {}: {e}", repo.name));
     let failures: Vec<String> = tracker.into_iter().chain(repo_read).collect();
-    (!failures.is_empty()).then(|| failures.join(" "))
+    let warning = (!failures.is_empty()).then(|| failures.join(" "));
+    (warning, repo_id)
 }
 
 /// What a poll knows besides the work items themselves.

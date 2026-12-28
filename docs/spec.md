@@ -112,7 +112,7 @@ Settled when the first Azure DevOps project shipped:
 Settled when the first GitHub project shipped:
 
 - A GitHub Tracker URL is `https://github.com/<owner>/<repo>`, with an optional trailing slash.
-- Projects of different repos can share a GitHub Tracker URL. A second project with the same Tracker URL and the same repo is refused.
+- Projects of different repos can share a GitHub Tracker URL. See Holding. A second project with the same Tracker URL and the same repo is refused.
 - The two read calls are `gh issue list --repo <owner>/<repo> --state all --limit 1 --json number` for the tracker scope and `gh repo view <owner>/<repo> --json nameWithOwner` for the repo named by the clone's `origin`.
 - A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved. So is a folder inside a clone, because a worktree holds the whole repository. The error names the root of the clone.
 - Tests script the fake `gh` with a JSON file named by `AGENTS_FARM_FAKE_SCENARIO`: `{"gh": [{"args": [...], "stdout": "", "stderr": "", "exit": 0}]}`. A call replays the entry whose args match exactly; any other call exits 99.
@@ -373,6 +373,11 @@ Links:
 - `az repos pr create --work-items N` links at creation. `az repos pr work-item add --id P --work-items N` links later.
 - The link is stored on the work item as an `ArtifactLink` relation with the name `Pull Request` and the URI `vstfs:///Git/PullRequestId/{projectId}%2f{repositoryId}%2f{pullRequestId}`. The separators arrive encoded.
 - The factory finds a work item's pull requests by reading its relations, keeping each `ArtifactLink` whose URL contains `/Git/PullRequestId/`, and taking the last URL segment as the pull request id.
+- The link names the repo of the pull request only by its id. So the host stores the id of a project's own repo with the project: the field `id` of `az repos show`, a call that the auth check of each save makes anyway. See Holding.
+- A stored project can lack the id, because that call failed or because an older version saved it. The host then reads the id only while a project of another repo has the same Tracker URL. It does so before the project's own poll, and before a save that puts another project on that Tracker URL is stored.
+- A failed read is logged and fails neither the poll nor the save. The next poll tries again. The save makes these reads during its auth check and side by side, so they take no longer than one `az` call may. See Backend.
+- A save that gives the project another repo drops the stored id. A repo that was deleted and made again under the same name keeps the old id in the factory until the project is saved again, so its pull requests belong to no project.
+- **Unverified:** that the `id` of `az repos show` is the repository id in the link. The live case is `a_pull_request_link_names_its_repo_by_the_id_that_the_repo_has`.
 - `az repos pr work-item list --id P` reads the reverse direction.
 - `az repos pr list --source-branch <branch> --status all` finds pull requests by branch with no link.
 
@@ -381,7 +386,7 @@ Draft state and status:
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
 - Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
-- The list says nothing about a merge. For a work item with a factory worktree and no open pull request, the host runs `az repos pr show --id P` for each linked pull request on every poll, until it has stored the merge. `completed` is merged, and `lastMergeSourceCommit.commitId` is the last commit of its branch. An abandoned one is not merged.
+- The list says nothing about a merge. For a work item with a factory worktree and no open pull request, the host runs `az repos pr show --id P` for each linked pull request that the project counts, on every poll, until it has stored the merge. `completed` is merged, and `lastMergeSourceCommit.commitId` is the last commit of its branch. An abandoned one is not merged.
 - **Unverified:** that a completed pull request still has its `lastMergeSourceCommit` after its branch is deleted.
 
 Review threads and the clip:
@@ -471,6 +476,7 @@ Links:
 - `gh pr list --head <branch> --state all --json number,isDraft,state` finds pull requests by branch with no link. It does not support the `owner:branch` form.
 
 - `closedByPullRequestsReferences` lists open pull requests only by default. With `includeClosedPrs: true` it also lists merged and closed ones, each with `state` `OPEN`, `CLOSED` or `MERGED`. This was checked against this repository on 2026-12-18.
+- The link of a pull request, `https://github.com/<owner>/<repo>/pull/N`, names its repo. The factory compares that with the repo of each project, so it makes no call for it. See Holding.
 - `headRefOid` is the last commit of the pull request's branch. It stays after a squash merge that deleted the branch. This was checked against this repository on 2026-12-25.
 
 Draft state:
@@ -566,7 +572,7 @@ There are nine local states: New, Needs-info, Ready-for-agent, Ready-for-human, 
 - Hard evidence (a closed state, a pull request, a run) beats a triage tag.
 - A triage tag beats the bare tracker state. A sprint-committed or pre-assigned item tagged `ready-for-agent` is Ready-for-agent. An in-progress item tagged `needs-info` is Needs-info.
 - When a work item carries several triage tags, the furthest wins: `ready-for-human`, then `ready-for-agent`, then `needs-info`.
-- Only open linked pull requests count. A merged pull request on a still-open work item does not make it Done. The item falls back to its other evidence.
+- Only open linked pull requests count, and of those only the ones that the project counts. See Holding. A merged pull request on a still-open work item does not make it Done. The item falls back to its other evidence.
 - A work item whose pull requests are open stays Drafted or Ready-for-merge while a rework run works on it, because rows 2 and 3 come before row 4.
 - Only a run in a stage counts for rows 4 and 5. A run that is paused stays in its stage, so the work item keeps its local state: Triaging or Working, or Drafted or Ready-for-merge for a rework run. Nothing rolls back.
 - A work item whose Plant waits for a farmhand stays in the seed bag. A run that has already started and waits stays in its stage, as a paused one does. See Run lifecycle.
@@ -610,15 +616,33 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 
 Several projects can read one tracker, each for its own repo. A hold keeps two of them from working on the same work item.
 
-- A project holds a work item while it has an unfinished run for it or a worktree for it. A waiting Plant counts, and so does a teardown that is not over.
-- A held work item is in no other project on the same Tracker URL: it gets no plot, no seed and no warehouse row there, and no count includes it. The scopes of the projects do not matter.
-- The other projects refuse a run start and every action of the Move to menu for it. The error names the project that holds it.
+- A project holds a work item while one of these is true:
+  - It has an unfinished run for it or a worktree for it. A waiting Plant counts, and so does a teardown that is not over.
+  - The project lists the work item, and a linked pull request of it is in the project's repo, open or closed. So the hold stays after a merge, for as long as the link is there.
+- A work item that nobody holds is in every project that reads it. A held one is only in the projects that hold it. Any other project on the same Tracker URL gives it no plot, no seed and no warehouse row, and no count there includes it. The scopes of the projects do not matter for a run or a worktree.
+- For a held work item, a project that does not hold it refuses a run start and every action of the Move to menu. The error names a project that holds it and says why: that project has an unfinished run or a worktree for it, or a linked pull request is in its repo.
+- A work item that two projects hold shows in both, for example one with a pull request in each repo. Neither of them starts a run on it or moves it while the other one has an unfinished run.
 - Of two run starts at once in two projects, one wins and the other is refused. A move in one project refuses a run start and a move in the others until it is through.
-- When the run is over and the worktree is gone, the work item is back in every project that reads it at once, in the state that the rule list gives it.
-- A work item that two projects hold, from before this rule, shows in both. Neither of them starts another run on it while the other one has an unfinished run.
+- When the last hold ends, the work item is back in every project that reads it, in the state that the rule list gives it. The end of a run or a worktree shows at once, and a removed link at the next poll of each project.
 - A run that a changed Tracker URL left behind takes no work item out of the other projects, since its own project no longer shows it. They still refuse a run start and a move for it until that run is over.
-- Holds are worked out from the stored runs and the worktree folders each time, and never stored.
+- Holds are worked out from the stored runs, the worktree folders and the linked pull requests each time, and never stored.
 - An inbox entry that a project raised before stays there until it closes.
+
+**Which pull requests a project counts.** Each project leaves out the linked pull requests of the others:
+
+- A pull request belongs to the project of its repo when that project has the same Tracker URL and lists the work item. Every other project leaves it out. For a Hidden work item, which no project lists, the repo alone decides.
+- A pull request that belongs to no project counts in every project and holds the work item for nobody. Its repo can be one that is no project of this factory, or one that the factory cannot tell yet.
+- The pull requests that a project counts are the only ones that it uses for Drafted and Ready-for-merge, the review threads and the Threads tab, Publish and Un-publish, and the teardown after a merge.
+- So a project writes nothing to the pull requests of another project, and a merge in one repo ends no worktree of another.
+
+**When a project takes notice of a pull request:**
+
+- Each project goes by its own last poll. A run start and a move read the work item again first, so they refuse one whose pull request no poll has seen yet. For a waiting Plant that ends in a "not started" Notice. A refused move also takes the work item off the farm at once, and a refused run start leaves it there until the next poll.
+- A project lists a work item when its last good poll had it. Until the first good poll after a start, or after a new Tracker URL or scope, the factory takes it that the project lists every work item.
+- So with two area paths on one Tracker URL, a work item of one area with a pull request in the other project's repo is hidden after a start until the other project's first good poll. It can come back on another plot.
+- An Azure DevOps project that does not know the id of its own repo yet hides no work item because of a pull request. See Trackers.
+- While that id stays unknown because `az repos show` keeps failing, the factory keeps working and refuses no run start, Publish or Un-publish for that reason. Until the id is known, the pull requests of that project's repo count in every project on the Tracker URL that lists the work item. So another project can publish them, or start a run on a work item that the project holds only by a pull request, and a merge of one of them counts for that other project's teardown.
+- A repo that gets a new name on GitHub no longer matches the links to its pull requests. They then belong to no project until the clone's `origin` has the new name and the project is saved again.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Local state model and its derivation, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/6#issuecomment-7814612871), [Needs-info derivation](https://github.com/kurokeita/agents_farm/issues/18), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7814613412), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
 
@@ -692,6 +716,7 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 | Send back to the bag | A Working item, or a Needs-info item the tracker reports in progress, with no open pull request | Removes the ready tags. For an item the tracker reports in progress it also moves an Azure DevOps item to its first Proposed category state, or unassigns the dev on GitHub. |
 
 - The menu shows only the actions that apply to the work item. While tracker writes are off it shows them disabled and says why.
+- These actions see only the pull requests that the project counts. So Publish and Un-publish never change one that belongs to another project, and their confirms say so. See Holding.
 - If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed. The host reads the work item again after a failure too, so one that was partly un-published shows as Drafted.
 - A work item with an unfinished run refuses these actions and the triage tag actions, a paused or waiting run included.
 - On Azure DevOps, Send back to the bag changes only the state. The assignee stays, and the confirm says so. A kind without a Proposed state gives an error.
@@ -802,7 +827,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 
 ### Teardown that runs unasked
 
-- The merge of every pull request of a work item is the dev's decision, and it is the consent for teardown of a clean worktree.
+- The merge of every pull request that the project counts for a work item is the dev's decision, and it is the consent for teardown of a clean worktree.
 - Clean teardown is an exception to the rule that nothing starts unasked.
 
 See Run lifecycle for when teardown is due, the clean check, how teardown runs, what it deletes and what happens when it fails.
@@ -1562,14 +1587,17 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 ### Teardown
 
-- Teardown is due when every pull request of a work item with a factory worktree is merged. See Backend for how the host detects it.
+- Teardown is due when every pull request that the project counts for a work item with a factory worktree is merged. See Holding for which ones count and Backend for how the host detects it.
 - A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
-- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work. A pull request that was only closed when the later run began, and is merged after it, counts for that run.
+- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge does not end new work, except after a start beside an open pull request. See below.
+- For that, the start of a working run stores every linked pull request that is merged by then, also one that only another project counts. It does so only while the project counts no open pull request of the work item. When the host cannot read which of the closed ones are merged, which can happen on Azure DevOps, it stores them all.
+- A merge is new only when it has a pull request that is not stored as merged yet. So a stored one stays old when a link is removed, or when the project counts more or fewer pull requests than before because another project was added, changed or removed. A pull request that was only closed when the later run began, and is merged after it, counts for that run, unless that read failed.
+- **A run that starts beside an open pull request**, as every rework run does, stores no merge. No merge is due while the project counts the open one. The project can stop counting it, because its link is removed or because another project takes it over. If every pull request that is left is merged, that ends the worktree, also when they were merged before the run, unless the start of an earlier run stored them. The check for unsaved work below still comes first.
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
 - An untracked file is uncommitted work. A file that git ignores is not.
 - A git worktree inside the factory worktree, which an agent can make for itself, counts as uncommitted work, whatever it holds. Git would delete it with the outer one.
 - Any other file or git repository in `.claude/worktrees` of the factory worktree counts as uncommitted work too, although git ignores it: the factory wrote that ignore rule itself. An empty folder there counts as nothing.
-- A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
+- A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. Here a linked pull request of any repo counts. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
 - A submodule's local branches and stashes go with the worktree, so a commit there that none of the submodule's remote branches holds counts as missing too. This also covers a submodule that is no longer checked out, since git keeps its repository with the worktree.
 - The host looks for uncommitted work last, after its calls to the remote, in the worktree and in each submodule. Git settings that hide untracked files or submodule changes do not count.
 - When the host cannot check, for example with no network, the worktree counts as not clean and the Notice says why. A check that takes longer than 20 seconds counts as failed, since a remote can take the connection and never answer.
@@ -1685,7 +1713,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
-| Every pull request of a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
+| Every pull request that the project counts for a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
 | A teardown fails, cannot start, is stopped by the dev, is ended or dropped by a factory restart, or leaves the worktree folder | teardown due | the error, or which of these happened | Tear down | the worktree is gone |
 | A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone |
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
@@ -1773,7 +1801,7 @@ The backend is one Rust process, the host. It keeps durable state in one SQLite 
 
 The SQLite file holds:
 
-- Each project's setup and settings. See Projects.
+- Each project's setup and settings. See Projects. For an Azure DevOps project also the id of its repo, once the host has read it. See Trackers.
 - Each project's saved filters for its seed bag and its warehouse. See Farm view.
 - Each farm's plot list: the position and the work item of every plot, empty plots included, so a plot keeps its place across a restart.
 - Each run, with its run settings: reviewer count, browser checks, model tiers and efforts.
@@ -1795,7 +1823,7 @@ The SQLite file holds:
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
-- Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
+- For each work item, the merged pull requests that a teardown was due for or that a run start stored, and whether a run start stored them, which makes them old. See Teardown.
 
 The SQLite file never holds:
 
@@ -1865,7 +1893,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
-- The Threads tab reads `GET /api/projects/{id}/work-items/{number}/threads`, which asks the tracker at once. `comments` are those of the work item, each with its `author`, `body`, `format` and `url`. `pullRequests` has one entry with a `url` per linked pull request, open or closed. Each of these parts has either `read`, the list, or `error`, why it could not be read, so one that fails hides no other. A thread is as for the Fix dialog, with `resolved` in place of `addressed`, and `unread`, how many more comments the tracker has. It answers 404 for a work item that the poll does not list.
+- The Threads tab reads `GET /api/projects/{id}/work-items/{number}/threads`, which asks the tracker at once. `comments` are those of the work item, each with its `author`, `body`, `format` and `url`. `pullRequests` has one entry with a `url` per linked pull request that the project counts, open or closed. Each of these parts has either `read`, the list, or `error`, why it could not be read, so one that fails hides no other. A thread is as for the Fix dialog, with `resolved` in place of `addressed`, and `unread`, how many more comments the tracker has. It answers 404 for a work item that the poll does not list.
 - The Overview tab reads `GET /api/projects/{id}/work-items/{number}/related`, which asks the tracker at once and writes nothing. It is a list with one entry per kind of relation: `kind`, the name of the relation; `items`, the first 100; and `unread`, how many more the tracker has. An item has its `number`, `url`, `title`, `kind`, `state` and `closed`. `title`, `kind` and `state` are null when the tracker does not tell. It answers 404 for a work item that the poll does not list, and 502 with the tracker's error.
 - Fix is `POST` on the path of the Fix dialog's rows, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
@@ -1893,7 +1921,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - On GitHub the work items of a poll are one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
 - Every `gh` and `az` call of the host has 60 seconds to answer, in a poll and everywhere else. After that the host kills it with its child processes, and the call fails with an error that names the CLI and the limit. A write that was killed can still have reached the tracker. The one call without a limit is `gh pr comment --attach`, since the upload of a clip can take minutes. The same goes for `curl` on Azure DevOps.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones and those that another project holds left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones and those that only other projects hold left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - A poll in the snapshot carries `reading`: true while the project is being polled, on its timer or for a Refresh.
 - The host sends a fresh snapshot when a poll begins and when it ends.
 
@@ -1924,7 +1952,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - The poll reads the linked pull requests of every work item.
 - On Azure DevOps a poll also reads every work item that has a factory worktree, even one that left the project's area or iteration. Otherwise a work item that is Done could leave the poll before its merge is seen.
-- When every pull request of a work item with a factory worktree is merged, the host raises a teardown-due event.
+- When every pull request that the project counts for a work item with a factory worktree is merged, the host raises a teardown-due event.
 - A failed read of a merge is logged and tried again on the next poll. It does not fail the poll.
 - The host raises the event once and records it in the SQLite file, so a restart does not raise it again.
 - See Run lifecycle for what the event leads to.
@@ -2171,7 +2199,7 @@ The farm is the v1 view of a project.
 - A planted seed goes on the first empty plot. With no empty plot, a new plot is created after the last plot and the seed goes there.
 - A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
 - On the first poll of a project, plots are placed in order of work item id.
-- A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties at once when another project comes to hold the work item.
+- A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties when another project comes to hold the work item and this one does not. See Holding.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
 - A paused run keeps its plot.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
@@ -2326,7 +2354,7 @@ The pane shows:
   - A click on a work item that this project shows opens it in the detail pane, and the browser's Back leads back. Any other opens on the tracker in a new tab.
   - It lists the first 100 of a kind and says how many more the tracker has.
 - **Refresh:** a button that rereads this one work item from the tracker. See Backend.
-- **Threads tab:** the work item's comments as one flat list, since neither tracker threads them, and the comment threads of every linked pull request, open or closed. The tab is read-only. Comment bodies render the same way as the work item content.
+- **Threads tab:** the work item's comments as one flat list, since neither tracker threads them, and the comment threads of every linked pull request that the project counts, open or closed. The tab is read-only. Comment bodies render the same way as the work item content.
   - It reads from the tracker each time it opens and after a Refresh, never with a poll. An answer that a Refresh or another work item has overtaken is dropped.
   - It says when it is reading and when there is nothing to show. A part that could not be read says why, and the other parts stay.
   - A thread names its file and line, links to the tracker, and says when it is resolved.
@@ -2480,6 +2508,7 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | Whether the time of day in a `ChangedDate` literal counts when `timePrecision` is not set. | Trackers |
 | The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
 | A read of work item comments: flat, paged with `continuationToken`, sorted with `order=asc`, and with `&quot;` in a Markdown one. | Trackers, Farm view |
+| The `id` of `az repos show` is the repository id in the link of a pull request. | Trackers, Work items and local state |
 | The web page of a pull request opens under the ids of its project and repository. | Trackers, Farm view |
 | `workItemsBatch` without a project reads work items of every project of the organization. | Trackers, Farm view |
 | Every process sets `ClosedDate` on a completed work item. | Trackers, Farm view |

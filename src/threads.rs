@@ -45,10 +45,8 @@ pub async fn list(
     Path((project_id, number)): Path<(i64, i64)>,
 ) -> Result<Json<Threads>, Failure> {
     let (tracker, item) = poll::on_board(&state, project_id, number)?;
-    let (comments, pull_requests) = tokio::join!(
-        tracker.comments(number),
-        of_pull_requests(item.pull_requests)
-    );
+    let links = item.pull_requests.into_iter().map(|pr| pr.url).collect();
+    let (comments, pull_requests) = tokio::join!(tracker.comments(number), of_pull_requests(links));
     Ok(Json(Threads {
         comments: comments.into(),
         pull_requests,
