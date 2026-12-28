@@ -381,6 +381,23 @@ export type ThreadsOfItem = {
 	>)[];
 };
 
+/** Null is what the tracker does not tell. */
+export type RelatedItem = {
+	number: number;
+	url: string;
+	title: string | null;
+	kind: string | null;
+	state: string | null;
+	closed: boolean;
+};
+
+/** `unread` is how many more the tracker has. */
+export type RelatedOfKind = {
+	kind: string;
+	items: RelatedItem[];
+	unread: number;
+};
+
 export type ReworkRow =
 	{ finding: { run: number; number: number } } | { thread: { id: string } };
 

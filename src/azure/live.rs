@@ -101,6 +101,22 @@ async fn a_poll_finds_my_work_items_the_linked_draft_and_markdown() {
 
 #[tokio::test]
 #[ignore = "live"]
+async fn a_linked_work_item_lists_its_related_ones_by_title() {
+    let Some(board) = board() else { return };
+    let is_linked =
+        |item: &WorkItem| place(item).is_ok_and(|at| at.links.iter().any(|link| link.is_here));
+    let Some(item) = work_items(&board).await.into_iter().find(is_linked) else {
+        return skipped("no work item of the scratch project links to another one");
+    };
+
+    let related = board.related(&item).await.unwrap();
+
+    let mut items = related.iter().flat_map(|kind| &kind.items);
+    assert!(items.any(|item| item.title.is_some() && item.state.is_some()));
+}
+
+#[tokio::test]
+#[ignore = "live"]
 async fn a_query_knows_the_current_iteration() {
     let Some(mut board) = board() else { return };
     board.scope.iteration = Iteration::Current;

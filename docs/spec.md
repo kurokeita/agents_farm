@@ -211,6 +211,7 @@ The facts below come from the official documentation, the local help output and 
 | Remove a tag or label | The same | `gh issue edit N --remove-label "<label>"` |
 | Comment on a work item | POST to the `comments` resource with `format=markdown` | `gh issue comment N` |
 | Find linked pull requests | `ArtifactLink` relations of the work item | `closedByPullRequestsReferences` of the issue, or `gh pr list --head <branch>` |
+| Read related work items | The other relations of the work item, which the poll holds, then one `workItemsBatch` for the titles and states | `gh api graphql`, fields `parent`, `subIssues`, `blockedBy`, `blocking` and `duplicateOf` |
 | Read draft state | `az repos pr list --status active`, field `isDraft` | `gh pr view P --json isDraft,state,mergedAt` |
 | Publish a draft | `az repos pr update --id P --draft false` | `gh pr ready P` |
 | Return to draft | `az repos pr update --id P --draft true` | `gh pr ready P --undo` |
@@ -280,6 +281,18 @@ The poll:
 - The host runs the `wiql` resource through `az devops invoke`, ordered by id and with `$top=5000`, and asks again for the ids after the last one until a page is not full. It then reads the fields and relations with `workItemsBatch`, 200 ids per call.
 - A second query adds `[System.AssignedTo] = @Me`. Its ids are the work items that are mine, so the host never needs the name of the account.
 - The query also names every work item that holds a plot or has an unfinished run. A planted work item that left the scope, for example at the end of a sprint, stays until it gives up its plot. Any other that left the scope gets no run and no move.
+- The host keeps the links to other work items from the relations it reads, for the Overview tab.
+
+Related work items:
+
+- A relation has a `rel`, a `url` and, in `attributes`, the tracker's `name` for the link type. The last segment of the URL is the id. A relation with the `rel` `ArtifactLink`, `AttachedFile` or `Hyperlink` leads to something else than a work item.
+- The names are Parent, Child, Related, Predecessor, Successor, Duplicate and Duplicate Of. Any other link type keeps the tracker's own name, for example Tested By.
+- A relation holds no title. When the Overview tab opens, one `workItemsBatch` call reads the project, kind, title, state and `ClosedDate` of the listed work items. More than 200 of them, over all kinds, take one call per 200.
+- That call names no project, since a link can lead to any project of the organization. With `errorPolicy` `omit`, a work item that is gone or that the dev may not read fails nothing. It is listed by its number and link only.
+- A link to another organization is never looked up, since its id means another work item here. It is listed by its number and link only.
+- A work item is closed when its state has the category Completed or Removed in the project's process. For a kind or state that the process lacks, `ClosedDate` tells, so a removed work item of another process looks open.
+
+**Unverified:** that `workItemsBatch` without a project reads work items of every project of the organization, that every process sets `ClosedDate`, the URL of a link to another organization, and that the web page of a work item opens under the id of its project.
 
 Query limits:
 
@@ -420,6 +433,14 @@ Side effects the factory must expect:
 - A conditional GET with `If-None-Match` and the last `etag` returns 304 when nothing changed, and a 304 does not count against the primary rate limit. `gh api -i` prints the status line and headers, including `etag`.
 
 **Unverified:** how `gh api` reports a 304 response (exit code and output).
+
+Related issues:
+
+- An `Issue` has `parent`, `subIssues`, `blockedBy`, `blocking` and `duplicateOf` in GitHub's public GraphQL schema. Each related issue has a `number`, `title`, `url`, `state` and `issueType`, which is null in a repo without issue types.
+- One `gh api graphql` call reads them all when the Overview tab opens. It takes the first 100 of each list, and `totalCount` tells how many more there are. The poll reads none of them.
+- A related issue can be in another repository, so its `url` tells which one it is.
+
+**Unverified:** these fields against the live API, and how it reports a related issue that the dev may not read. The host counts an entry that comes back empty among those that are in the tracker only.
 
 ### GitHub: assignee and label writes
 
@@ -1792,6 +1813,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
 - The Threads tab reads `GET /api/projects/{id}/work-items/{number}/threads`, which asks the tracker at once. `comments` are those of the work item, each with its `author`, `body`, `format` and `url`. `pullRequests` has one entry with a `url` per linked pull request, open or closed. Each of these parts has either `read`, the list, or `error`, why it could not be read, so one that fails hides no other. A thread is as for the Fix dialog, with `resolved` in place of `addressed`, and `unread`, how many more comments the tracker has. It answers 404 for a work item that the poll does not list.
+- The Overview tab reads `GET /api/projects/{id}/work-items/{number}/related`, which asks the tracker at once and writes nothing. It is a list with one entry per kind of relation: `kind`, the name of the relation; `items`, the first 100; and `unread`, how many more the tracker has. An item has its `number`, `url`, `title`, `kind`, `state` and `closed`. `title`, `kind` and `state` are null when the tracker does not tell. It answers 404 for a work item that the poll does not list, and 502 with the tracker's error.
 - Fix is `POST` on the path of the Fix dialog's rows, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
@@ -1996,6 +2018,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - Comment bodies in threads go through the same path as the description.
 - Content that cannot be parsed, such as thousands of nested quotes, shows "The factory could not read this description." in its place. The rest of the page stays.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
+- A title, also that of a related work item, is shown as plain text and never as markup.
 
 ### Tracker images
 
@@ -2229,6 +2252,13 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 The pane shows:
 
 - **Work item content,** rendered from the tracker's Markdown or HTML. See Frontend stack.
+- **Related:** a section of the Overview tab, above the description, with the work items that the tracker relates to this one.
+  - It is grouped by kind. On GitHub: Parent, Sub-issues, Blocked by, Blocking and Duplicate of. On Azure DevOps: Parent, Child, Related, Predecessor, Successor, Duplicate, Duplicate Of, then any other link type under the tracker's own name.
+  - A kind with no entry is not shown. A work item with no relation has no section. Pull requests are not in the list.
+  - An entry shows the number, the title, the kind of work item where the tracker has one, and the state as the tracker names it. The title of a closed one is struck through.
+  - It reads from the tracker each time the Overview tab opens and after a Refresh, never with a poll. The tab says when it is reading. A failed read shows the tracker's error in the section, and the description stays.
+  - A click on a work item that this project shows opens it in the detail pane, and the browser's Back leads back. Any other opens on the tracker in a new tab.
+  - It lists the first 100 of a kind and says how many more the tracker has.
 - **Refresh:** a button that rereads this one work item from the tracker. See Backend.
 - **Threads tab:** the work item's comments as one flat list, since neither tracker threads them, and the comment threads of every linked pull request, open or closed. The tab is read-only. Comment bodies render the same way as the work item content.
   - It reads from the tracker each time it opens and after a Refresh, never with a poll. An answer that a Refresh or another work item has overtaken is dropped.
@@ -2383,6 +2413,9 @@ Each fact below is marked **Unverified:** in the section that relies on it. No t
 | The `multilineFieldsFormat` patch for Markdown and its one-way nature. | Trackers |
 | A read of work item comments: flat, paged with `continuationToken`, sorted with `order=asc`, and with `&quot;` in a Markdown one. | Trackers, Farm view |
 | The web page of a pull request opens under the ids of its project and repository. | Trackers, Farm view |
+| `workItemsBatch` without a project reads work items of every project of the organization. | Trackers, Farm view |
+| Every process sets `ClosedDate` on a completed work item. | Trackers, Farm view |
+| The URL of a link to a work item of another organization, and the web page of a work item under the id of its project. | Trackers, Farm view |
 | The pull request thread `status` field on the REST threads endpoint, read through `az devops invoke`. | Trackers |
 | A reply in a pull request thread, which leaves its status alone. | Trackers, Commands and consent |
 | The upload of a pull request attachment, and the closed thread that links it. | Trackers, Pipeline |
@@ -2398,6 +2431,7 @@ Checked by hand on the scratch project on 2026-12-23, and still cases for the li
 | - | - |
 | Which API (REST, GraphQL or Search) each `gh` subcommand uses. | Trackers |
 | How `gh api` reports a 304 response. | Trackers |
+| The fields for the related issues of an issue, and how the API reports one that the dev may not read. | Trackers, Farm view |
 | A published pull request goes back to a draft with `gh pr ready --undo`. | Trackers, Commands and consent |
 | A reply in a review thread with `addPullRequestReviewThreadReply`, and where it goes while the dev has a pending review. | Trackers, Commands and consent |
 | The size limit of `gh pr comment --attach`. | Trackers, Pipeline |

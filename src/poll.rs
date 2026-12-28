@@ -20,8 +20,8 @@ use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Discussion, Facts, ItemComment, Owner, Thread, WorkItem, derive, derive_shown, from_issue,
-    from_pages, issue_comments, plot_holders, review_threads,
+    Discussion, Facts, ItemComment, Owner, Related, Thread, WorkItem, derive, derive_shown,
+    from_issue, from_pages, issue_comments, plot_holders, related_issues, review_threads,
 };
 
 #[cfg(test)]
@@ -351,6 +351,24 @@ pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
     items.find(|item| item.number == number).cloned()
 }
 
+pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {
+    let found = state.tracker(id).zip(last_read(state, id, number));
+    let message = || format!("#{number} is not on the board");
+    found.ok_or_else(|| refuse(StatusCode::NOT_FOUND, message()))
+}
+
+/// The Overview tab reads this when the dev opens it, and never with a poll.
+pub async fn list_related(
+    State(state): State<Arc<AppState>>,
+    UrlPath((id, number)): UrlPath<(i64, i64)>,
+) -> Result<Json<Vec<Related>>, Failure> {
+    let (tracker, item) = on_board(&state, id, number)?;
+    let related = tracker.related(&item).await;
+    related
+        .map(Json)
+        .map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))
+}
+
 /// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
 pub async fn reread(state: &AppState, id: i64, tracker: &Tracker, number: i64) {
     match read_one(state, id, tracker, number, &[number]).await {
@@ -521,6 +539,15 @@ impl Tracker {
         }
     }
 
+    /// The work items that the tracker relates to `item`, by kind. Azure DevOps has the links from the
+    /// last read of `item`, and GitHub reads them now.
+    pub async fn related(&self, item: &WorkItem) -> Result<Vec<Related>, String> {
+        match self {
+            Tracker::GitHub(repo) => repo.related(item.number).await,
+            Tracker::AzureDevOps(board) => board.related(item).await,
+        }
+    }
+
     /// The last commit of each closed pull request. `None` is one that was closed without a merge.
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
@@ -610,6 +637,12 @@ impl Repo {
         let options = ["--paginate", "--slurp", "-F", &number];
         let out = self.query("IssueComments", &options).await?;
         issue_comments(&out).map_err(|e| format!("unexpected comments output: {e}"))
+    }
+
+    async fn related(&self, number: i64) -> Result<Vec<Related>, String> {
+        let number = format!("number={number}");
+        let out = self.query("RelatedIssues", &["-F", &number]).await?;
+        related_issues(&out).map_err(|e| format!("unexpected related issues output: {e}"))
     }
 
     /// Each write counts before its answer: one that fails can have gone through all the same.

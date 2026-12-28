@@ -41,6 +41,11 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 	const page = (repository: unknown) => ({
 		data: { viewer: { login: "me" }, repository },
 	});
+	const none = { totalCount: 0, nodes: [] };
+	const unrelated = {
+		...{ parent: null, subIssues: none, blockedBy: none, blocking: none },
+		duplicateOf: null,
+	};
 	const reviewThreads = { pageInfo: {}, nodes: threads };
 	const auth = `issue list --repo ${repo} --state all --limit 1 --json number`;
 	return [
@@ -51,6 +56,13 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 		),
 		...issues.map((issue) =>
 			graphql("OneIssue", ["-F", `number=${issue.number}`], page({ issue })),
+		),
+		...issues.map(({ number }) =>
+			graphql(
+				"RelatedIssues",
+				["-F", `number=${number}`],
+				page({ issue: unrelated }),
+			),
 		),
 		graphql(
 			"ReviewThreads",
