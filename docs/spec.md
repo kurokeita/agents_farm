@@ -2029,6 +2029,7 @@ The farm is the v1 view of a project.
 
 - Every project has its own farm. The screen shows one farm at a time.
 - A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, and a `+` that opens the project dialog to add a project.
+- A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none.
 - A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.
 - A Pin button in the inbox panel header puts the panel beside the farm, and then reads Unpin. The farm moves right by the panel's width and stays usable. A pinned inbox stays open until the dev unpins or closes it, also while another panel or the detail pane is open. The Inbox button closes a pinned inbox and opens it again. Closing it, there or in the panel, keeps the pin. The browser remembers the pin but not that the inbox was closed, so a reload opens a pinned inbox.
