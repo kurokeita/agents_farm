@@ -1,8 +1,9 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 import { SendButton } from "./CommandButton";
 import { freeFarmhands } from "./farmhands";
+import { triggerOrPane } from "./focus";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { SelectField } from "./SelectField";
 import {
@@ -104,6 +105,7 @@ export function RunSettingsDialog({
 	number,
 	command: only,
 	project,
+	trigger,
 	onClose,
 	onStart,
 }: {
@@ -111,6 +113,7 @@ export function RunSettingsDialog({
 	/** Without one, the dev chooses between triage and work. */
 	command?: StartCommand;
 	project: Project;
+	trigger?: RefObject<HTMLButtonElement | null>;
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
@@ -142,7 +145,10 @@ export function RunSettingsDialog({
 			{/* By default it would mount in the detail pane's portal, under the pane. */}
 			<Dialog.Portal container={document.body}>
 				<Dialog.Backdrop className="dialog-backdrop" forceRender />
-				<Dialog.Popup className="dialog panel run-settings">
+				<Dialog.Popup
+					className="dialog panel run-settings"
+					finalFocus={trigger && triggerOrPane(trigger)}
+				>
 					<Dialog.Title>
 						{only ? titles[only] : `Plant #${number}: triage or work?`}
 					</Dialog.Title>

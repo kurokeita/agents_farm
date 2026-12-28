@@ -3,13 +3,15 @@ import { Dialog } from "@base-ui/react/dialog";
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
 import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
+import { triggerOrPane } from "./focus";
 import { request, type TranscriptSize } from "./store";
 
 type Props = {
 	title: string;
 	description: string;
 	action: string;
-	trigger: RefObject<HTMLButtonElement | null>;
+	/** Without one, the focus returns to where it was. */
+	trigger?: RefObject<HTMLButtonElement | null>;
 	onClose: () => void;
 	onConfirm: () => void;
 };
@@ -33,7 +35,10 @@ export function Confirm({
 		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop above-pane" forceRender />
-				<Dialog.Popup className="dialog panel above-pane" finalFocus={trigger}>
+				<Dialog.Popup
+					className="dialog panel above-pane"
+					finalFocus={trigger && triggerOrPane(trigger)}
+				>
 					<Dialog.Title>{title}</Dialog.Title>
 					<Dialog.Description>{description}</Dialog.Description>
 					{children}

@@ -351,8 +351,6 @@ function ProjectForm({
 	const typed = JSON.stringify(settings);
 	const [stored, setStored] = useState(typed);
 	const asking = leaving && (saving || error !== undefined || typed !== stored);
-	// No button opens the warning. Left empty, the focus returns to where it was in the dialog.
-	const noTrigger = useRef<HTMLButtonElement>(null);
 	useEffect(() => {
 		if (leaving && !asking) onClose();
 	}, [leaving, asking, onClose]);
@@ -610,7 +608,6 @@ function ProjectForm({
 					description="The unsaved changes in the project dialog will be lost."
 					action="Leave"
 					checked={!saving}
-					trigger={noTrigger}
 					onClose={onStay}
 					onConfirm={onClose}
 				>

@@ -9,7 +9,7 @@ import {
 } from "react";
 import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
-import { passFocusOn } from "./focus";
+import { passFocusOn, triggerOrPane } from "./focus";
 import { ItemContent } from "./ItemContent";
 import { StartSettings } from "./RunSettingsDialog";
 import { Tick } from "./RunSettingsFields";
@@ -159,10 +159,7 @@ function FixDialog({
 					// The rows come later, above whatever would have the focus.
 					initialFocus={popup}
 					// A start takes its button away.
-					finalFocus={() =>
-						trigger.current ??
-						document.querySelector<HTMLElement>(".pane:not(.inbox)")
-					}
+					finalFocus={triggerOrPane(trigger)}
 				>
 					<Dialog.Title>Fix #{number}</Dialog.Title>
 					<div role="status">
