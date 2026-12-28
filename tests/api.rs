@@ -4139,6 +4139,9 @@ async fn a_missing_directory_pauses_the_run_which_keeps_its_choice_over_a_restar
         let notice = farm.inbox_of(1).await.remove(0);
         let body = notice["body"].as_str().unwrap();
         assert!(body.contains(&format!("folder {missing} does")), "{body}");
+        let note = json!({"note": "Use S3."});
+        assert_eq!(farm.command("retry", &note).await.0, 200);
+        farm.until_run_is("paused").await;
         assert!(farm.host.calls("claude").is_empty());
 
         assert_eq!(farm.save_settings(json!({})).await.0, 200);
@@ -4151,6 +4154,45 @@ async fn a_missing_directory_pauses_the_run_which_keeps_its_choice_over_a_restar
         for call in farm.host.calls("claude") {
             assert_in_web_with_api(&call, &worktree);
         }
+        let prompt = farm.prompts().remove(0);
+        assert!(prompt.contains("Use S3."), "the note is lost: {prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_resume_without_its_folder_keeps_the_session_and_the_devs_note() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    let farm = farm.in_a_monorepo(json!({})).await;
+    assert_eq!(farm.start_run("triage", &in_web_with_api()).await.0, 200);
+    farm.until_agent_spoke(1).await;
+    assert_eq!(farm.command("pause", &json!({})).await.0, 200);
+    farm.until_run_is("paused").await;
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
+    let notes = ["Use S3.", "Be brief."];
+    for (folder, note) in [worktree.join("apps/web"), worktree].iter().zip(notes) {
+        let away = folder.with_extension("away");
+        std::fs::rename(folder, &away).unwrap();
+        assert_eq!(farm.command("retry", &json!({"note": note})).await.0, 200);
+        farm.until_run_is("paused").await;
+        std::fs::rename(&away, folder).unwrap();
+    }
+    assert_eq!(farm.host.calls("claude").len(), 1);
+
+    let seed = facts(&["needs-info"], &["kurokeita"]);
+    let scenario = triage_scenario(seed, &[], json!({"result": done()}));
+    farm.host.script(&scenario);
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    let session = option_value(&calls[0], "--session-id");
+    assert!(session.is_some());
+    assert_eq!(option_value(&calls[1], "--resume"), session);
+    let prompt = farm.prompts().remove(1);
+    assert!(prompt.starts_with("Continue."), "{prompt}");
+    for note in notes {
+        assert!(prompt.contains(note), "{note} is lost: {prompt}");
     }
 }
 

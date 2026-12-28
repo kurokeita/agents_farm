@@ -2378,24 +2378,32 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
+        // The next agent needs what this one would have read, such as the dev's note.
+        let keep_prompt = || {
+            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
+            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
+            kept.map_err(|e| format!("could not store the prompt: {e}"))
+        };
         // Before the spawn, whose error for it reads as if the program were missing.
         // In a plain folder there, git would act on the clone.
-        if !is_worktree(&run.worktree).await {
-            return Err(format!(
+        let directories = if is_worktree(&run.worktree).await {
+            run.directories()
+        } else {
+            Err(format!(
                 "The worktree folder of this run is gone: {}. Put it back and retry the stage, or stop the run and start a new one.",
                 run.worktree.display()
-            ));
+            ))
+        };
+        if directories.is_err() {
+            keep_prompt()?;
         }
-        let (start_directory, added_directories) = run.directories()?;
+        let (start_directory, added_directories) = directories?;
         let silent = tokio::select! {
             silent = silent_port(state, run) => silent,
             () = &mut halt => return Ok(Outcome::interrupted()),
         };
         if let Some(port) = silent {
-            // The next agent needs what this one would have read, such as the dev's note.
-            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
-            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
-            kept.map_err(|e| format!("could not store the prompt: {e}"))?;
+            keep_prompt()?;
             let summary = format!(
                 "Nothing answers on port {port}, where the worktree setup starts the app, so no agent started. Run setup again in the run's bar, then retry the stage."
             );
