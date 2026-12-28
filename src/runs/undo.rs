@@ -5,11 +5,13 @@ use std::path::Path;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::timeout;
 
 use super::{git, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
-use crate::projects::AppState;
+use crate::processes::{kill_tree, start_time};
+use crate::projects::{AppState, run_command};
 use crate::stages::Stage;
 
 /// What a run start did so far.
@@ -66,6 +68,27 @@ pub(super) async fn take_back(
     state.remember_start(run, None).map_err(not_stored)
 }
 
+/// The `git worktree add` of a factory that ended can live on. It writes into the folder, and when it
+/// fails it deletes that folder, also one that a new start cut.
+async fn end_leftover_git(worktree: &Path) {
+    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
+    let folder = format!("/{name} ");
+    let cuts_it = |command: &str| {
+        let program = command.split(' ').next().unwrap_or_default();
+        program.ends_with("git") && command.contains(" worktree add ") && command.contains(&folder)
+    };
+    loop {
+        let list = ["-A", "-ww", "-o", "pid=", "-o", "args="];
+        let table = run_command("ps", &list).await.unwrap_or_default();
+        let mut processes = table.lines().filter_map(|l| l.trim().split_once(' '));
+        let git = processes.find(|(_, command)| cuts_it(command.trim_start()));
+        let Some(pid) = git.and_then(|(pid, _)| pid.parse().ok()) else {
+            return;
+        };
+        kill_tree(pid, &start_time(pid).await).await;
+    }
+}
+
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
 /// another one by now.
 pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), String> {
@@ -84,6 +107,9 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     // Where the start cut it, since the project can have another clone by now.
     let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
+    if begun.cut.is_some() {
+        let _ = timeout(state.grace, end_leftover_git(&worktree)).await;
+    }
     take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
     Ok(())

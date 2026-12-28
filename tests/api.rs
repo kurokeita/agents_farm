@@ -10880,18 +10880,18 @@ async fn a_cut_off_plant_that_cannot_start_leaves_nothing_behind_or_says_what() 
     }
 }
 
-#[tokio::test]
-async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
-    // A power cut leaves a locked worktree. On a signal git removes the folder and keeps the branch.
-    for signal in ["-KILL", "-TERM"] {
-        let mut farm = TriageFarm::waits_to("work").await;
+impl TriageFarm {
+    /// The factory is gone, and the git that cuts the worktree of run 2 lives on in `checkout`, a
+    /// shell command. With the process ids of that git and of what it started.
+    async fn cut_off_in_its_checkout(command: &str, checkout: &str) -> (TriageFarm, Vec<Value>) {
+        let mut farm = TriageFarm::waits_to(command).await;
         let clone = farm.clone.path();
         std::fs::write(clone.join(".gitattributes"), "* filter=slow\n").unwrap();
         git(clone, &["add", "."]);
         git(clone, &["commit", "-q", "-m", "slow"]);
         git(clone, &["push", "-q", "origin", "HEAD:main"]);
         let mark = farm.fake_file("checkout");
-        let slow = format!("echo $PPID $$ > '{mark}'; exec sleep 60");
+        let slow = format!("echo $PPID $$ > '{mark}'; {checkout}");
         git(clone, &["config", "filter.slow.smudge", &slow]);
         farm.stop_run(1).await;
         let pids = || std::fs::read_to_string(&mark).unwrap_or_default();
@@ -10907,7 +10907,35 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
         let parent = String::from_utf8(parent.stdout).unwrap();
         pids.insert(0, parent.trim().parse().unwrap());
         farm.kill_the_factory();
-        let pids: Vec<Value> = pids.into_iter().map(Value::from).collect();
+        git(farm.clone.path(), &["config", "filter.slow.smudge", "cat"]);
+        (farm, pids.into_iter().map(Value::from).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_plant_whose_checkout_outlives_the_factory_is_taken_back_and_starts_afresh() {
+    // As a big checkout does: files come in while others go.
+    let writes = "while :; do for i in $(seq 300); do : > busy$i; done; done";
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, writes).await;
+        let gits = Sleepers(pids);
+        assert!(gits.0.iter().all(is_alive));
+
+        let farm = farm.restarted(in_line(command, &[], &START_WRITES));
+
+        farm.until_run_is_at("running", stage).await;
+        farm.inbox_of(0).await;
+        // On its way out, that git would delete the folder of the new start.
+        assert!(!gits.0.iter().any(is_alive));
+        assert_eq!(farm.worktrees(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
+    // A power cut leaves a locked worktree. On a signal git removes the folder and keeps the branch.
+    for signal in ["-KILL", "-TERM"] {
+        let (farm, pids) = TriageFarm::cut_off_in_its_checkout("work", "exec sleep 60").await;
         for pid in &pids {
             let _ = Command::new("kill")
                 .args([signal, &pid.to_string()])
@@ -10915,7 +10943,6 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
         }
         wait_for(|| !pids.iter().any(is_alive)).await;
         let clone = farm.clone.path();
-        git(clone, &["config", "filter.slow.smudge", "cat"]);
         let list = git(clone, &["worktree", "list", "--porcelain"]);
         assert_eq!(list.contains("locked"), signal == "-KILL", "{list}");
         assert!(farm.has_branch(BRANCH));
