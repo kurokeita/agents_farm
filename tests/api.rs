@@ -8656,6 +8656,22 @@ async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
 }
 
 #[tokio::test]
+async fn no_teardown_script_runs_in_a_folder_that_is_no_worktree_any_more() {
+    let farm = TriageFarm::stopped().await;
+    let ran = farm.fake_file("ran");
+    let script = teardown_script(&format!("touch '{ran}'"));
+    assert_eq!(farm.save_settings(script).await.0, 200);
+    std::fs::remove_file(farm.worktree().join(".git")).unwrap();
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    wait_for(|| !farm.worktree().exists() || Path::new(&ran).exists()).await;
+    assert!(!Path::new(&ran).exists(), "git there acts on the clone");
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn a_commit_on_no_branch_counts_as_lost_with_the_worktree() {
     let farm = TriageFarm::drafted(json!({})).await;
     let commit = ["commit", "-q", "--allow-empty", "-m"];

@@ -2345,13 +2345,8 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         // Before the spawn, whose error for it reads as if the program were missing.
-        // In a plain folder there, git would act on the clone. A teardown may find one half removed.
-        let is_there = if run.stage == Stage::Teardown {
-            run.worktree.is_dir()
-        } else {
-            is_worktree(&run.worktree).await
-        };
-        if !is_there {
+        // In a plain folder there, git would act on the clone.
+        if !is_worktree(&run.worktree).await {
             return Err(format!(
                 "The worktree folder of this run is gone: {}. Put it back and retry the stage, or stop the run and start a new one.",
                 run.worktree.display()

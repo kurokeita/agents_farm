@@ -199,7 +199,7 @@ impl AppState {
         run: &mut Run,
         asked: bool,
     ) -> (Option<Farmhand>, Option<Unsaved>) {
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         if !run.needs_farmhand(Stage::Teardown) {
             return (None, None);
         }
@@ -218,7 +218,7 @@ impl AppState {
             None
         };
         let farmhand = farmhand.await.ok();
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
         (farmhand, agreed)
     }
@@ -232,8 +232,10 @@ impl AppState {
         }
     }
 
-    fn take_latest_teardown(&self, run: &mut Run) {
-        let project = self.project(run.project.id);
+    /// None in a plain folder, which a teardown that was cut off can leave: git there acts on the clone.
+    async fn take_latest_teardown(&self, run: &mut Run) {
+        let is_worktree = is_worktree(&run.worktree).await;
+        let project = self.project(run.project.id).filter(|_| is_worktree);
         run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
     }
 
