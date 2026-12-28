@@ -81,7 +81,7 @@ async fn carry_out(
         let before = poll::last_read(state, project_id, number);
         item.threads = before.and_then(|before| before.threads);
     }
-    poll::replace(state, project_id, tracker, number, item.clone());
+    poll::replace(state, project_id, tracker, number, &kept, item.clone());
     let (item, target) = item
         .and_then(|item| {
             let target = item.target_of(action)?;

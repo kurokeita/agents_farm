@@ -1908,7 +1908,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 ### Refresh of one work item
 
 - The Refresh button in the detail pane triggers one tracker read for that work item, outside the polling loop. It is `POST /api/projects/{id}/work-items/{number}/refresh`.
-- The result replaces the work item's tracker facts in memory, also in the other projects that list it.
+- The result replaces the work item's tracker facts in memory, also in the other projects that list it. A work item that is Hidden now leaves those too.
+- On Azure DevOps a Refresh can find nothing because the work item left the project's own area path or iteration. The other projects then keep it until their next poll. The same goes for a Hidden one without a plot, a run or a worktree in the project, since that read cannot tell the two apart.
 - The host derives local state again and sends the change on the event stream like a poll result.
 - The project's timer is untouched. A poll that was reading during the Refresh is dropped, since it may hold older facts, and starts over at once.
 

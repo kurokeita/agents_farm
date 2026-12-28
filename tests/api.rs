@@ -14116,6 +14116,69 @@ async fn no_run_and_no_move_begins_while_another_project_moves_the_work_item() {
 }
 
 #[tokio::test]
+async fn a_work_item_that_turned_hidden_in_one_project_does_not_come_back_in_the_other() {
+    for by_a_run in [true, false] {
+        let new = facts(&[], &[]);
+        let board = OneBoard::start(&triage_scenario(new.clone(), &[], json!({}))).await;
+        let farm = &board.farm;
+        let claude = json!({"until": farm.fake_file("go"), "result": done()});
+        let writes = [CLAIM, RELEASE];
+        farm.host.script(&triage_scenario(new, &writes, claude));
+        if by_a_run {
+            board.start_run(1, "triage").await;
+            farm.until_agents_started(1).await;
+        }
+        let hidden = triage_scenario(facts(&["wontfix"], &[]), &writes, json!({}));
+        farm.host.script(&hidden);
+
+        if by_a_run {
+            std::fs::write(farm.fake_file("go"), "").unwrap();
+            farm.until_run_is("finished").await;
+        } else {
+            let (status, body) = board.command(1, "refresh", &json!({})).await;
+            assert_eq!(status, 200, "{body}");
+        }
+
+        for project in [1, 2] {
+            let poll = board.until(project, |_| true).await;
+            let state = item(&poll, TRIAGED).map(|w| &w["state"]);
+            assert_eq!(state, None, "project {project}, by a run: {by_a_run}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_azure_devops_work_item_that_left_one_scope_stays_in_the_other_project() {
+    let mut scenario = azure_run_scenario(&azure_seed("New", "", ""), &[], &json!({}));
+    for call in scenario["az"].as_array_mut().unwrap() {
+        let query = call["stdin"]["query"].as_str().unwrap_or_default();
+        if query.contains(&format!("({IN_SPRINT}) AND [System.Id] = {SEED}")) {
+            call["stdout"] = json!({"workItems": []}).to_string().into();
+        }
+    }
+    for (command, body, answers) in [
+        ("refresh", json!({}), 200),
+        ("move", json!({"action": "ready-for-agent"}), 409),
+    ] {
+        let farm = AzureFarm::start(scenario.clone(), 600_000).await;
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let project = azure_body(web.path(), &json!({"name": "Web"}));
+        let added = send(reqwest::Method::POST, &farm.host, "/api/projects", &project).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        let polls = |s: &Value| ["1", "2"].map(|id| s["farm"]["polls"][id].clone());
+        let lists = |s: &Value| polls(s).map(|poll| item(&poll, 1).is_some());
+        snapshot_until(&farm.host, |s| lists(s) == [true, true]).await;
+
+        let path = format!("/api/projects/1/work-items/{SEED}/{command}");
+        let (status, answer) = send(reqwest::Method::POST, &farm.host, &path, &body).await;
+
+        assert_eq!(status, answers, "{command}: {answer}");
+        let snapshot = snapshot_until(&farm.host, |_| true).await;
+        assert_eq!(lists(&snapshot), [false, true], "{command}");
+    }
+}
+
+#[tokio::test]
 async fn an_azure_devops_work_item_leaves_the_other_project_on_its_board() {
     for tracker_writes in ["on", "off"] {
         let seed = azure_seed("New", "", "");

@@ -316,23 +316,38 @@ pub fn refresh(state: &AppState, id: i64) {
     let _ = state.changes.send(());
 }
 
-/// Swaps in fresh facts of one work item. `None` is Hidden. The caller refreshes. The other projects
-/// that list it get the facts too, so that it is in the right state there once it is let go.
-pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: Option<WorkItem>) {
+/// Swaps in fresh facts of one work item, from a read with `kept`. `None` is Hidden. The caller
+/// refreshes. The other projects that list it get the facts too, so that it is in the right state
+/// there once it is let go.
+pub fn replace(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    number: i64,
+    kept: &[i64],
+    item: Option<WorkItem>,
+) {
     let mut polls = state.polls.lock().unwrap();
     let url = tracker.url_of(number);
     // Not the whole tracker: a run has no scope, and the project may have a new one.
     let same_item = |p: &PollResult| p.tracker.url_of(number).eq_ignore_ascii_case(&url);
-    if let Some(item) = &item {
+    // Any other `None` can also be a work item outside the Azure DevOps scope of this project alone.
+    let is_gone = matches!(tracker, Tracker::GitHub(_)) || kept.contains(&number);
+    if item.is_some() || is_gone {
         for (_, other) in polls.iter_mut().filter(|(o, p)| **o != id && same_item(p)) {
-            let items = other.work_items.iter_mut().flatten();
-            for listed in items.filter(|listed| listed.number == number) {
-                let mut fresh = item.clone();
+            let Some(items) = other.work_items.as_mut() else {
+                continue;
+            };
+            let Some(place) = items.iter().position(|w| w.number == number) else {
+                continue;
+            };
+            let old = items.remove(place);
+            if let Some(mut fresh) = item.clone() {
                 // Each project reads those of its own pull request.
-                fresh.threads = listed.threads.take();
-                *listed = fresh;
-                other.replaced += 1;
+                fresh.threads = old.threads;
+                items.insert(place, fresh);
             }
+            other.replaced += 1;
         }
     }
     let Some(poll) = polls.get_mut(&id).filter(|p| same_item(p)) else {
@@ -412,8 +427,9 @@ pub async fn list_related(
 
 /// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
 pub async fn reread(state: &AppState, id: i64, tracker: &Tracker, number: i64) {
-    match read_one(state, id, tracker, number, &[number]).await {
-        Ok(item) => replace(state, id, tracker, number, item),
+    let kept = [number];
+    match read_one(state, id, tracker, number, &kept).await {
+        Ok(item) => replace(state, id, tracker, number, &kept, item),
         Err(e) => {
             eprintln!("could not read #{number} of project {id} again: {e}");
             poll_now(state, id);
@@ -434,16 +450,17 @@ pub async fn refresh_one(
     state.check_not_removing(id)?;
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
     // A run that ended during the read brought newer facts, so read again.
-    let item = loop {
+    let (kept, item) = loop {
         let before = replaced(&state, id);
-        let item = read_one(&state, id, &tracker, number, &kept(&state, id))
+        let kept = kept(&state, id);
+        let item = read_one(&state, id, &tracker, number, &kept)
             .await
             .map_err(failed)?;
         if replaced(&state, id) == before {
-            break item;
+            break (kept, item);
         }
     };
-    replace(&state, id, &tracker, number, item);
+    replace(&state, id, &tracker, number, &kept, item);
     refresh(&state, id);
     Ok(Json(json!({})))
 }
@@ -831,11 +848,45 @@ mod tests {
         state.polls.lock().unwrap().insert(1, poll);
         let status = || state.polls.lock().unwrap()[&1].status;
 
-        replace(&state, 1, &tracker, 41, None);
+        replace(&state, 1, &tracker, 41, &[], None);
         assert!(!record(&state, 1, &tracker, Some(0), Ok(vec![])));
         assert!(status() == Status::Waiting);
 
         assert!(record(&state, 1, &tracker, Some(1), Ok(vec![])));
         assert!(status() == Status::Ok);
+    }
+
+    #[test]
+    fn a_work_item_that_is_gone_for_every_project_leaves_the_others_too() {
+        let none = json!({"nodes": []});
+        let issue = json!({"number": 41, "title": "", "url": "", "body": "", "state": "OPEN",
+            "labels": none, "assignees": none, "closedByPullRequestsReferences": none});
+        let page = json!({"data": {"viewer": {"login": "me"}, "repository": {"issue": issue}}});
+        let old = || vec![derive_shown(from_issue(&page.to_string()).unwrap())];
+        let azure = "https://dev.azure.com/acme/farm";
+        for (url, kept, is_gone) in [
+            ("https://github.com/acme/widgets", &[][..], true),
+            (azure, &[41], true),
+            (azure, &[], false),
+            (azure, &[42], false),
+        ] {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
+            let tracker = Tracker::at(url, &Scope::default()).unwrap();
+            for id in [1, 2] {
+                let mut poll = PollResult::waiting(tracker.clone(), vec![None]);
+                poll.work_items = Some(old());
+                state.polls.lock().unwrap().insert(id, poll);
+            }
+            let listed = |id| state.polls.lock().unwrap()[&id].work_items.clone().unwrap();
+
+            replace(&state, 1, &tracker, 41, kept, None);
+
+            assert!(listed(1).is_empty());
+            assert_eq!(listed(2).is_empty(), is_gone, "{url} {kept:?}");
+            let in_flight = record(&state, 2, &tracker, Some(0), Ok(old()));
+            assert_eq!(in_flight, !is_gone, "{url} {kept:?}");
+            assert_eq!(listed(2).is_empty(), is_gone, "{url} {kept:?}");
+        }
     }
 }
