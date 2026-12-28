@@ -3,7 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState } from "react";
 import { SendButton } from "./CommandButton";
-import { passFocusOn } from "./focus";
+import { passFocusOn, triggerOrPane } from "./focus";
 import { type MoveAction, useFarm, type WorkItem } from "./store";
 
 const LABELS: Record<MoveAction, string> = {
@@ -139,7 +139,10 @@ export function MoveMenu({
 							className="dialog-backdrop above-pane"
 							forceRender
 						/>
-						<Dialog.Popup className="dialog above-pane" finalFocus={trigger}>
+						<Dialog.Popup
+							className="dialog above-pane"
+							finalFocus={triggerOrPane(trigger)}
+						>
 							<Dialog.Title>{confirm.title}</Dialog.Title>
 							<Dialog.Description>{confirm.text}</Dialog.Description>
 							<div className="form-actions">

@@ -749,6 +749,19 @@ test("Delete transcripts names the runs and megabytes first, and the pane then s
 	expect(headers[0]).not.toHaveTextContent("last event");
 });
 
+test("the pane keeps the focus when its item goes to somebody else under the open confirm", async () => {
+	const done = item({ state: "done" });
+	show(done, { run: { ...running, state: "finished" } });
+	openTranscriptTab();
+	fireEvent.click(deleteTranscripts());
+	const confirm = await confirmDelete();
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	pollBrings({ workItems: [{ ...done, owner: "other" }] });
+	await waitFor(() => expect(confirm).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(pane()).toContainElement(focused());
+});
+
 const checked: Run = {
 	...running,
 	state: "finished",
@@ -1066,6 +1079,22 @@ test("Start work asks for the run settings first, and Escape leaves the pane ope
 	expect(pane()).toBeVisible();
 	await waitFor(() => expect(start).toHaveFocus());
 	expect(posted()).toEqual([]);
+});
+
+test("the pane gets the focus back from a Start work dialog whose item is gone", async () => {
+	show(item({ state: "working", owner: "mine" }));
+	const start = screen.getByRole("button", { name: "Start work" });
+	act(() => start.focus());
+	fireEvent.click(start);
+	const ask = screen.getByRole("dialog", { name: "Start work on #7" });
+	await waitFor(() => expect(ask).toContainElement(focused()));
+	pollBrings({ workItems: [] });
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	expect(ask).not.toBeInTheDocument();
+	await act(async () => {});
+	expect(screen.getByRole("dialog", { name: "#7" })).toContainElement(
+		focused(),
+	);
 });
 
 test("a Working item with no agent offers Start work, and a failed start shows why", async () => {

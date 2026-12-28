@@ -374,6 +374,16 @@ function TranscriptList({ stage }: { stage: string }) {
 				toEnd.current =
 					!e.shiftKey &&
 					(e.key === "End" || (e.metaKey && e.key === "ArrowDown"));
+				// The list's corrections for the rows it measures on the way up would end the glide.
+				if (
+					!e.shiftKey &&
+					!e.altKey &&
+					(e.key === "Home" || (e.metaKey && e.key === "ArrowUp"))
+				) {
+					// With the list at its start already, the browser would scroll the pane instead.
+					e.preventDefault();
+					list.scrollToOffset(0);
+				}
 			}}
 			onWheel={stay}
 			onPointerDown={stay}
@@ -602,6 +612,7 @@ function StartWork({
 	onError: (error: string | undefined, startOf?: number) => void;
 }) {
 	const [asking, setAsking] = useState(false);
+	const trigger = useRef<HTMLButtonElement>(null);
 	async function start(command: StartCommand, settings: RunSettings) {
 		setAsking(false);
 		onError(undefined);
@@ -612,7 +623,11 @@ function StartWork({
 		<>
 			{offered && (
 				<span ref={passFocusOn}>
-					<Button className="pixel-button tiny" onClick={() => setAsking(true)}>
+					<Button
+						ref={trigger}
+						className="pixel-button tiny"
+						onClick={() => setAsking(true)}
+					>
 						Start work
 					</Button>
 				</span>
@@ -622,6 +637,7 @@ function StartWork({
 					number={number}
 					command="work"
 					project={project}
+					trigger={trigger}
 					onClose={() => setAsking(false)}
 					onStart={start}
 				/>
@@ -670,13 +686,17 @@ export function DetailPane({
 		return () => openTranscript(undefined);
 	}, [agent]);
 	// The dialog gives the focus back to what opened it, but that inbox entry may be gone.
-	useEffect(
-		() => () => {
-			if (document.activeElement === document.body)
-				document.querySelector<HTMLElement>(".pane.pinned")?.focus();
-		},
-		[],
-	);
+	// So may the whole pinned inbox, in a window that has become narrow.
+	useEffect(() => {
+		const find = (selector: string) =>
+			document.querySelector<HTMLElement>(selector);
+		const wasPinned = find(".pane.pinned") !== null;
+		return () => {
+			if (document.activeElement !== document.body) return;
+			const button = wasPinned ? find(".toolbar [aria-expanded]") : null;
+			(find(".pane.pinned") ?? button)?.focus();
+		};
+	}, []);
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>

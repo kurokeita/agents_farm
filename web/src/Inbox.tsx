@@ -210,8 +210,24 @@ export function InboxEntries({
 	);
 }
 
+/** A narrow window takes the pinned inbox away: its focus goes to the open pane, or to the Inbox button. */
+const passFocusBack = (inbox: HTMLElement | null) => () => {
+	const pane = document.querySelector<HTMLElement>(".pane:not(.inbox)");
+	const button = document.querySelector<HTMLElement>(
+		".toolbar [aria-expanded]",
+	);
+	const pass = () => (pane ?? button)?.focus();
+	if (inbox?.contains(document.activeElement)) pass();
+	// A confirm that an entry opened goes with the inbox, but only after this.
+	else if (document.activeElement?.closest(".dialog"))
+		queueMicrotask(() => {
+			if (document.activeElement === document.body) pass();
+		});
+};
+
 export function InboxPanel({
 	open,
+	beside,
 	pinned,
 	onPin,
 	entries,
@@ -222,6 +238,8 @@ export function InboxPanel({
 }: {
 	open: boolean;
 	/** Beside the farm, which stays usable, instead of over it. */
+	beside: boolean;
+	/** The dev's choice, which a narrow window does not follow. */
 	pinned: boolean;
 	onPin: (pinned: boolean) => void;
 	entries: InboxEntry[];
@@ -235,7 +253,7 @@ export function InboxPanel({
 	const contents = (
 		<>
 			<div className="pane-actions">
-				{pinned ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
+				{beside ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
 				<Button
 					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
 					onClick={() => onPin(!pinned)}
@@ -264,10 +282,11 @@ export function InboxPanel({
 			<InboxEntries entries={entries} onOpen={onOpen} />
 		</>
 	);
-	if (pinned) {
+	if (beside) {
 		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
 		return (
 			<aside
+				ref={passFocusBack}
 				className="pane inbox pinned"
 				aria-label="Inbox"
 				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
