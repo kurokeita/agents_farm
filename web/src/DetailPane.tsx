@@ -377,9 +377,13 @@ function TranscriptList({ stage }: { stage: string }) {
 				// The list's corrections for the rows it measures on the way up would end the glide.
 				if (
 					!e.shiftKey &&
+					!e.altKey &&
 					(e.key === "Home" || (e.metaKey && e.key === "ArrowUp"))
-				)
+				) {
+					// With the list at its start already, the browser would scroll the pane instead.
+					e.preventDefault();
 					list.scrollToOffset(0);
+				}
 			}}
 			onWheel={stay}
 			onPointerDown={stay}

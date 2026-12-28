@@ -225,6 +225,7 @@ test("the live transcript stays pinned to its end while the last message grows",
 	expect(external).toEqual([]);
 });
 
+const homeKeys = ["Home", ...(platform() === "darwin" ? ["Meta+ArrowUp"] : [])];
 test("one press of Home or End crosses a long transcript that was never shown", async ({
 	page,
 }) => {
@@ -250,11 +251,21 @@ test("one press of Home or End crosses a long transcript that was never shown", 
 	await open();
 
 	await log.focus();
-	await page.keyboard.press("Home");
-	await expect.poll(() => log.evaluate((e) => e.scrollTop)).toBe(0);
-	await expect(log).toContainText("triage started");
-	await page.keyboard.press("End");
-	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	// Low enough that the pane around the list scrolls too.
+	await page.setViewportSize({ width: 1280, height: 400 });
+	const top = (of: Locator) => of.evaluate((e) => e.scrollTop);
+	await pane.evaluate((e) => e.scrollTo(0, e.scrollHeight));
+	const paneTop = await top(pane);
+	expect(paneTop).toBeGreaterThan(20);
+	for (const key of homeKeys) {
+		await page.keyboard.press(key);
+		await expect.poll(() => top(log)).toBe(0);
+		await expect(log).toContainText("triage started");
+		await page.waitForTimeout(300);
+		expect(await top(pane), `the pane after ${key}`).toBe(paneTop);
+		await page.keyboard.press("End");
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	}
 });
 
 // Only macOS scrolls to the end with Cmd+Down.
