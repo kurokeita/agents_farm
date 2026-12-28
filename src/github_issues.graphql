@@ -46,6 +46,21 @@ query IssueComments($owner: String!, $name: String!, $number: Int!, $endCursor: 
   }
 }
 
+query RelatedIssues($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      parent { ...RelatedFacts }
+      subIssues(first: 100) { totalCount nodes { ...RelatedFacts } }
+      blockedBy(first: 100) { totalCount nodes { ...RelatedFacts } }
+      blocking(first: 100) { totalCount nodes { ...RelatedFacts } }
+      duplicateOf { ...RelatedFacts }
+    }
+  }
+}
+
+fragment RelatedFacts on Issue { number title url state issueType { name } }
+
 fragment TrackerFacts on Issue {
   number
   title

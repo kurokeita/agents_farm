@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::azure::{Link, States};
 use crate::stages::Stage;
 
 #[derive(Deserialize)]
@@ -129,6 +131,85 @@ pub fn issue_comments(json: &str) -> Result<Vec<ItemComment>, serde_json::Error>
             url: comment.url.clone(),
             format: Format::Markdown,
             comment: comment.into_comment(),
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct RelatedTo {
+    issue: RelatedIssues,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelatedIssues {
+    parent: Option<RelatedIssue>,
+    sub_issues: FirstIssues,
+    blocked_by: FirstIssues,
+    blocking: FirstIssues,
+    duplicate_of: Option<RelatedIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstIssues {
+    total_count: usize,
+    nodes: Vec<Option<RelatedIssue>>,
+}
+
+impl From<Option<RelatedIssue>> for FirstIssues {
+    fn from(issue: Option<RelatedIssue>) -> FirstIssues {
+        FirstIssues {
+            total_count: issue.iter().count(),
+            nodes: vec![issue],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelatedIssue {
+    number: i64,
+    title: String,
+    url: String,
+    state: String,
+    issue_type: Option<IssueType>,
+}
+
+#[derive(Deserialize)]
+struct IssueType {
+    name: String,
+}
+
+pub fn related_issues(json: &str) -> Result<Vec<Related>, serde_json::Error> {
+    let page: Page<RelatedTo> = serde_json::from_str(json)?;
+    let issue = page.data.repository.issue;
+    let kinds = [
+        ("Parent", issue.parent.into()),
+        ("Sub-issues", issue.sub_issues),
+        ("Blocked by", issue.blocked_by),
+        ("Blocking", issue.blocking),
+        ("Duplicate of", issue.duplicate_of.into()),
+    ];
+    let kinds = kinds.into_iter().filter(|(_, first)| first.total_count > 0);
+    Ok(kinds
+        .map(|(kind, FirstIssues { total_count, nodes })| {
+            let issues = nodes.into_iter().flatten();
+            let items: Vec<_> = issues
+                .map(|issue| RelatedItem {
+                    number: issue.number,
+                    url: issue.url,
+                    title: Some(issue.title),
+                    kind: issue.issue_type.map(|kind| kind.name),
+                    closed: issue.state == "CLOSED",
+                    state: Some(issue.state.to_lowercase()),
+                })
+                .collect();
+            Related {
+                kind: kind.into(),
+                unread: total_count.saturating_sub(items.len()),
+                items,
+            }
         })
         .collect())
 }
@@ -314,6 +395,27 @@ pub struct ItemComment {
     pub format: Format,
 }
 
+/// The work items that the tracker relates to one in the same way.
+#[derive(Serialize)]
+pub struct Related {
+    pub kind: String,
+    pub items: Vec<RelatedItem>,
+    /// How many more the tracker has.
+    pub unread: usize,
+}
+
+/// `None` is what the tracker does not tell. Azure DevOps names only the id of a work item that is in
+/// another organization or that the dev may not read.
+#[derive(Serialize)]
+pub struct RelatedItem {
+    pub number: i64,
+    pub url: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub state: Option<String>,
+    pub closed: bool,
+}
+
 /// Merged, or closed without a merge.
 #[derive(Clone, PartialEq, Debug)]
 pub struct ClosedPullRequest {
@@ -332,7 +434,7 @@ pub struct Edit {
     pub is_over: bool,
 }
 
-/// What a write to an Azure DevOps work item has to know.
+/// What a write to an Azure DevOps work item, or a read of its related ones, has to know.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Place {
     pub rev: i64,
@@ -341,6 +443,8 @@ pub struct Place {
     /// The first state of the category that the kind has.
     pub first_in_progress: Option<String>,
     pub first_proposed: Option<String>,
+    pub links: Vec<Link>,
+    pub states: Arc<States>,
 }
 
 impl WorkItem {

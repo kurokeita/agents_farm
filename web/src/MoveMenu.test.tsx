@@ -12,7 +12,9 @@ import { item, widgets } from "./fixtures";
 import { useFarm, type WorkItem } from "./store";
 
 const answer = vi.fn(() => Response.json({}));
-const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => answer());
+const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+	url.endsWith("/related") ? Response.json([]) : answer(),
+);
 const moves = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url === "/api/projects/1/work-items/7/move")

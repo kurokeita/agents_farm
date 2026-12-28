@@ -237,6 +237,10 @@ async fn main() {
             get(threads::list),
         )
         .route(
+            "/api/projects/{id}/work-items/{number}/related",
+            get(poll::list_related),
+        )
+        .route(
             "/api/projects/{id}/work-items/{number}/transcripts",
             get(transcript::size_of_work_item),
         )

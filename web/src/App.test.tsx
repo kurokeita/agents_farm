@@ -184,6 +184,29 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 	);
 });
 
+test("a project's tab counts the farmhands that work in the project", () => {
+	const gizmos = { ...widgets, id: 3, name: "Gizmos" };
+	showProjects("/projects/1", widgets, gadgets, gizmos);
+	const tabs = () => screen.getAllByRole("tab").map((t) => t.textContent);
+	const work = (...inProjects: number[]) => {
+		const agent = { workItem: 7, waitingOnDev: false, planted: true };
+		const busy = inProjects.map((project, farmhand) => ({
+			...agent,
+			farmhand,
+			project,
+		}));
+		const at = { ...farm(), farmhands: { limit: 12, busy } };
+		act(() => useFarm.setState({ farm: at }));
+	};
+
+	work(1, 2, 1);
+	expect(tabs()).toEqual(["Widgets (2)", "Gadgets (1)", "Gizmos"]);
+	expect(screen.getByRole("tab", { name: "Widgets (2)" })).toBeVisible();
+
+	work(1, 3);
+	expect(tabs()).toEqual(["Widgets (1)", "Gadgets", "Gizmos (1)"]);
+});
+
 test("the plus opens an empty dialog to add a project", () => {
 	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Add project" }));

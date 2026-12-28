@@ -899,6 +899,15 @@ button.chip {
 	order: 1;
 }
 
+.related {
+	margin-bottom: 16px;
+	overflow-wrap: anywhere;
+}
+
+.related h4 {
+	margin: 8px 0 4px;
+}
+
 .image-placeholder {
 	display: inline-block;
 	padding: 6px 8px;

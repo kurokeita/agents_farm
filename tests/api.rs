@@ -12295,6 +12295,257 @@ async fn the_threads_tab_gets_all_comments_and_threads_from_azure_devops() {
     }
 }
 
+async fn related(host: &Host, number: u64) -> (u16, Value) {
+    let path = format!("/api/projects/1/work-items/{number}/related");
+    send(reqwest::Method::GET, host, &path, &json!({})).await
+}
+
+fn listed_item(number: i64, url: &str, kind: Value, state: &str, closed: bool) -> Value {
+    json!({"number": number, "url": url, "title": format!("Title {number}"), "kind": kind,
+        "state": state, "closed": closed})
+}
+
+#[tokio::test]
+async fn the_overview_gets_every_related_issue_from_github_with_tracker_writes_off() {
+    let ours = "https://github.com/kurokeita/agents_farm/issues";
+    let theirs = "https://github.com/acme/widgets/issues";
+    let issue = |number: i64, at: &str, state: &str, kind: Value| {
+        json!({"number": number, "title": format!("Title {number}"),
+        "url": format!("{at}/{number}"), "state": state, "issueType": kind})
+    };
+    let list = |total: usize, nodes: Value| json!({"totalCount": total, "nodes": nodes});
+    let answer = |facts: Value| {
+        json!({
+            "args": ["api", "graphql", "-F", format!("number={TRIAGED}"), "-f", "owner=kurokeita",
+                     "-f", "name=agents_farm", "-f", "operationName=RelatedIssues",
+                     "-f", format!("query={ISSUES_QUERY}")],
+            "stdout": json!({"data": {"viewer": {"login": "kurokeita"},
+                "repository": {"issue": facts}}}).to_string(),
+        })
+    };
+    let every = answer(json!({
+        "parent": issue(35, ours, "OPEN", json!({"name": "Feature"})),
+        // The schema allows a null for one that the dev may not read.
+        "subIssues": list(250, json!([issue(42, ours, "CLOSED", Value::Null), null])),
+        "blockedBy": list(1, json!([issue(7, theirs, "OPEN", Value::Null)])),
+        "blocking": list(1, json!([issue(43, ours, "OPEN", Value::Null)])),
+        "duplicateOf": issue(44, ours, "OPEN", Value::Null),
+    }));
+    let none = answer(json!({"parent": null, "subIssues": list(0, json!([])),
+        "blockedBy": list(0, json!([])), "blocking": list(0, json!([])), "duplicateOf": null}));
+    let mut failing = every.clone();
+    failing["stderr"] = "gh: HTTP 502".into();
+    failing["exit"] = 1.into();
+    let with = |answer: Value| {
+        let mut scenario = triage_scenario(facts(&[], &[]), &[], json!({}));
+        scenario["gh"].as_array_mut().unwrap().push(answer);
+        scenario
+    };
+    let farm = TriageFarm::start(&with(every)).await;
+    std::fs::write(farm.fake_file(".env"), "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    let (status, read) = related(&farm.host, TRIAGED).await;
+
+    assert_eq!(status, 200, "{read}");
+    let one = |kind: &str, unread: i64, number: i64, at: &str, type_name: Value, state: &str| {
+        let url = format!("{at}/{number}");
+        let item = listed_item(number, &url, type_name, state, state == "closed");
+        json!({"kind": kind, "items": [item], "unread": unread})
+    };
+    let expected = [
+        one("Parent", 0, 35, ours, "Feature".into(), "open"),
+        one("Sub-issues", 249, 42, ours, Value::Null, "closed"),
+        one("Blocked by", 0, 7, theirs, Value::Null, "open"),
+        one("Blocking", 0, 43, ours, Value::Null, "open"),
+        one("Duplicate of", 0, 44, ours, Value::Null, "open"),
+    ];
+    assert_eq!(read, json!(expected));
+
+    farm.host.script(&with(none));
+    assert_eq!(related(&farm.host, TRIAGED).await, (200, json!([])));
+
+    farm.host.script(&with(failing));
+    let (status, read) = related(&farm.host, TRIAGED).await;
+    assert_eq!(status, 502, "{read}");
+    let error = read["error"].as_str().unwrap();
+    assert!(error.contains("HTTP 502"), "{error}");
+
+    assert_eq!(related(&farm.host, 9999).await.0, 404);
+    assert_eq!(farm.host.calls("gh"), [Value::Null; 0]);
+}
+
+/// The one call for the titles of `ids`, which can be in any project of the organization.
+fn azure_titles(ids: &[i64], items: &[Value]) -> Value {
+    let args = [
+        "devops",
+        "invoke",
+        "--area",
+        "wit",
+        "--resource",
+        "workItemsBatch",
+        "--api-version",
+        "7.1",
+    ];
+    let fields = [
+        "System.TeamProject",
+        "System.WorkItemType",
+        "System.Title",
+        "System.State",
+        "Microsoft.VSTS.Common.ClosedDate",
+    ];
+    let body = json!({"ids": ids, "fields": fields, "errorPolicy": "omit"});
+    az_call(&args, body, &json!({ "value": items }))
+}
+
+const AZURE_PROJECT_ID: &str = "00000000-0000-0000-0000-000000000001";
+
+/// Work item 1 with a pull request and `relations`: the type of each link, its name, the organization
+/// that it leads to and the id there.
+fn azure_related(relations: &[(&str, &str, &str, i64)]) -> Value {
+    let mut recorded = with_pull_request(azure_seed("New", "", ""), 1);
+    let links = relations.iter().map(|(rel, name, organization, id)| {
+        let url = format!(
+            "https://dev.azure.com/{organization}/{AZURE_PROJECT_ID}/_apis/wit/workItems/{id}"
+        );
+        json!({"rel": rel, "url": url, "attributes": {"isLocked": false, "name": name}})
+    });
+    let all = recorded["items"]["value"][0]["relations"].as_array_mut();
+    all.unwrap().extend(links);
+    recorded
+}
+
+#[tokio::test]
+async fn the_overview_gets_every_related_work_item_from_azure_devops_with_tracker_writes_off() {
+    let link = |rel: &'static str, name: &'static str, id: i64| (rel, name, "acme", id);
+    let mut recorded = azure_related(&[
+        link("Microsoft.VSTS.Common.TestedBy-Forward", "Tested By", 21),
+        link("System.LinkTypes.Duplicate-Reverse", "Duplicate Of", 20),
+        link("System.LinkTypes.Duplicate-Forward", "Duplicate", 19),
+        link("System.LinkTypes.Dependency-Forward", "Successor", 18),
+        link("System.LinkTypes.Dependency-Reverse", "Predecessor", 17),
+        link("System.LinkTypes.Related", "Related", 16),
+        link("System.LinkTypes.Hierarchy-Forward", "Child", 15),
+        link("System.LinkTypes.Hierarchy-Forward", "Child", 14),
+        link("System.LinkTypes.Hierarchy-Reverse", "Parent", 2),
+        // The 2 of another organization is another work item.
+        (
+            "System.LinkTypes.Remote.Related",
+            "Remote Related",
+            "other",
+            2,
+        ),
+    ]);
+    let links = recorded["items"]["value"][0]["relations"].as_array_mut();
+    links.unwrap().extend([
+        json!({"rel": "Hyperlink", "url": "https://dev.azure.com/acme/_apis/wit/workItems/99"}),
+        json!({"rel": "AttachedFile", "url": "https://dev.azure.com/acme/_apis/wit/attachments/9",
+            "attributes": {"name": "log.txt"}}),
+    ]);
+    let title = |id: i64, project: &str, kind: &str, state: &str, closed: Option<&str>| {
+        let mut fields = json!({"System.TeamProject": project, "System.WorkItemType": kind,
+            "System.Title": format!("Title {id}"), "System.State": state});
+        if let Some(closed) = closed {
+            fields["Microsoft.VSTS.Common.ClosedDate"] = closed.into();
+        }
+        json!({"id": id, "rev": 1, "fields": fields})
+    };
+    let day = Some("2026-12-23T07:44:51.413Z");
+    let titles = azure_titles(
+        &[2, 14, 15, 16, 17, 18, 19, 20, 21],
+        &[
+            title(2, "agents-farm", "Product Backlog Item", "Committed", None),
+            title(14, "agents-farm", "Task", "Done", day),
+            title(15, "agents-farm", "Task", "Removed", None),
+            title(16, "My Barn", "User Story", "Closed", day),
+            title(17, "My Barn", "User Story", "Active", None),
+            title(18, "agents-farm", "Bug", "New", None),
+            title(19, "agents-farm", "Bug", "New", None),
+            title(20, "agents-farm", "Bug", "New", None),
+            // 21 is deleted, or the dev may not read it.
+            Value::Null,
+        ],
+    );
+    let with = |answer: &Value| {
+        let mut scenario = azure_scenario(&recorded, &[IN_SPRINT]);
+        let calls = scenario["az"].as_array_mut().unwrap();
+        calls.push(answer.clone());
+        scenario
+    };
+    let farm = AzureFarm::start(with(&titles), 100).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+    let env_file = farm.host.fakes.path().join(".env");
+    std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+
+    let (status, read) = related(&farm.host, 1).await;
+
+    assert_eq!(status, 200, "{read}");
+    let here = |id: i64, kind: &str, state: &str, closed: bool| {
+        let url = format!("{AZURE_URL}/_workitems/edit/{id}");
+        listed_item(id, &url, kind.into(), state, closed)
+    };
+    let barn = |id: i64, state: &str, closed: bool| {
+        let url = format!("https://dev.azure.com/acme/My%20Barn/_workitems/edit/{id}");
+        listed_item(id, &url, "User Story".into(), state, closed)
+    };
+    let untitled = |organization: &str, id: i64| {
+        let project = format!("https://dev.azure.com/{organization}/{AZURE_PROJECT_ID}");
+        json!({"number": id, "url": format!("{project}/_workitems/edit/{id}"), "title": null,
+            "kind": null, "state": null, "closed": false})
+    };
+    let parent = here(2, "Product Backlog Item", "Committed", false);
+    let children = json!([
+        here(15, "Task", "Removed", true),
+        here(14, "Task", "Done", true)
+    ]);
+    let expected = [
+        ("Parent", json!([parent])),
+        ("Child", children),
+        ("Related", json!([barn(16, "Closed", true)])),
+        ("Predecessor", json!([barn(17, "Active", false)])),
+        ("Successor", json!([here(18, "Bug", "New", false)])),
+        ("Duplicate", json!([here(19, "Bug", "New", false)])),
+        ("Duplicate Of", json!([here(20, "Bug", "New", false)])),
+        ("Remote Related", json!([untitled("other", 2)])),
+        ("Tested By", json!([untitled("acme", 21)])),
+    ]
+    .map(|(kind, items)| json!({"kind": kind, "items": items, "unread": 0}));
+    assert_eq!(read, json!(expected));
+
+    let mut refused = titles;
+    refused["exit"] = 1.into();
+    refused["stderr"] = "TF400813: not authorized".into();
+    farm.host.script(&with(&refused));
+    let (status, read) = related(&farm.host, 1).await;
+    assert_eq!(status, 502, "{read}");
+    let error = read["error"].as_str().unwrap();
+    assert!(error.contains("TF400813"), "{error}");
+    assert_eq!(farm.host.calls("az"), [Value::Null; 0]);
+}
+
+#[tokio::test]
+async fn an_azure_devops_work_item_lists_the_first_100_of_a_kind_and_none_without_a_relation() {
+    let child = |id| ("System.LinkTypes.Hierarchy-Forward", "Child", "acme", id);
+    let children: Vec<_> = (100..350).map(child).collect();
+    let first: Vec<i64> = (100..200).collect();
+    let mut scenario = azure_scenario(&azure_related(&children), &[IN_SPRINT]);
+    let titles = azure_titles(&first, &[]);
+    scenario["az"].as_array_mut().unwrap().push(titles);
+    let farm = AzureFarm::start(scenario, 100).await;
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+    let (status, read) = related(&farm.host, 1).await;
+
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read.as_array().unwrap().len(), 1);
+    assert_eq!(read[0]["items"].as_array().unwrap().len(), 100);
+    assert_eq!(read[0]["unread"], 150);
+
+    // It asks for no titles, since that call is not in the scenario.
+    let alone = AzureFarm::start(azure_scenario(&azure_related(&[]), &[IN_SPRINT]), 100).await;
+    poll_until(&alone.host, |p| p["status"] == "ok").await;
+    assert_eq!(related(&alone.host, 1).await, (200, json!([])));
+}
+
 fn closed(reason: &str) -> Value {
     let mut facts = facts(&[], &["kurokeita"]);
     facts["state"] = "CLOSED".into();
