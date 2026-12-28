@@ -374,6 +374,12 @@ function TranscriptList({ stage }: { stage: string }) {
 				toEnd.current =
 					!e.shiftKey &&
 					(e.key === "End" || (e.metaKey && e.key === "ArrowDown"));
+				// The list's corrections for the rows it measures on the way up would end the glide.
+				if (
+					!e.shiftKey &&
+					(e.key === "Home" || (e.metaKey && e.key === "ArrowUp"))
+				)
+					list.scrollToOffset(0);
 			}}
 			onWheel={stay}
 			onPointerDown={stay}
