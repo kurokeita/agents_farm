@@ -618,6 +618,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The host makes every tracker write of a command itself. No agent is involved.
 - See Work items and local state for the work items that take no command.
 - The dev gives commands in these places:
+  - the top bar: Refresh of the project in view;
   - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
   - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
@@ -1854,7 +1855,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Fix is `POST` on the path of the Fix dialog's rows, and answers like Plant. The body has the run `settings`, the dialog-wide `instructions` and the picked `rows`. A row is `{"finding": {"run", "number"}}` or `{"thread": {"id"}}`, with an optional `instruction` and `details`. The host takes the text of a row from its own list, never from the page. It answers 400 when nothing is picked and the instructions are blank, and 409 for a row that is no longer listed, a work item without an open pull request of a factory run or of another person, a worktree that is not on the run's branch, and a remote branch whose commits the worktree cannot take over.
 - Remove is `POST /api/projects/{id}/remove`. It returns once everything is deleted. It answers 409 with every blocker while something blocks the removal, and 500 when a run folder cannot be deleted. Its confirm reads `GET /api/projects/{id}/transcripts`: `runs`, how many runs the project has, and `bytes`, the size of their stream logs and clips.
 - A poll in the snapshot carries `removalBlockers`: why the project cannot be removed yet, one text per blocker, and empty when nothing blocks it. The host checks again on the command.
-- From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh, Delete transcripts, a save of the project and a second Remove.
+- From the start of a removal every command that would start or change something in the project answers 409: a run start, a move, a setup, a teardown, Refresh of the project or of one work item, Delete transcripts, a save of the project and a second Remove.
 - The run actions are `POST /api/runs/{id}/pause`, `/stop`, `/retry` and `/continue`. `/retry` is Resume as well as Retry stage: it is Resume when the run's latest agent was interrupted, which each run in the snapshot says with `interrupted`. It takes an optional `note`. `/continue` does the same as `/retry`, for a run whose Notice has the action `continue`. When no farmhand is free, `/retry` returns once the run waits. `/stop` on a waiting Plant is the un-plant. A run in the wrong state for the action answers 409, and so does `/pause` on a waiting Plant.
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
@@ -1878,7 +1879,16 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
 - Every `gh` and `az` call of the host has 60 seconds to answer, in a poll and everywhere else. After that the host kills it with its child processes, and the call fails with an error that names the CLI and the limit. A write that was killed can still have reached the tracker. The one call without a limit is `gh pr comment --attach`, since the upload of a clip can take minutes. The same goes for `curl` on Azure DevOps.
 - The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
-- The host sends a fresh snapshot only when a poll changes the work items or the status.
+- A poll in the snapshot carries `reading`: true while the project is being polled, on its timer or for a Refresh.
+- The host sends a fresh snapshot when a poll begins and when it ends.
+
+### Refresh of a project
+
+- The Refresh button in the top bar polls the project in view at once. It is `POST /api/projects/{id}/poll`.
+- It is an ordinary poll that starts early: it changes the farm, raises and clears the Notice, and writes nothing to the tracker, as a timed one does.
+- The project's timer starts again when that poll ends, so the next timed poll comes one interval later. The other projects keep their timers.
+- While a poll of the project is reading, the command starts no second one. It waits for the one that is reading.
+- It returns once the poll has ended. It answers 502 with the error of a failed poll, and 404 for an unknown project.
 
 ### Refresh of one work item
 
@@ -2088,7 +2098,8 @@ The farm is the v1 view of a project.
 ### Screen layout
 
 - Every project has its own farm. The screen shows one farm at a time.
-- A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, and a `+` that opens the project dialog to add a project.
+- A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, a Refresh button that polls the active project now, and a `+` that opens the project dialog to add a project.
+- The Refresh button is dimmed and takes no press while a poll of the project is reading, a timed one included. When the poll that it asked for fails, the top bar shows the error until the next press or the next good poll that the page sees, or until the dev opens another project. See Backend.
 - A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none.
 - A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.

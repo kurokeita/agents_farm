@@ -62,6 +62,7 @@ function show(
 		runs: run ? { "7": [run, ...older] } : {},
 		worktrees: {},
 		removalBlockers: [],
+		reading: false,
 	};
 	history.replaceState(null, "", path);
 	useFarm.setState({

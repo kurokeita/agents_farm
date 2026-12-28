@@ -153,6 +153,8 @@ export type Poll = {
 	worktrees: Record<string, { tearingDown: boolean; waiting: boolean }>;
 	/** Why the project cannot be removed yet, one line each. */
 	removalBlockers: string[];
+	/** The project is being polled now, on its timer or for a press of Refresh. */
+	reading: boolean;
 };
 
 export type BusyFarmhand = {

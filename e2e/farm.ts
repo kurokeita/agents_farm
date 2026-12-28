@@ -78,6 +78,7 @@ export type Farm = Awaited<ReturnType<typeof startFarm>>;
 
 export async function startFarm(
 	scenario: (at: (name: string) => string) => unknown,
+	pollIntervalMs = 200,
 ) {
 	const folder = mkdtempSync(join(tmpdir(), "agents_farm-e2e-"));
 	const at = (name: string) => join(folder, name);
@@ -102,7 +103,7 @@ export async function startFarm(
 		HOME: folder,
 		PATH: `${at("bin")}:${process.env.PATH}`,
 		AGENTS_FARM_FAKE_SCENARIO: at("scenario.json"),
-		AGENTS_FARM_POLL_INTERVAL_MS: "200",
+		AGENTS_FARM_POLL_INTERVAL_MS: `${pollIntervalMs}`,
 	});
 	const post = (path: string, body: unknown) =>
 		fetch(`${host.base}/api/projects${path}`, {

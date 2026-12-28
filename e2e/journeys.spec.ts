@@ -75,6 +75,35 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	await expect(seedBag).toBeFocused();
 });
 
+test("the dev refreshes the project on a phone, by keyboard, ahead of its next poll", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }), 600_000);
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 740 });
+	await page.goto(farm.host.base);
+	await expect(toolbarButton(page, "Seed bag · 1")).toBeVisible();
+	const another = { ...issue, number: 8, title: "Add a greeting" };
+	const script = (gh: unknown) =>
+		writeFileSync(farm.at("scenario.json"), JSON.stringify({ gh }));
+	script(ghCalls([issue, another]));
+
+	const refresh = page.getByRole("button", { name: "Refresh project" });
+	await expect(refresh).toBeInViewport({ ratio: 1 });
+	await refresh.press("Enter");
+
+	await expect(toolbarButton(page, "Seed bag · 2")).toBeVisible();
+	await expect(refresh).toBeFocused();
+
+	script([]);
+	await refresh.press("Enter");
+	const error = page.locator(".top-bar").getByRole("alert");
+	await expect(error).toContainText("unscripted call");
+	const width = await page.evaluate(() => document.body.scrollWidth);
+	expect(width).toBe(360);
+	await expect(toolbarButton(page, "Inbox (1)")).toBeInViewport({ ratio: 1 });
+});
+
 test("the dev plants a seed for triage and reads its live transcript", async ({
 	page,
 }) => {
