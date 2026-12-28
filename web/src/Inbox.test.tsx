@@ -354,6 +354,37 @@ test("the toolbar closes and opens a pinned inbox, which stays pinned", () => {
 	pinned();
 });
 
+function stubWindow() {
+	const query = Object.assign(new EventTarget(), { matches: false });
+	vi.stubGlobal("matchMedia", () => query);
+	return (width: "narrow" | "wide") =>
+		act(() => {
+			query.matches = width === "narrow";
+			query.dispatchEvent(new Event("change"));
+		});
+}
+
+test.each([
+	["the toolbar", "/projects/1", { name: "Inbox (1)" }],
+	["the open pane", "/projects/1/work-items/7", { name: "Add a farewell" }],
+])(
+	"a pinned inbox that a narrow window takes away gives its focus to %s",
+	async (_, path, target) => {
+		localStorage.setItem("inboxPinned", "true");
+		const resize = stubWindow();
+		show([farewell], path);
+		if (path !== "/projects/1")
+			await waitFor(() =>
+				expect(screen.getByRole("dialog", target)).toContainElement(focused()),
+			);
+		act(() => screen.getByRole("button", { name: "Unpin" }).focus());
+		resize("narrow");
+		expect(screen.queryByRole("complementary")).toBeNull();
+		const role = path === "/projects/1" ? "button" : "dialog";
+		expect(screen.getByRole(role, target)).toContainElement(focused());
+	},
+);
+
 test("the keyboard still reaches a pinned inbox after its work item closes", async () => {
 	show([farewell]);
 	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));

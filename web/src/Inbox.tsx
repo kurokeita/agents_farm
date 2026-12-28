@@ -210,6 +210,16 @@ export function InboxEntries({
 	);
 }
 
+/** A narrow window takes the pinned inbox away: its focus goes to the open pane, or to the Inbox button. */
+const passFocusBack = (inbox: HTMLElement | null) => () => {
+	if (!inbox?.contains(document.activeElement)) return;
+	const pane = document.querySelector<HTMLElement>(".pane:not(.inbox)");
+	const button = document.querySelector<HTMLElement>(
+		".toolbar [aria-expanded]",
+	);
+	(pane ?? button)?.focus();
+};
+
 export function InboxPanel({
 	open,
 	beside,
@@ -271,6 +281,7 @@ export function InboxPanel({
 		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
 		return (
 			<aside
+				ref={passFocusBack}
 				className="pane inbox pinned"
 				aria-label="Inbox"
 				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
