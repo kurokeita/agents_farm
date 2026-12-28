@@ -333,13 +333,14 @@ impl AppState {
     /// Stores a waiting run, and marks the work item as planting when a farmhand is free.
     fn plant(
         self: &Arc<Self>,
-        project: &Project,
-        number: i64,
+        of: (i64, i64),
         start: &Start,
-    ) -> Result<Planted, Failure> {
-        let of = (project.id, number);
+    ) -> Result<(Project, Planted), Failure> {
+        let number = of.1;
         let planted = self.is_from_the_seed_bag(of);
         let mut planting = self.planting.lock().unwrap();
+        // With the lock held, since a save can give the project another clone until the run is in there.
+        let project = project_to_plant(self, of.0, &start.settings)?;
         self.check_not_removing(project.id)?;
         if let Some(chore) = self.chores.lock().unwrap().get(&of) {
             return Err(chore.in_the_way());
@@ -376,11 +377,11 @@ impl AppState {
             planted,
         });
         let Ok(farmhand) = asked.try_recv() else {
-            return Ok(Planted::InLine(run, asked));
+            return Ok((project, Planted::InLine(run, asked)));
         };
         let taken = Planting::on(run, &farmhand, start.stage, planted);
         planting.insert(of, taken);
-        Ok(Planted::Now(taken, farmhand))
+        Ok((project, Planted::Now(taken, farmhand)))
     }
 
     /// Marks the work item of a waiting run as planting. `None` once the dev un-planted it.
@@ -1349,12 +1350,12 @@ async fn start_run(
         settings,
         rework,
     };
-    let project = project_to_plant(&state, project_id, &start.settings)?;
-    let (planting, farmhand) = match state.plant(&project, number, &start)? {
+    let of = (project_id, number);
+    let (project, planted) = state.plant(of, &start)?;
+    let (planting, farmhand) = match planted {
         Planted::Now(planting, farmhand) => (planting, farmhand),
         Planted::InLine(run, farmhand) => {
             poll::refresh(&state, project_id);
-            let of = (project_id, number);
             tokio::spawn(start_from_line(
                 state,
                 run,
@@ -2510,6 +2511,33 @@ mod tests {
         assert_eq!(mixed.status, Failed);
         assert_eq!(mixed.summary, "Every reviewer failed:\n- failed\n- blocked");
         assert_eq!(of(&[Blocked], false).summary, "blocked");
+    }
+
+    #[test]
+    fn a_plant_during_a_save_takes_the_project_as_saved() {
+        let db = Connection::open_in_memory().unwrap();
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
+        let store = |sql: &str| state.db.lock().unwrap().execute(sql, []).unwrap();
+        store(
+            "INSERT INTO projects (id, name, tracker, tracker_url, clone_path, repo_url)
+             VALUES (1, '', 'github', '', '/old', '')",
+        );
+        // As a save does until the project is stored.
+        let saving = state.planting.lock().unwrap();
+        let start = Start {
+            stage: Stage::Verify,
+            settings: RunSettings::default(),
+            rework: None,
+        };
+        let plant = std::thread::spawn({
+            let state = state.clone();
+            move || state.plant((1, 41), &start).unwrap().0
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        store("UPDATE projects SET clone_path = '/new'");
+        drop(saving);
+
+        assert_eq!(plant.join().unwrap().clone_path, "/new");
     }
 
     #[test]
