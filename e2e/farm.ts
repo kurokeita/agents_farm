@@ -114,8 +114,10 @@ export async function startFarm(
 		at,
 		host,
 		post,
-		async addProject() {
+		inClone,
+		async addProject(settings = {}) {
 			const project = {
+				...settings,
 				name: "Widgets",
 				tracker: "github",
 				trackerUrl,

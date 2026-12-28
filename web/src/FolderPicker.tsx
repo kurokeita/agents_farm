@@ -28,12 +28,13 @@ export function PathField(props: {
 	);
 }
 
-/** With a `root` it picks a file in that folder, as a path relative to it. */
+/** With a `root` it picks a file in that folder, or a `folder`, as a path relative to it. */
 export function PathPicker(props: {
 	label: string;
 	title: string;
 	value: string;
 	root?: string;
+	folder?: boolean;
 	onChange: (path: string) => void;
 }) {
 	const { root } = props;
@@ -64,6 +65,7 @@ export function PathPicker(props: {
 						<FolderList
 							start={root ?? props.value}
 							root={root}
+							folder={props.folder}
 							onCancel={() => setOpen(false)}
 							onChoose={(path) => {
 								props.onChange(path);
@@ -80,11 +82,12 @@ export function PathPicker(props: {
 function FolderList(props: {
 	start: string;
 	root?: string;
+	folder?: boolean;
 	onCancel: () => void;
 	onChoose: (path: string) => void;
 }) {
 	const { start, root } = props;
-	const picksFile = root !== undefined;
+	const picksFile = root !== undefined && !props.folder;
 	const [path, setPath] = useState(start);
 	const [listing, setListing] = useState<Listing>();
 	const [error, setError] = useState<string>();
@@ -102,16 +105,20 @@ function FolderList(props: {
 				if (path !== "") setError(undefined);
 			} else {
 				setError(error);
-				if (path === start && !picksFile) setPath("");
+				if (path === start && root === undefined) setPath("");
 			}
 		});
 		return () => {
 			current = false;
 		};
-	}, [path, start, picksFile]);
+	}, [path, start, root, picksFile]);
 
 	const within = (name: string) =>
 		`${listing?.path.replace(/\/$/, "")}/${name}`;
+	const choose = (path: string) =>
+		props.onChoose(
+			root === undefined ? path : path.slice(root.length + 1) || ".",
+		);
 
 	return (
 		<div className="folder-list">
@@ -147,9 +154,7 @@ function FolderList(props: {
 							<Button
 								type="button"
 								className="pixel-option"
-								onClick={() =>
-									props.onChoose(within(name).slice(root.length + 1))
-								}
+								onClick={() => choose(within(name))}
 							>
 								{name}
 							</Button>
@@ -165,7 +170,7 @@ function FolderList(props: {
 						type="button"
 						className="pixel-button"
 						disabled={!listing}
-						onClick={() => listing && props.onChoose(listing.path)}
+						onClick={() => listing && choose(listing.path)}
 					>
 						Choose this folder
 					</Button>

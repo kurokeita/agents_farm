@@ -221,12 +221,11 @@ export function SeedBag({
 					);
 				})}
 			</div>
-			{asking && (
+			{asking && project && (
 				<RunSettingsDialog
 					number={asking.number}
 					command={ONLY_COMMAND[asking.state]}
-					instructionFiles={project?.instructionFiles ?? []}
-					hasBrowserSkill={Boolean(project?.browserSkill)}
+					project={project}
 					onClose={() => setAsking(undefined)}
 					onStart={(command, settings) =>
 						start(asking.number, command, settings)

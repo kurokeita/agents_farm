@@ -503,11 +503,17 @@ textarea.pixel-input {
 	cursor: pointer;
 }
 
-.tick-box[data-checked] {
+.tick-box[type="radio"] {
+	margin: 0;
+	appearance: none;
+	border-radius: 50%;
+}
+
+.tick-box:is([data-checked], :checked) {
 	background: var(--go);
 }
 
-.tick-box[data-disabled] {
+.tick-box:is([data-disabled], :disabled) {
 	cursor: default;
 	opacity: 0.4;
 }

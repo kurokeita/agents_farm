@@ -4032,6 +4032,190 @@ async fn a_run_start_refuses_settings_that_cannot_be_and_writes_nothing() {
     assert_eq!(busy_farmhands(&farm.host).await, json!([]));
 }
 
+impl TriageFarm {
+    /// Saves a project whose remote has the folders `apps/api` and `apps/web`, with a list of them.
+    async fn in_a_monorepo(self, besides: Value) -> TriageFarm {
+        let clone = self.clone.path();
+        for folder in ["apps/api", "apps/web"] {
+            std::fs::create_dir_all(clone.join(folder)).unwrap();
+            std::fs::write(clone.join(folder).join("README.md"), "").unwrap();
+        }
+        git(clone, &["add", "apps"]);
+        git(clone, &["commit", "-q", "-m", "apps"]);
+        git(clone, &["push", "-q", "origin", "HEAD:main"]);
+        let mut settings = json!({"workingDirectories": [".", "apps/api", "apps/web"]});
+        let more = besides.as_object().unwrap().clone();
+        settings.as_object_mut().unwrap().extend(more);
+        let (status, body) = self.save_settings(settings).await;
+        assert_eq!(status, 200, "{body}");
+        self
+    }
+}
+
+/// `run_settings` of a run in `apps/web`, with `apps/api` added.
+fn in_web_with_api() -> Value {
+    let mut settings = run_settings();
+    settings["startDirectory"] = "apps/web".into();
+    settings["addedDirectories"] = json!(["apps/api"]);
+    settings
+}
+
+fn added_directories(call: &Value) -> Vec<&str> {
+    let args = call["claude"].as_array().unwrap();
+    let pairs = args.windows(2).filter(|pair| pair[0] == "--add-dir");
+    pairs.map(|pair| pair[1].as_str().unwrap()).collect()
+}
+
+fn assert_in_web_with_api(call: &Value, worktree: &Path) {
+    assert_eq!(call["cwd"], worktree.join("apps/web").to_str().unwrap());
+    let api = worktree.join("apps/api");
+    assert_eq!(added_directories(call).last(), api.to_str().as_ref());
+    assert_eq!(call["loadsAdded"], "1");
+}
+
+#[tokio::test]
+async fn every_stage_starts_in_the_chosen_directory_and_gets_the_added_ones() {
+    let to_fix = found(json!([scored("At 80", 80, "confirmed")]));
+    let farm = TriageFarm::held(json!({"judge": to_fix})).await;
+    let setup = json!({"kind": "skill", "name": SETUP_SKILL});
+    let besides = json!({"worktreeSetup": setup, "instructionFiles": ["AGENTS.md"]});
+    let farm = farm.in_a_monorepo(besides).await;
+    let mut settings = in_web_with_api();
+    settings["reviewerCount"] = 1.into();
+    settings["instructionFiles"] = json!(["AGENTS.md"]);
+
+    let (status, body) = farm.start_run("work", &settings).await;
+
+    assert_eq!(status, 200, "{body}");
+    farm.until_run_is("finished").await;
+    let worktree = farm.worktree();
+    let calls = farm.host.calls("claude");
+    let (setup, stages) = calls.split_first().unwrap();
+    assert_eq!(setup["cwd"], worktree.to_str().unwrap());
+    assert_eq!(setup["loadsAdded"], Value::Null);
+    assert_eq!(added_directories(setup).len(), 1, "only the run folder");
+    assert_eq!(stages.len(), 8);
+    for call in stages {
+        assert_in_web_with_api(call, &worktree);
+        let read_only = call["claude"].as_array().unwrap().contains(&json!("Edit"));
+        let added = added_directories(call);
+        assert_eq!(added.len(), if read_only { 1 } else { 2 });
+        assert!(read_only || added[0].ends_with("runs/1"), "{added:?}");
+    }
+    let root = format!("the root of your worktree, {}.", worktree.display());
+    for stage in STAGES {
+        let prompt = farm.prompts_of(stage).remove(0);
+        assert!(prompt.contains(&root), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_without_working_directories_starts_at_the_root_of_its_worktree() {
+    let farm = TriageFarm::held(json!({})).await;
+
+    assert_eq!(farm.work().await.0, 200);
+
+    farm.until_run_is("finished").await;
+    for call in farm.host.calls("claude") {
+        assert_eq!(call["cwd"], farm.worktree().to_str().unwrap());
+        assert_eq!(call["loadsAdded"], Value::Null);
+        assert!(!added_directories(&call).iter().any(|d| d.contains("apps")));
+    }
+}
+
+#[tokio::test]
+async fn a_missing_directory_pauses_the_run_which_keeps_its_choice_over_a_restart() {
+    for missing in ["apps/web", "apps/api"] {
+        let farm = TriageFarm::held(json!({})).await;
+        let farm = farm.in_a_monorepo(json!({})).await;
+        let clone = farm.clone.path();
+        git(clone, &["rm", "-q", "-r", missing]);
+        git(clone, &["commit", "-q", "-m", "without it"]);
+        git(clone, &["push", "-q", "origin", "HEAD:main"]);
+
+        assert_eq!(farm.start_run("work", &in_web_with_api()).await.0, 200);
+
+        farm.until_run_is("paused").await;
+        let notice = farm.inbox_of(1).await.remove(0);
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains(&format!("folder {missing} does")), "{body}");
+        assert!(farm.host.calls("claude").is_empty());
+
+        assert_eq!(farm.save_settings(json!({})).await.0, 200);
+        let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+        let worktree = farm.worktree();
+        std::fs::create_dir_all(worktree.join(missing)).unwrap();
+        assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+        farm.until_run_is("finished").await;
+        for call in farm.host.calls("claude") {
+            assert_in_web_with_api(&call, &worktree);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plant_keeps_a_directory_that_has_left_the_list() {
+    let farm = TriageFarm::full().await.in_a_monorepo(json!({})).await;
+    let (status, body) = farm.start_run("triage", &in_web_with_api()).await;
+    assert_eq!(status, 200, "{body}");
+    farm.until_run_is("waiting").await;
+    assert_eq!(farm.save_settings(json!({})).await.0, 200);
+    let seed = facts(&["needs-info"], &[]);
+    let scenario = triage_scenario(seed, &[CLAIM], json!({"until": "/never"}));
+
+    let farm = farm.restarted(beside(scenario, 100..103));
+
+    farm.until_agents_started(1).await;
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
+    assert_in_web_with_api(&farm.host.calls("claude")[0], &worktree);
+}
+
+#[tokio::test]
+async fn a_fix_starts_in_the_chosen_directory() {
+    let farm = TriageFarm::to_fix(json!({})).await;
+    let farm = farm.in_a_monorepo(json!({})).await;
+    for folder in ["apps/api", "apps/web"] {
+        std::fs::create_dir_all(farm.worktree().join(folder)).unwrap();
+    }
+    let before = farm.host.calls("claude").len();
+
+    let rows = json!([{"thread": {"id": "a"}}]);
+    farm.fixes(&in_web_with_api(), rows, "").await;
+
+    farm.until_run_is("finished").await;
+    let calls = farm.host.calls("claude");
+    assert!(calls.len() > before);
+    for call in &calls[before..] {
+        assert_in_web_with_api(call, &farm.worktree());
+    }
+}
+
+#[tokio::test]
+async fn a_run_start_refuses_directories_that_the_project_does_not_offer() {
+    let seed = facts(&["ready-for-agent"], &[]);
+    let farm = TriageFarm::start(&triage_scenario(seed, &[CLAIM, UNREADY], json!({}))).await;
+    let farm = farm.in_a_monorepo(json!({})).await;
+    for (start, added, named) in [
+        (json!("scripts"), json!([]), "scripts is not"),
+        (json!("apps/web"), json!(["../x"]), "../x is not"),
+        (Value::Null, json!(["scripts"]), "scripts is not"),
+        (json!("apps/web"), json!(["apps/web"]), "start in apps/web"),
+    ] {
+        let mut settings = run_settings();
+        settings["startDirectory"] = start;
+        settings["addedDirectories"] = added;
+        for command in ["triage", "work"] {
+            let (status, body) = farm.start_run(command, &settings).await;
+            assert_eq!(status, 400, "{body}");
+            assert!(body["error"].as_str().unwrap().contains(named), "{body}");
+        }
+    }
+    assert!(farm.host.tracker_writes().is_empty());
+    assert_eq!(farm.worktrees(), 0);
+}
+
 #[tokio::test]
 async fn a_failed_write_at_a_working_run_s_start_leaves_nothing_behind() {
     for (writes, attempted) in [
@@ -5037,6 +5221,48 @@ async fn project_settings_are_checked_and_survive_a_restart() {
         saved["instructionFiles"],
         json!(["docs/style.md", "AGENTS.md"])
     );
+}
+
+#[tokio::test]
+async fn working_directories_are_folders_of_the_clone_with_one_default() {
+    let farm = TriageFarm::held(json!({})).await;
+    let farm = farm.in_a_monorepo(json!({})).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = farm.clone.path().join("elsewhere");
+    std::os::unix::fs::symlink(elsewhere.path(), link).unwrap();
+    let saved = projects(&farm.host).await[0].clone();
+    assert_eq!(saved["defaultWorkingDirectory"], ".", "the first one");
+
+    for refused in [
+        json!(["../"]),
+        json!(["apps/../.."]),
+        json!([elsewhere.path()]),
+        json!(["elsewhere"]),
+        json!(["apps/none"]),
+        json!([SETUP_SCRIPT]),
+        json!([".git"]),
+        json!([".git/hooks"]),
+        json!(["apps/web", "apps/web"]),
+        json!(["apps/web", "apps/web/"]),
+    ] {
+        let list = json!({"workingDirectories": refused});
+        let (status, body) = farm.save_settings(list).await;
+        assert_eq!(status, 400, "{refused}: {body}");
+    }
+    assert_eq!(projects(&farm.host).await[0], saved);
+
+    let both = json!(["apps/web", "apps/api"]);
+    for (list, chosen, default) in [
+        (&both, json!("apps/api"), json!("apps/api")),
+        (&both, json!("."), json!("apps/web")),
+        (&json!([]), json!("apps/api"), Value::Null),
+    ] {
+        let settings = json!({"workingDirectories": list, "defaultWorkingDirectory": chosen});
+        assert_eq!(farm.save_settings(settings).await.0, 200);
+        let saved = projects(&farm.host).await[0].clone();
+        assert_eq!(&saved["workingDirectories"], list);
+        assert_eq!(saved["defaultWorkingDirectory"], default);
+    }
 }
 
 const THIS_REPO: &str = "kurokeita/agents_farm";

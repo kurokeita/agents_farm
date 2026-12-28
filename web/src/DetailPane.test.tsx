@@ -1257,7 +1257,14 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 	useFarm.setState({
 		farm: {
 			...useFarm.getState().farm,
-			projects: [{ ...widgets, instructionFiles: ["AGENTS.md"] }],
+			projects: [
+				{
+					...widgets,
+					instructionFiles: ["AGENTS.md"],
+					workingDirectories: ["apps/web", "apps/api"],
+					defaultWorkingDirectory: "apps/web",
+				},
+			],
 		},
 	});
 	const button = fixButton();
@@ -1282,6 +1289,10 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 	expect(
 		inFix().getByRole("checkbox", { name: "AGENTS.md" }),
 	).not.toBeChecked();
+	expect(inFix().getByRole("combobox", { name: "Start in" })).toHaveTextContent(
+		"apps/web",
+	);
+	fireEvent.click(inFix().getByRole("checkbox", { name: "Add apps/api" }));
 
 	const fix = inFix().getByRole("button", { name: "Fix" });
 	expect(fix).toHaveAttribute("aria-disabled", "true");
@@ -1302,7 +1313,12 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 		instruction: "Close it at the end.",
 		details: true,
 	};
-	const settings = { ...runSettings, reviewerCount: 1 };
+	const settings = {
+		...runSettings,
+		reviewerCount: 1,
+		startDirectory: "apps/web",
+		addedDirectories: ["apps/api"],
+	};
 	expect(posted()).toEqual([
 		[REWORK, { settings, rows: [picked], instructions: "" }],
 	]);

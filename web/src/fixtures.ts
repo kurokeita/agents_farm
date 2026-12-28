@@ -23,6 +23,8 @@ export const widgets: Project = {
 	branchNameTemplate: "{kind}/{id}-{slug}",
 	environmentVariables: [],
 	instructionFiles: [],
+	workingDirectories: [],
+	defaultWorkingDirectory: null,
 	browserSkill: null,
 	worktreeSetup: null,
 	worktreeTeardown: null,
@@ -41,6 +43,8 @@ export const runDefaults: RunDefaults = {
 export const runSettings: RunSettings = {
 	...runDefaults,
 	instructionFiles: [],
+	startDirectory: null,
+	addedDirectories: [],
 };
 
 export const running: Run = {

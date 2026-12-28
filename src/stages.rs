@@ -593,7 +593,7 @@ The dev's instructions for no row in particular:
         }
         let commands: String = self.gates.iter().map(|g| format!("  {g}\n")).collect();
         format!(
-            "- The project's quality gate is these commands, in this order. Run them yourself. Every one must pass before you report done, and none may be weakened to pass:\n{commands}"
+            "- The project's quality gate is these commands, in this order. Run them yourself, in the root folder of the worktree. Every one must pass before you report done, and none may be weakened to pass:\n{commands}"
         )
     }
 }
@@ -660,14 +660,15 @@ Also write no comment, review or reply on a pull request.
     )
 }
 
-pub fn instructions(files: &[String], clone_path: &str) -> String {
+pub fn instructions(files: &[String], worktree: &Path, clone_path: &str) -> String {
     if files.is_empty() {
         return String::new();
     }
     let files: String = files.iter().map(|f| format!("- {f}\n")).collect();
+    let worktree = worktree.display();
     format!(
         "
-Before anything else, read these instruction files of the project in full, and follow them where no rule above says otherwise. The paths are relative to your worktree. A file that git does not track is only in the clone, at {clone_path}:
+Before anything else, read these instruction files of the project in full, and follow them where no rule above says otherwise. The paths are relative to the root of your worktree, {worktree}. A file that git does not track is only in the clone, at {clone_path}:
 {files}"
     )
 }

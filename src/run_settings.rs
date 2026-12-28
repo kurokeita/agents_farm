@@ -106,6 +106,11 @@ pub struct RunSettings {
     #[serde(flatten)]
     chosen: RunDefaults,
     pub instruction_files: Vec<String>,
+    /// Of the project's list. `None` is the root of the worktree, for a project without one.
+    #[serde(default)]
+    pub start_directory: Option<String>,
+    #[serde(default)]
+    pub added_directories: Vec<String>,
 }
 
 impl RunSettings {
@@ -126,6 +131,23 @@ impl RunSettings {
                 "{file} is not an instruction file of this project"
             ))),
             None => Ok(()),
+        }
+    }
+
+    /// Only at the Plant: a run that waited starts with what the dev chose, whatever the list is by then.
+    pub fn check_directories(&self, project: &Settings) -> Result<(), Failure> {
+        let offered = &project.working_directories;
+        let mut chosen = self.start_directory.iter().chain(&self.added_directories);
+        if let Some(folder) = chosen.find(|folder| !offered.contains(folder)) {
+            return Err(bad_request(format!(
+                "{folder} is not a working directory of this project"
+            )));
+        }
+        match &self.start_directory {
+            Some(start) if self.added_directories.contains(start) => Err(bad_request(format!(
+                "The agents start in {start}, so it cannot be added too"
+            ))),
+            _ => Ok(()),
         }
     }
 

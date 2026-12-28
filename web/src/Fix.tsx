@@ -96,7 +96,6 @@ function FixDialog({
 	onClose: () => void;
 }) {
 	const list = `/api/projects/${project.id}/work-items/${number}/rework`;
-	const hasBrowserSkill = project.browserSkill !== null;
 	const [read, setRead] = useState<{ body?: LeftToFix; error?: string }>();
 	const [picks, setPicks] = useState<Record<string, Pick>>({});
 	const [instructions, setInstructions] = useState("");
@@ -105,8 +104,10 @@ function FixDialog({
 		return {
 			...runDefaults,
 			reviewerCount: 1,
-			browserChecks: runDefaults.browserChecks && hasBrowserSkill,
+			browserChecks: runDefaults.browserChecks && project.browserSkill !== null,
 			instructionFiles: [],
+			startDirectory: project.defaultWorkingDirectory,
+			addedDirectories: [],
 		};
 	});
 	const [starting, setStarting] = useState(false);
@@ -230,8 +231,7 @@ function FixDialog({
 					<StartSettings
 						settings={settings}
 						onChange={(changes) => setSettings({ ...settings, ...changes })}
-						instructionFiles={project.instructionFiles}
-						hasBrowserSkill={hasBrowserSkill}
+						project={project}
 					/>
 					<div className="fix-actions">
 						<FormError error={error} />

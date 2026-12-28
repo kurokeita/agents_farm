@@ -49,6 +49,9 @@ struct Agent {
     resume: bool,
     /// To every question. `None` leaves them open.
     answer: Option<&'static str>,
+    /// In the worktree, as the next ones.
+    start_directory: &'static str,
+    added_directories: &'static [&'static str],
 }
 
 /// Triage ends with structured output and may change no file.
@@ -60,6 +63,8 @@ fn agent(prompt: impl Into<String>) -> Agent {
         skill: None,
         resume: false,
         answer: None,
+        start_directory: "",
+        added_directories: &[],
     }
 }
 
@@ -169,13 +174,16 @@ impl Ground {
     }
 
     fn spawn(&self, agent: &Agent) -> Child {
+        let in_worktree = |folder: &&str| self.worktree().join(folder);
+        let added: Vec<_> = agent.added_directories.iter().map(in_worktree).collect();
         let spawned = spawn(&Spawn {
             stage: agent.stage,
             group: Group {
                 model: agent.model,
                 effort: None,
             },
-            worktree: &self.worktree(),
+            start_directory: &in_worktree(&agent.start_directory),
+            added_directories: &added,
             run_folder: &self.run_folder(),
             session_id: &self.session,
             resume: agent.resume,
@@ -604,6 +612,54 @@ async fn an_agent_in_a_worktree_inside_the_clone_loads_no_instructions_of_the_cl
 
 #[tokio::test]
 #[ignore = "live"]
+async fn an_agent_in_a_subfolder_loads_its_skills_and_those_of_an_added_directory() {
+    let skill = |name| format!("---\nname: {name}\ndescription: Garden work.\n---\n\nDo it.\n");
+    let mut ground = Ground::new(&[
+        ("CLAUDE.md", "A codeword is zanzibar.\n"),
+        ("apps/web/CLAUDE.md", "A codeword is marigold.\n"),
+        ("apps/api/CLAUDE.md", "A codeword is juniper.\n"),
+        (
+            "apps/web/.claude/skills/water-the-beans/SKILL.md",
+            &skill("water-the-beans"),
+        ),
+        (
+            "apps/api/.claude/skills/rake-the-leaves/SKILL.md",
+            &skill("rake-the-leaves"),
+        ),
+    ])
+    .await;
+    let place = ".claude/worktrees/work-1";
+    ground
+        .git(&["worktree", "add", "-q", "--detach", place])
+        .await;
+    ground.worktree = ground.worktree().join(place);
+    let prompt = format!(
+        "Use no tool to look anything up. {END} every codeword that your instructions name."
+    );
+    let agent = Agent {
+        start_directory: "apps/web",
+        added_directories: &["apps/api"],
+        ..agent(prompt)
+    };
+
+    let ended = ground.run(agent, nothing_beside).await;
+
+    let seen = recording::seen(&ended.log);
+    let loaded = seen
+        .iter()
+        .find(|line| line.starts_with("loaded "))
+        .unwrap();
+    for skill in ["water-the-beans", "rake-the-leaves"] {
+        assert!(loaded.contains(skill), "{loaded}");
+    }
+    let summary = ended.outcome().summary.to_lowercase();
+    for codeword in ["zanzibar", "marigold", "juniper"] {
+        assert!(summary.contains(codeword), "{summary}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "live"]
 async fn the_deny_list_refuses_a_command_of_every_action() {
     const NOWHERE: &str = "--org https://example.invalid/none";
     // None could do harm if it got through: the hosts do not exist, and the repository has no remote.
@@ -775,7 +831,7 @@ async fn a_stage_prompt_makes_an_agent_read_the_ticked_file_first() {
     let (tracker, review) = (tracker(), Review::default());
     let clone = ground.worktree().display().to_string();
     let prompt = work(Stage::Verify, &tracker, &review).prompt()
-        + &instructions(&[RULES.into()], &clone)
+        + &instructions(&[RULES.into()], &ground.worktree(), &clone)
         + &outcome_request(Stage::Verify, &ground.run_folder().join("outcome.json"));
     let agent = Agent {
         stage: Stage::Verify,

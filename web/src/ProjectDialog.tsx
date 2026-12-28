@@ -310,6 +310,12 @@ function ProjectForm({
 	const [instructionFiles, setInstructionFiles] = useState(
 		project?.instructionFiles ?? [],
 	);
+	const [workingDirectories, setWorkingDirectories] = useState(
+		project?.workingDirectories ?? [],
+	);
+	const [defaultDirectory, setDefaultDirectory] = useState(
+		project?.defaultWorkingDirectory ?? null,
+	);
 	const [browserSkill, setBrowserSkill] = useState(project?.browserSkill ?? "");
 	const [worktreeSetup, setWorktreeSetup] = useState(
 		project?.worktreeSetup ?? noEntry("script"),
@@ -333,6 +339,8 @@ function ProjectForm({
 		branchNameTemplate,
 		environmentVariables: variables.filter((v) => (v.name + v.value).trim()),
 		instructionFiles,
+		workingDirectories: workingDirectories.filter(Boolean),
+		defaultWorkingDirectory: defaultDirectory,
 		browserSkill,
 		worktreeSetup,
 		worktreeTeardown,
@@ -479,6 +487,46 @@ function ProjectForm({
 						root={clonePath}
 						onChange={onRow}
 					/>
+				)}
+			</Rows>
+			<Rows
+				legend="Working directories (paths relative to the clone)"
+				noun="working directory"
+				rows={workingDirectories}
+				blank=""
+				onChange={(rows) => {
+					setWorkingDirectories(rows);
+					if (!defaultDirectory || !rows.includes(defaultDirectory))
+						setDefaultDirectory(rows.find(Boolean) ?? null);
+				}}
+			>
+				{(folder, place, onRow) => (
+					<>
+						<PathPicker
+							label={`Working directory ${place}`}
+							title="Choose working directory"
+							value={folder}
+							root={clonePath}
+							folder
+							onChange={(path) => {
+								onRow(path);
+								if (folder && folder === defaultDirectory)
+									setDefaultDirectory(path);
+							}}
+						/>
+						<label className="tick">
+							<input
+								type="radio"
+								className="tick-box"
+								name="default-working-directory"
+								aria-label={`Working directory ${place} is the default`}
+								disabled={!folder}
+								checked={folder !== "" && folder === defaultDirectory}
+								onChange={() => setDefaultDirectory(folder)}
+							/>
+							Default
+						</label>
+					</>
 				)}
 			</Rows>
 			<TextField

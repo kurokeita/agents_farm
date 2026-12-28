@@ -4,23 +4,29 @@ import { useState } from "react";
 import { SendButton } from "./CommandButton";
 import { freeFarmhands } from "./farmhands";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
-import { type RunSettings, type StartCommand, useFarm } from "./store";
+import { SelectField } from "./SelectField";
+import {
+	type Project,
+	type RunSettings,
+	type StartCommand,
+	useFarm,
+} from "./store";
 
 export function StartSettings({
 	settings,
 	onChange,
 	triageOnly,
-	instructionFiles,
-	hasBrowserSkill,
+	project,
 }: {
 	settings: RunSettings;
 	onChange: (changes: Partial<RunSettings>) => void;
 	triageOnly?: boolean;
-	instructionFiles: string[];
-	hasBrowserSkill: boolean;
+	project: Project;
 }) {
 	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
+	const { instructionFiles, workingDirectories } = project;
 	const ticked = settings.instructionFiles;
+	const { startDirectory, addedDirectories } = settings;
 	return (
 		<>
 			<RunSettingsFields
@@ -28,9 +34,46 @@ export function StartSettings({
 				onChange={onChange}
 				triageOnly={triageOnly}
 				noBrowserChecksBecause={
-					hasBrowserSkill ? undefined : "This project has no browser skill."
+					project.browserSkill === null
+						? "This project has no browser skill."
+						: undefined
 				}
 			/>
+			{workingDirectories.length > 0 && (
+				<fieldset className="field">
+					<legend>Working directories</legend>
+					<SelectField
+						label="Start in"
+						options={workingDirectories.map((folder) => ({
+							value: folder,
+							label: folder,
+						}))}
+						value={startDirectory ?? ""}
+						onChange={(start) =>
+							onChange({
+								startDirectory: start,
+								addedDirectories: addedDirectories.filter((f) => f !== start),
+							})
+						}
+					/>
+					{workingDirectories
+						.filter((folder) => folder !== startDirectory)
+						.map((folder) => (
+							<Tick
+								key={folder}
+								label={`Add ${folder}`}
+								checked={addedDirectories.includes(folder)}
+								onChange={(tick) =>
+									onChange({
+										addedDirectories: workingDirectories.filter((f) =>
+											f === folder ? tick : addedDirectories.includes(f),
+										),
+									})
+								}
+							/>
+						))}
+				</fieldset>
+			)}
 			{instructionFiles.length > 0 && (
 				<fieldset className="field">
 					<legend>Instruction files</legend>
@@ -60,16 +103,14 @@ export function StartSettings({
 export function RunSettingsDialog({
 	number,
 	command: only,
-	instructionFiles,
-	hasBrowserSkill,
+	project,
 	onClose,
 	onStart,
 }: {
 	number: number;
 	/** Without one, the dev chooses between triage and work. */
 	command?: StartCommand;
-	instructionFiles: string[];
-	hasBrowserSkill: boolean;
+	project: Project;
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
@@ -77,11 +118,15 @@ export function RunSettingsDialog({
 	const [chosen, setChosen] = useState<RunSettings>({
 		...useFarm.getState().runDefaults,
 		instructionFiles: [],
+		startDirectory: project.defaultWorkingDirectory,
+		addedDirectories: [],
 	});
 	const settings = {
 		...chosen,
 		browserChecks:
-			chosen.browserChecks && hasBrowserSkill && command === "work",
+			chosen.browserChecks &&
+			project.browserSkill !== null &&
+			command === "work",
 	};
 	const choice = (of: StartCommand) => ({
 		className: `pixel-button ${command === of ? "go" : ""}`,
@@ -115,8 +160,7 @@ export function RunSettingsDialog({
 						settings={settings}
 						onChange={(changes) => setChosen({ ...chosen, ...changes })}
 						triageOnly={command === "triage"}
-						instructionFiles={instructionFiles}
-						hasBrowserSkill={hasBrowserSkill}
+						project={project}
 					/>
 					<div className="form-actions">
 						<Button className="pixel-button" onClick={onClose}>
