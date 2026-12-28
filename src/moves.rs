@@ -83,9 +83,12 @@ async fn carry_out(
         item.threads = before.and_then(|before| before.threads);
     }
     poll::replace(state, project_id, tracker, number, &kept, item.clone());
+    // Again, since the read can bring the first pull request of another project.
+    let holds = state.holds(&state.polls.lock().unwrap());
+    holds.check(project_id, number)?;
     let (item, target) = item
         .and_then(|item| {
-            let item = state.own(project_id, item);
+            let item = holds.own(project_id, item);
             let target = item.target_of(action)?;
             Some((item, target))
         })

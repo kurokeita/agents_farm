@@ -332,8 +332,9 @@ impl AppState {
                 (self.db.lock().unwrap()).execute(store, params![repo_id, id, project.repo_url]);
             store.map_err(|e| e.to_string())
         });
-        if let Err(e) = learned {
-            eprintln!("could not read the id of the repository of project {id}: {e}");
+        match learned {
+            Ok(_) => poll::refresh(self, id),
+            Err(e) => eprintln!("could not read the id of the repository of project {id}: {e}"),
         }
     }
 
@@ -457,6 +458,8 @@ impl AppState {
             }
             _ => {}
         }
+        // A new repository or tracker can take work items out of the other projects, or let them go.
+        poll::refresh(self, project.id);
         Ok(project)
     }
 }

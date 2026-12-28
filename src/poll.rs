@@ -21,9 +21,9 @@ use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Discussion, Facts, ItemComment, Owner, PullRequestStatus, Related, Thread, WorkItem, derive,
-    derive_shown, from_issue, from_pages, issue_comments, plot_holders, related_issues,
-    review_threads,
+    Discussion, Facts, ItemComment, LinkedPullRequest, Owner, PullRequestStatus, Related, Thread,
+    WorkItem, derive, derive_shown, from_issue, from_pages, issue_comments, plot_holders,
+    related_issues, review_threads,
 };
 
 #[cfg(test)]
@@ -80,10 +80,11 @@ impl PollResult {
         self.plots.contains(&Some(number))
     }
 
-    /// Of every work item that the last good poll listed. `None` before that one.
-    pub fn numbers(&self) -> Option<BTreeSet<i64>> {
+    /// The pull requests of every work item that the last good poll listed. `None` before that one.
+    pub fn linked(&self) -> Option<BTreeMap<i64, Vec<LinkedPullRequest>>> {
         let items = self.work_items.as_ref()?.iter();
-        Some(items.map(|item| item.number).collect())
+        let linked = items.map(|item| (item.number, item.pull_requests.clone()));
+        Some(linked.collect())
     }
 
     fn waiting(tracker: Tracker, plots: Plots) -> PollResult {

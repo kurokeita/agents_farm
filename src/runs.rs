@@ -1516,15 +1516,25 @@ async fn prepare_run(
     let stage = start.stage;
     let failed = |e: String| refuse(StatusCode::BAD_GATEWAY, e);
     let (triages, reworks) = (stage == Stage::Triage, stage == Stage::Rework);
+    // Before the cut, since a new worktree holds nothing yet.
+    let had_worktree = {
+        let polls = state.polls.lock().unwrap();
+        state.holds(&polls).has_worktree(project.id, number)
+    };
     let read_startable = async || {
         let item = if reworks {
             poll::read_one(state, project.id, &tracker, number, on_board).await
         } else {
             tracker.read_one(number, on_board).await
         };
-        let item = item
-            .map_err(failed)?
-            .map(|item| state.own(project.id, item));
+        let mut item = item.map_err(failed)?;
+        if let Some(read) = item.take() {
+            let holds = state.holds(&state.polls.lock().unwrap());
+            if !had_worktree {
+                holds.check_links(project.id, &read)?;
+            }
+            item = Some(holds.own(project.id, read));
+        }
         let why = match item {
             // Only the open pull request of a factory run has its threads read.
             Some(item) if item.can_start(stage) && (!reworks || item.threads.is_some()) => {

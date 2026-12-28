@@ -9,7 +9,7 @@ use crate::projects::{AppState, Failure, Project, refuse};
 use crate::work_items::{LinkedPullRequest, WorkItem};
 
 /// What one project holds. Tracker URLs are in lowercase here, since both trackers ignore case.
-struct Holder {
+pub struct Holder {
     project: i64,
     name: String,
     tracker_url: String,
@@ -20,8 +20,9 @@ struct Holder {
     worktrees: BTreeSet<i64>,
     /// As `LinkedPullRequest::repository` spells it. `None` while the project does not know it.
     repository: Option<String>,
-    /// The work items of its last good poll. `None` before the first one, which may list any.
-    listed: Option<BTreeSet<i64>>,
+    /// The work items of its last good poll, each with all its linked pull requests. `None` before
+    /// the first one, which may list any.
+    listed: Option<BTreeMap<i64, Vec<LinkedPullRequest>>>,
 }
 
 pub struct Holds(Vec<Holder>);
@@ -29,7 +30,12 @@ pub struct Holds(Vec<Holder>);
 impl Holder {
     fn lists(&self, number: i64) -> bool {
         let listed = self.listed.as_ref();
-        listed.is_none_or(|listed| listed.contains(&number))
+        listed.is_none_or(|listed| listed.contains_key(&number))
+    }
+
+    fn linked(&self, number: i64) -> &[LinkedPullRequest] {
+        let linked = self.listed.as_ref().and_then(|l| l.get(&number));
+        linked.map_or(&[], Vec::as_slice)
     }
 
     fn has_repository_of(&self, pull_request: &LinkedPullRequest) -> bool {
@@ -45,6 +51,16 @@ impl Holder {
     fn holds(&self, number: i64) -> bool {
         self.worktrees.contains(&number) || self.has_run(&self.tracker_url, number)
     }
+
+    fn refusal(&self, number: i64, works_on_it: bool) -> Failure {
+        let why = if works_on_it {
+            "it has an unfinished run or a worktree for it"
+        } else {
+            "a linked pull request is in the repository of that project"
+        };
+        let message = format!("The project {} holds #{number}: {why}", self.name);
+        refuse(StatusCode::CONFLICT, message)
+    }
 }
 
 impl Holds {
@@ -52,23 +68,62 @@ impl Holds {
         self.0.iter().find(|holder| holder.project == project)
     }
 
-    fn other(&self, project: i64, is_wanted: impl Fn(&Holder) -> bool) -> Option<&str> {
+    fn other(&self, project: i64, is_wanted: impl Fn(&Holder) -> bool) -> Option<&Holder> {
         let mut others = self.0.iter().filter(|holder| holder.project != project);
-        others.find(|h| is_wanted(h)).map(|h| h.name.as_str())
+        others.find(|h| is_wanted(h))
+    }
+
+    /// The project that a pull request belongs to when that is not `here`: the one of its repository
+    /// that lists the work item.
+    fn owner_besides(
+        &self,
+        here: &Holder,
+        number: i64,
+        pull_request: &LinkedPullRequest,
+    ) -> Option<&Holder> {
+        if here.has_repository_of(pull_request) {
+            return None;
+        }
+        self.other(here.project, |other| {
+            other.tracker_url == here.tracker_url
+                && other.has_repository_of(pull_request)
+                // No poll lists a Hidden one, so there it says nothing that `other` does not.
+                && (other.lists(number) || !here.lists(number))
+        })
+    }
+
+    /// The project that a pull request holds the work item for, when none holds it for `here`.
+    fn linked_elsewhere(
+        &self,
+        here: &Holder,
+        number: i64,
+        linked: &[LinkedPullRequest],
+    ) -> Option<&Holder> {
+        // Until `here` knows its repository, any of them can be its own.
+        if here.repository.is_none() || linked.iter().any(|pr| here.has_repository_of(pr)) {
+            return None;
+        }
+        let mut linked = linked.iter();
+        linked.find_map(|pr| self.owner_besides(here, number, pr))
     }
 
     /// The project that keeps the work item out of `project`. `None` when nobody holds it, or when
     /// `project` holds it too.
-    pub fn elsewhere(&self, project: i64, number: i64) -> Option<&str> {
+    pub fn elsewhere(&self, project: i64, number: i64) -> Option<&Holder> {
         let here = self.of(project).filter(|here| !here.holds(number))?;
+        let linked = here.linked(number);
+        if linked.iter().any(|pr| here.has_repository_of(pr)) {
+            return None;
+        }
         self.other(project, |other| {
             other.tracker_url == here.tracker_url && other.holds(number)
         })
+        .or_else(|| self.linked_elsewhere(here, number, linked))
     }
 
     /// The project that stops a run start or a move in `project`. Beside `elsewhere`, that is any
     /// other one with an unfinished run, also one that it left behind under its old Tracker URL.
-    pub fn blocker(&self, project: i64, number: i64) -> Option<&str> {
+    pub fn blocker(&self, project: i64, number: i64) -> Option<&Holder> {
         let here = self.of(project)?;
         self.other(project, |other| other.has_run(&here.tracker_url, number))
             .or_else(|| self.elsewhere(project, number))
@@ -76,13 +131,27 @@ impl Holds {
 
     /// For a run start and a move.
     pub fn check(&self, project: i64, number: i64) -> Result<(), Failure> {
-        let Some(holder) = self.blocker(project, number) else {
+        let found = self.of(project).zip(self.blocker(project, number));
+        let Some((here, holder)) = found else {
             return Ok(());
         };
-        let message = format!(
-            "The project {holder} holds #{number}: it has an unfinished run or a worktree for it"
-        );
-        Err(refuse(StatusCode::CONFLICT, message))
+        let works_on_it = holder.worktrees.contains(&number);
+        let works_on_it = works_on_it || holder.has_run(&here.tracker_url, number);
+        Err(holder.refusal(number, works_on_it))
+    }
+
+    /// The part of `check` that a fresh read of the work item can change, for a run start whose own
+    /// run, and later its worktree, would hold the work item there.
+    pub fn check_links(&self, project: i64, item: &WorkItem) -> Result<(), Failure> {
+        let here = self.of(project);
+        let holder =
+            here.and_then(|here| self.linked_elsewhere(here, item.number, &item.pull_requests));
+        holder.map_or(Ok(()), |holder| Err(holder.refusal(item.number, false)))
+    }
+
+    pub fn has_worktree(&self, project: i64, number: i64) -> bool {
+        let here = self.of(project);
+        here.is_some_and(|here| here.worktrees.contains(&number))
     }
 
     /// The work item as `project` counts it: without the pull requests in the repositories of the
@@ -92,16 +161,7 @@ impl Holds {
             return item;
         };
         let number = item.number;
-        // No poll lists a Hidden one, so there it says nothing that the others do not list it.
-        let may_list = |other: &Holder| other.lists(number) || !here.lists(number);
-        item.without_pull_requests(|pull_request| {
-            let is_theirs = |other: &Holder| {
-                other.tracker_url == here.tracker_url
-                    && other.has_repository_of(pull_request)
-                    && may_list(other)
-            };
-            !here.has_repository_of(pull_request) && self.other(project, is_theirs).is_some()
-        })
+        item.without_pull_requests(|pr| self.owner_besides(here, number, pr).is_some())
     }
 
     /// Whether both read the same tracker, whatever their scopes.
@@ -146,7 +206,7 @@ impl AppState {
                     "github" => Some(project.repo_url),
                     _ => project.repo_id,
                 },
-                listed: polls.get(&project.id).and_then(PollResult::numbers),
+                listed: polls.get(&project.id).and_then(PollResult::linked),
             }
         };
         Holds(projects.into_iter().map(holder).collect())
@@ -177,18 +237,112 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_pull_request_counts_unless_another_project_of_its_repository_lists_the_work_item() {
-        let repo = |name: &str| format!("https://github.com/acme/{name}");
-        let pull_request = |name: &str| LinkedPullRequest {
+    fn repo(name: &str) -> String {
+        format!("https://github.com/acme/{name}")
+    }
+
+    fn pull_request(name: &str) -> LinkedPullRequest {
+        LinkedPullRequest {
             url: format!("{}/pull/1", repo(name)),
             handle: String::new(),
             ids: None,
             status: PullRequestStatus::Published,
-        };
+        }
+    }
+
+    #[test]
+    fn a_pull_request_keeps_its_work_item_from_the_projects_of_other_repositories() {
+        let all = Some(&[7][..]);
+        for (case, linked, worktrees, repository, other, is_kept) in [
+            (
+                "its own",
+                &["api", "web"][..],
+                &[][..],
+                Some("api"),
+                (BOARD, all),
+                false,
+            ),
+            (
+                "only the other",
+                &["tool", "web"],
+                &[],
+                Some("api"),
+                (BOARD, all),
+                true,
+            ),
+            (
+                "no project",
+                &["tool"],
+                &[],
+                Some("api"),
+                (BOARD, all),
+                false,
+            ),
+            (
+                "a worktree here",
+                &["web"],
+                &[7],
+                Some("api"),
+                (BOARD, all),
+                false,
+            ),
+            (
+                "an unknown repository here",
+                &["web"],
+                &[],
+                None,
+                (BOARD, all),
+                false,
+            ),
+            (
+                "not polled yet",
+                &["web"],
+                &[],
+                Some("api"),
+                (BOARD, None),
+                true,
+            ),
+            (
+                "areas apart",
+                &["web"],
+                &[],
+                Some("api"),
+                (BOARD, Some(&[8])),
+                false,
+            ),
+            (
+                "another tracker",
+                &["web"],
+                &[],
+                Some("api"),
+                (OTHER, all),
+                false,
+            ),
+        ] {
+            let linked: Vec<_> = linked.iter().map(|name| pull_request(name)).collect();
+            let listed = |numbers: &[i64]| numbers.iter().map(|n| (*n, vec![])).collect();
+            let holds = Holds(vec![
+                Holder {
+                    repository: repository.map(repo),
+                    listed: Some(BTreeMap::from([(7, linked)])),
+                    ..holder(1, BOARD, &[], worktrees)
+                },
+                Holder {
+                    repository: Some(repo("web")),
+                    listed: other.1.map(listed),
+                    ..holder(2, other.0, &[], &[])
+                },
+            ]);
+            assert_eq!(holds.elsewhere(1, 7).is_some(), is_kept, "{case}");
+            assert_eq!(holds.check(1, 7).is_err(), is_kept, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_counts_unless_another_project_of_its_repository_lists_the_work_item() {
         let project = |id, url, name: &str, listed: Option<&[i64]>| Holder {
             repository: Some(repo(name)),
-            listed: listed.map(|numbers| numbers.iter().copied().collect()),
+            listed: listed.map(|numbers| numbers.iter().map(|n| (*n, vec![])).collect()),
             ..holder(id, url, &[], &[])
         };
         let (all, both, not_web) = (
@@ -325,9 +479,10 @@ mod tests {
                 holder(1, BOARD, mine.0, mine.1),
                 holder(2, other.0, other.1, other.2),
             ]);
-            let named = |is_there: bool| is_there.then_some("P2");
-            assert_eq!(holds.elsewhere(1, 7), named(elsewhere), "{case}");
-            assert_eq!(holds.blocker(1, 7), named(blocker), "{case}");
+            let name = |found: Option<&Holder>| found.map(|holder| holder.name.clone());
+            let found = [holds.elsewhere(1, 7), holds.blocker(1, 7)].map(name);
+            let expected = [elsewhere, blocker].map(|is_there| is_there.then(|| "P2".into()));
+            assert_eq!(found, expected, "{case}");
         }
     }
 }
