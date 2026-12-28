@@ -336,6 +336,34 @@ test("the default follows its row to another folder, and goes to the first one l
 	expect(isDefault(1)).toBeChecked();
 });
 
+test("a corrected duplicate of the default leaves the default where it is", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", {
+		...widgets,
+		workingDirectories: ["docs", "apps/web"],
+		defaultWorkingDirectory: "docs",
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+
+	browse("Working directory 2");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("docs"),
+	);
+	expect.soft(isDefault(1)).toBeChecked();
+	expect.soft(isDefault(2)).not.toBeChecked();
+
+	browse("Working directory 2");
+	await screen.findByRole("button", { name: "docs" });
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("."),
+	);
+	expect(isDefault(1)).toBeChecked();
+});
+
 test("a project's browser skill is optional, and the dialog says what it must do", async () => {
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
 	showProjects("/projects/1", { ...widgets, browserSkill: "sign-in" });

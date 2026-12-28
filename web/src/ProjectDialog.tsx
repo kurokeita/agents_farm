@@ -510,7 +510,12 @@ function ProjectForm({
 							folder
 							onChange={(path) => {
 								onRow(path);
-								if (folder && folder === defaultDirectory)
+								const others = workingDirectories.toSpliced(place - 1, 1);
+								if (
+									folder &&
+									folder === defaultDirectory &&
+									!others.includes(folder)
+								)
 									setDefaultDirectory(path);
 							}}
 						/>
@@ -521,7 +526,11 @@ function ProjectForm({
 								name="default-working-directory"
 								aria-label={`Working directory ${place} is the default`}
 								disabled={!folder}
-								checked={folder !== "" && folder === defaultDirectory}
+								checked={
+									folder !== "" &&
+									folder === defaultDirectory &&
+									workingDirectories.indexOf(folder) === place - 1
+								}
 								onChange={() => setDefaultDirectory(folder)}
 							/>
 							Default
