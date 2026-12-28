@@ -374,7 +374,10 @@ impl AppState {
             let message = format!("#{number} already has an unfinished run");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        if self.moving.lock().unwrap().contains_key(&of) {
+        let holds = self.holds();
+        holds.check(of.0, number)?;
+        let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(of.0, *p);
+        if self.moving.lock().unwrap().keys().any(is_same) {
             let message = format!("#{number} is being moved");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
@@ -1438,6 +1441,8 @@ async fn start_from_line(
     let taken_back = taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e));
     let project = taken_back.and_then(|()| {
         let project = project_to_plant(&state, of.0, &start.settings)?;
+        // Again, for a Plant from before the factory refused a second one in another project.
+        state.holds().check(of.0, of.1)?;
         if project.tracker_url == tracker_url {
             return Ok(project);
         }

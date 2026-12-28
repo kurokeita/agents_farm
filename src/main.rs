@@ -24,6 +24,7 @@ mod farmhands;
 mod feedback;
 mod filters;
 mod folders;
+mod holds;
 mod inbox;
 #[cfg(test)]
 mod live;

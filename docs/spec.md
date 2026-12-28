@@ -105,13 +105,14 @@ Settled when the first Azure DevOps project shipped:
 - An Azure DevOps Tracker URL is the address of any page of the project, on `https://dev.azure.com/<organization>/<project>` or the older `https://<organization>.visualstudio.com/<project>`. The host saves it as `https://dev.azure.com/<organization>/<project>`, with a space as `%20`.
 - The `origin` can be an HTTPS or an SSH remote on either host. The host stores the repo as `https://dev.azure.com/<organization>/<project>/_git/<repo>`.
 - The two read calls are the poll's WIQL query with `$top=1` for the tracker scope, and `az repos show` for the repo.
-- Two projects can share a Tracker URL when neither area path is the other or lies under it. Iterations do not count, since they move. An overlap is refused, because each project could run an agent on the same work item.
+- Projects of different repos can share a Tracker URL and an area path. See Holding for how they keep off each other's work items. Two projects of one repo can share a Tracker URL only when neither area path is the other or lies under it. Iterations do not count, since they move. An overlap is refused.
 - A changed Tracker URL or area path clears the plots. A changed iteration or team keeps them. Another letter case is not a change, and the stored spelling stays.
 - Two saves of one project can overlap, since each waits for its auth check. The one that ends last wins with all its values. The polls always follow the Tracker URL and scope that are stored.
 
 Settled when the first GitHub project shipped:
 
 - A GitHub Tracker URL is `https://github.com/<owner>/<repo>`, with an optional trailing slash.
+- Projects of different repos can share a GitHub Tracker URL. A second project with the same Tracker URL and the same repo is refused.
 - The two read calls are `gh issue list --repo <owner>/<repo> --state all --limit 1 --json number` for the tracker scope and `gh repo view <owner>/<repo> --json nameWithOwner` for the repo named by the clone's `origin`.
 - A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved. So is a folder inside a clone, because a worktree holds the whole repository. The error names the root of the clone.
 - Tests script the fake `gh` with a JSON file named by `AGENTS_FARM_FAKE_SCENARIO`: `{"gh": [{"args": [...], "stdout": "", "stderr": "", "exit": 0}]}`. A call replays the entry whose args match exactly; any other call exits 99.
@@ -604,6 +605,20 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - A work item owned by another person is read-only: it takes no command, Run setup again, Resume, Retry stage and Delete transcripts included. Tear down still works on the kept worktree of a work item that went to another assignee, and Pause and Stop work until the next poll stops its run.
 - The Hide others' items filter removes work items owned by others from view. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
+
+### Holding
+
+Several projects can read one tracker, each for its own repo. A hold keeps two of them from working on the same work item.
+
+- A project holds a work item while it has an unfinished run for it or a worktree for it. A waiting Plant counts, and so does a teardown that is not over.
+- A held work item is in no other project on the same Tracker URL: it gets no plot, no seed and no warehouse row there, and no count includes it. The scopes of the projects do not matter.
+- The other projects refuse a run start and every action of the Move to menu for it. The error names the project that holds it.
+- Of two run starts at once in two projects, one wins and the other is refused. A move in one project refuses a run start and a move in the others until it is through.
+- When the run is over and the worktree is gone, the work item is back in every project that reads it at once, in the state that the rule list gives it.
+- A work item that two projects hold, from before this rule, shows in both. Neither of them starts another run on it while the other one has an unfinished run.
+- A run that a changed Tracker URL left behind takes no work item out of the other projects, since its own project no longer shows it. They still refuse a run start and a move for it until that run is over.
+- Holds are worked out from the stored runs and the worktree folders each time, and never stored.
+- An inbox entry that a project raised before stays there until it closes.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Local state model and its derivation, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/6#issuecomment-7814612871), [Needs-info derivation](https://github.com/kurokeita/agents_farm/issues/18), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Board transitions and what each one triggers, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/7#issuecomment-7814613412), [Pipeline stages and per-project switches, change of 2026-12-17](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7803244707), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25)
 
@@ -1392,7 +1407,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 ### One run per work item
 
-- A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it.
+- A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
 - Runs on different work items run side by side, each in its own worktree.
 - No two agents write to one worktree. The parallel reviewers are read-only.
 
@@ -1836,10 +1851,10 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 ### Commands
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored. When no farmhand is free, they return once the Waiting run is stored. Both answer with the run's id as `run`.
-- The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written.
+- The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written. A work item that another project holds answers 409.
 - Save in the Farmhands pane sends four requests, one per setting. `PUT /api/farmhand-limit` has the `farmhandLimit`, and answers 400 for anything but a whole number in the range. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. `PUT /api/hide-others` has `hideOthers`, true or false, and the snapshot carries it under the same name. When one of them fails, the pane stays open with the error, and what the others saved stays saved.
 - A filter is saved with `PUT /api/projects/{id}/filters/{panel}`, where the panel is `seed-bag` or `warehouse`. The body is the whole filter: `tags`, `match` (`or` or `and`) and `id`. It answers 404 for an unknown project and 409 for one that is being removed. The snapshot carries the saved ones as `filters`, by project id and then by panel.
-- Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
+- Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, for one that another project holds, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
 - Post is `POST /api/inbox/{id}/post` with the text as `reply`, and returns once the tracker has answered. A closed browser tab does not cut it off. It answers 400 for a blank text, 409 while tracker writes are off, and 502 with the tracker's error. Skip is `/skip` on the same path. Both answer 409 for an entry that is on its way or closed. A Proposed reply in the snapshot carries its thread's `url`, the proposed `reply` and `mayBePosted`.
 - A run in the snapshot carries `stages`: the stages it has reached, in order, each with its latest agent.
@@ -1878,7 +1893,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - On GitHub the work items of a poll are one `gh api graphql --paginate --slurp` call that reads every issue, open and closed, with `viewer { login }` as "me". `--paginate` reads past the 100-per-page cap. A full read costs one GraphQL point per 100 issues, so no changed-since read is used. The `issues` connection never returns pull requests.
 - A poll that exits non-zero or prints output the host cannot parse is a failed poll.
 - Every `gh` and `az` call of the host has 60 seconds to answer, in a poll and everywhere else. After that the host kills it with its child processes, and the call fails with an error that names the CLI and the limit. A write that was killed can still have reached the tracker. The one call without a limit is `gh pr comment --attach`, since the upload of a clip can take minutes. The same goes for `curl` on Azure DevOps.
-- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
+- The snapshot carries the latest poll of every project, keyed by project id: a status of waiting, failed or ok, the derived work items, Hidden ones and those that another project holds left out, and the plot list: one work item number per plot in order, null for an empty plot. Only a good poll changes the plots. A changed Tracker URL clears them; another spelling of the same repo is not a change, since the host saves the URL as `https://github.com/owner/repo`. Any status but ok is the stale mark. A project is waiting, with no work items, until its first poll returns, and again after its Tracker URL changes. A poll of the old Tracker URL that returns after the change is dropped. A poll also carries `runs`: each work item's runs, newest first, keyed by work item number. A run has its `id`, `stage`, `state`, its reviewer count as `reviewers`, its `stages`, and `lastEventAt`, which is null when its stage has no stream log: no agent started, or the logs were deleted. `stages` holds each stage that the run has reached, with its latest `agents`: one, or one per reviewer. It is empty for a waiting Plant. They are there from the start, so a stored run's transcript opens before the first poll returns.
 - A poll in the snapshot carries `reading`: true while the project is being polled, on its timer or for a Refresh.
 - The host sends a fresh snapshot when a poll begins and when it ends.
 
@@ -1893,7 +1908,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 ### Refresh of one work item
 
 - The Refresh button in the detail pane triggers one tracker read for that work item, outside the polling loop. It is `POST /api/projects/{id}/work-items/{number}/refresh`.
-- The result replaces the work item's tracker facts in memory.
+- The result replaces the work item's tracker facts in memory, also in the other projects that list it. A work item that is Hidden now leaves those too.
+- On Azure DevOps a Refresh can find nothing because the work item left the project's own area path or iteration. The other projects then keep it until their next poll. The same goes for a Hidden one without a plot, a run or a worktree in the project, since that read cannot tell the two apart.
 - The host derives local state again and sends the change on the event stream like a poll result.
 - The project's timer is untouched. A poll that was reading during the Refresh is dropped, since it may hold older facts, and starts over at once.
 
@@ -2155,7 +2171,7 @@ The farm is the v1 view of a project.
 - A planted seed goes on the first empty plot. With no empty plot, a new plot is created after the last plot and the seed goes there.
 - A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
 - On the first poll of a project, plots are placed in order of work item id.
-- A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag.
+- A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties at once when another project comes to hold the work item.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
 - A paused run keeps its plot.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
@@ -2250,14 +2266,14 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
 - It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
-- A work item that stands on a plot never shows in the seed bag, whatever its local state is.
+- A work item that stands on a plot never shows in the seed bag, whatever its local state is. Neither does one that another project holds.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
 
-- The warehouse is the list of the project's Done work items. It opens from the Warehouse toolbar button and from the barn.
+- The warehouse is the list of the project's Done work items, without those that another project holds. It opens from the Warehouse toolbar button and from the barn.
 - Each row shows the work item number, linked to the tracker, and its title. Rows are sorted by number, highest first.
 
 ### Filters

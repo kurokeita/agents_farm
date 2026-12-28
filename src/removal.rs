@@ -8,6 +8,7 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
+use crate::poll;
 use crate::projects::{AppState, Failure, refuse};
 use crate::runs::not_stored;
 use crate::transcript::AgentFiles;
@@ -96,6 +97,7 @@ impl AppState {
         };
         deleted().map_err(not_stored)?;
         polls.remove(&id);
+        poll::settle_all(self, &mut polls);
         if let Some(repoll) = self.repoll.lock().unwrap().remove(&id) {
             repoll.notify_one();
         }
