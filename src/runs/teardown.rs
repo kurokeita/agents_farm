@@ -20,7 +20,7 @@ use super::{
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
-use crate::poll;
+use crate::poll::{self, Tracker};
 use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
 use crate::stages::Stage;
 use crate::stream::Status;
@@ -80,7 +80,9 @@ fn merge_of(item: &WorkItem) -> Option<String> {
 impl AppState {
     /// The work items whose folder of a working run is there.
     pub fn worktrees(&self, project_id: i64) -> BTreeSet<i64> {
-        let Some(tracker) = self.tracker(project_id) else {
+        let project = self.project(project_id);
+        let place = project.and_then(|p| Some((Tracker::of(&p)?, p.clone_path)));
+        let Some((tracker, clone_path)) = place else {
             return BTreeSet::new();
         };
         let worked_on = format!(
@@ -89,7 +91,8 @@ impl AppState {
         );
         let worked_on: Vec<i64> = self.rows(&worked_on, [project_id], |r| r.get(0));
         let has_worktree = |number: &i64| {
-            worktree_of(self, project_id, &tracker, *number, Stage::Teardown).exists()
+            let stage = Stage::Teardown;
+            worktree_of(self, &clone_path, project_id, &tracker, *number, stage).exists()
         };
         worked_on.into_iter().filter(has_worktree).collect()
     }

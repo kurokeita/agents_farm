@@ -80,8 +80,10 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
         return Ok(());
     };
     let tracker = Tracker::at(&url, &Scope::default()).ok_or("unreadable tracker URL")?;
-    let begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
-    let worktree = worktree_of(state, project, &tracker, number, stage);
+    let begun: Begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
+    // Where the start cut it, since the project can have another clone by now.
+    let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
+    let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
     take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
     Ok(())

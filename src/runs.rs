@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
@@ -88,6 +90,15 @@ pub const TABLES: &str = "
         unread_prompt TEXT,
         place INTEGER NOT NULL DEFAULT 0
     );";
+
+/// Two factories can share a clone and hold it under the same project id, so the names of their
+/// worktrees carry this id. Made once per data folder.
+pub const FACTORY: &str = "
+    CREATE TABLE IF NOT EXISTS factory (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        factory_id TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO factory (id, factory_id) VALUES (1, lower(hex(randomblob(4))));";
 
 pub const AGENTS_BY_RUN: &str = "CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
@@ -941,6 +952,14 @@ impl AppState {
         project.clone_path = clone_path.unwrap_or(project.clone_path);
         project.repo_url = repo_url.unwrap_or(project.repo_url);
         let tracker = Tracker::of(&project)?;
+        let worktree = worktree_of(
+            self,
+            &project.clone_path,
+            project.id,
+            &tracker,
+            number,
+            stage,
+        );
         Some(Run {
             id,
             stage,
@@ -948,7 +967,7 @@ impl AppState {
             rework: Rework::stored(rework),
             branch,
             port,
-            worktree: worktree_of(self, project.id, &tracker, number, stage),
+            worktree,
             tracker,
             project,
             number,
@@ -1137,9 +1156,13 @@ pub fn new_uuid(db: &Connection) -> rusqlite::Result<String> {
     Ok(uuid_v4(&hex))
 }
 
+/// Relative to the clone. The dev's own worktrees and those of another factory can be there too.
+const WORKTREES: &str = ".claude/worktrees";
+
 /// Names the repo too: a run outlives a change of its project's Tracker URL.
 fn worktree_of(
     state: &AppState,
+    clone_path: &str,
     project: i64,
     tracker: &Tracker,
     number: i64,
@@ -1151,15 +1174,19 @@ fn worktree_of(
     } else {
         "work"
     };
-    let name = format!("{kind}-{project}-{tracker}-{number}");
-    state.data_dir.join("worktrees").join(name)
+    let name = format!("{kind}-{}-{project}-{tracker}-{number}", state.factory_id);
+    Path::new(clone_path).join(WORKTREES).join(name)
 }
 
 impl AppState {
     /// Each folder that `worktree_of` named for the project, as a removal blocker. From the folders
     /// alone, so one of an earlier Tracker URL or of a triage counts too.
     pub fn worktree_folders(&self, project: i64) -> Vec<String> {
-        let folders = std::fs::read_dir(self.data_dir.join("worktrees"));
+        let Some(clone_path) = self.project(project).map(|p| p.clone_path) else {
+            return vec![];
+        };
+        let folders = std::fs::read_dir(Path::new(&clone_path).join(WORKTREES));
+        let of_project = format!("{}-{project}-", self.factory_id);
         let mut found: Vec<String> = folders
             .into_iter()
             .flatten()
@@ -1169,7 +1196,7 @@ impl AppState {
                 let rest = name
                     .strip_prefix("work-")
                     .or_else(|| name.strip_prefix("triage-"))?;
-                let rest = rest.strip_prefix(&format!("{project}-"))?;
+                let rest = rest.strip_prefix(&of_project)?;
                 let number = rest.rsplit('-').next()?;
                 let path = folder.path();
                 Some(format!(
@@ -1199,11 +1226,45 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
     run_command("git", &args).await.map(drop)
 }
 
-/// A plain folder is none, also inside another repository: there the prefix is not empty.
+/// A plain folder is none, also inside the clone: there the prefix is not empty, and a bare clone has
+/// no top level.
 async fn is_worktree(folder: &Path) -> bool {
     let folder = folder.to_string_lossy();
-    let prefix = run_command("git", &["-C", &folder, "rev-parse", "--show-prefix"]).await;
-    prefix.is_ok_and(|prefix| prefix.trim().is_empty())
+    let locate = ["rev-parse", "--show-prefix", "--show-toplevel"];
+    let place = run_command("git", &[&["-C", &folder], &locate[..]].concat()).await;
+    place.is_ok_and(|place| place.starts_with('\n'))
+}
+
+/// Through the clone's own exclude file, which no commit holds. Git names it, since a linked
+/// worktree has it in the repository that it belongs to.
+async fn ignore_worktrees(clone_path: &str) -> Result<(), String> {
+    let find = ["-C", clone_path, "rev-parse", "--git-path", "info/exclude"];
+    let file = run_command("git", &find).await?;
+    let file = Path::new(clone_path).join(file.trim_end());
+    add_ignore_rule(&file).map_err(|e| {
+        let file = file.display();
+        format!("could not make git ignore the worktrees in {file}: {e}")
+    })
+}
+
+fn add_ignore_rule(file: &Path) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut options = File::options();
+    let mut file = options.read(true).append(true).create(true).open(file)?;
+    // Two runs can start at once, also of two factories. Not every file system has locks.
+    let _ = file.lock();
+    let mut rules = vec![];
+    file.read_to_end(&mut rules)?;
+    let rules = String::from_utf8_lossy(&rules);
+    let is_ours = |rule: &str| [".claude", WORKTREES].contains(&rule.trim().trim_matches('/'));
+    if rules.lines().any(is_ours) {
+        return Ok(());
+    }
+    let is_whole = rules.is_empty() || rules.ends_with('\n');
+    let end = if is_whole { "" } else { "\n" };
+    file.write_all(format!("{end}{WORKTREES}/\n").as_bytes())
 }
 
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
@@ -1216,6 +1277,7 @@ async fn cut_worktree(
     branch_exists: bool,
     earlier: bool,
 ) -> Result<(), String> {
+    ignore_worktrees(clone_path).await?;
     let path = worktree.to_string_lossy();
     if worktree.exists() {
         tokio::fs::remove_dir_all(worktree)
@@ -1444,7 +1506,8 @@ async fn prepare_run(
         Err(refuse(StatusCode::CONFLICT, message))
     };
     let item = read_startable().await?;
-    let worktree = worktree_of(state, project.id, &tracker, number, stage);
+    let clone_path = &project.clone_path;
+    let worktree = worktree_of(state, clone_path, project.id, &tracker, number, stage);
     let earlier = if triages {
         None
     } else {
@@ -1463,7 +1526,6 @@ async fn prepare_run(
     let set_up =
         in_kept.is_some_and(|run| run.stage != Stage::Setup && !state.is_partly_torn_down(run.id));
     if let Some(Run { project: of, .. }) = in_kept {
-        project.clone_path.clone_from(&of.clone_path);
         project.repo_url.clone_from(&of.repo_url);
         if set_up {
             let setup = &of.settings.worktree_setup;
@@ -2283,7 +2345,13 @@ async fn run_agent(
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
         // Before the spawn, whose error for it reads as if the program were missing.
-        if !run.worktree.is_dir() {
+        // In a plain folder there, git would act on the clone. A teardown may find one half removed.
+        let is_there = if run.stage == Stage::Teardown {
+            run.worktree.is_dir()
+        } else {
+            is_worktree(&run.worktree).await
+        };
+        if !is_there {
             return Err(format!(
                 "The worktree folder of this run is gone: {}. Put it back and retry the stage, or stop the run and start a new one.",
                 run.worktree.display()
