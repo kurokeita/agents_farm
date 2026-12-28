@@ -1081,7 +1081,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host starts each agent and each script in its own process group.
 - The host records each process id together with the process's start time.
-- The host kills on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup.
+- The host kills an agent or a script on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` that outlived the factory, and neither has a recorded start time.
 - The host kills nothing when an agent or script exits by itself.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
@@ -1534,7 +1534,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
 - **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
-- **A copied, moved or older data folder:** the host kills nothing at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. Give the projects of a copy other clones before you start a run there.
+- **A copied, moved or older data folder:** the host kills nothing at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. A copy that takes back a cut-off start there can also end the original's `git worktree add` for the same work item. Give the projects of a copy other clones before you start a run there.
 - **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent. In Review it starts only the reviewers that were not done.
 - **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: a run the dev paused takes Resume, and every other paused run takes Retry stage.
 - **A last stage that finished while the factory was down:** there is no next stage to continue with, so the run finishes with its usual Notice.
