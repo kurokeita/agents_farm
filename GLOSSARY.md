@@ -31,7 +31,7 @@ A tag or label that records a triage outcome on a work item, such as `ready-for-
 Whose work item it is, from the assignee: mine, unassigned or other. Ownership decides whether the factory may act on the item, never its local state.
 
 **Hold**:
-What a project has on a work item while it has an unfinished run or a worktree for it. The other projects on the same Tracker URL do not show a held work item.
+What a project has on a work item while it has an unfinished run or a worktree for it, or while a linked pull request of it, open or closed, is in the project's repo. The other projects on the same Tracker URL show the work item only when they hold it too.
 _Avoid_: Lock, claim (the assignee write of a run start)
 
 ### State
