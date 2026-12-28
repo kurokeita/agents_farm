@@ -14595,8 +14595,15 @@ const IN_AZURE_PROJECT: &str = "00000000-0000-0000-0000-000000000001";
 /// Work item 1 with pull requests, each with the last digit of its repository: 2 is the one of the
 /// farm and 3 is Web. An active one says whether it is a draft.
 fn azure_linked(pull_requests: &[(u8, Option<bool>)], writes: &[Value]) -> Value {
+    azure_linked_to(azure_seed("Committed", "", "me"), pull_requests, writes)
+}
+
+fn azure_linked_to(
+    mut seed: Value,
+    pull_requests: &[(u8, Option<bool>)],
+    writes: &[Value],
+) -> Value {
     let repository = |n: u8| format!("00000000-0000-0000-0000-00000000000{n}");
-    let mut seed = azure_seed("Committed", "", "me");
     let numbered = || (1..).zip(pull_requests);
     let links = numbered().map(|(number, (of, _))| {
         let path = format!("{IN_AZURE_PROJECT}%2f{}%2f{number}", repository(*of));
@@ -14659,6 +14666,104 @@ async fn a_linked_azure_devops_pull_request_holds_its_work_item_for_the_project_
         host.script(&azure_linked(&[], &[]));
         until([true, true]).await;
         assert_eq!(runs.writes(), [json!(null); 0]);
+    }
+}
+
+/// The pull requests before and after an edit at the same moment, and whether a write of Widgets still
+/// fits: the open one of Web does not count there, but alone it holds the work item for Web.
+type Overtaken = (
+    &'static [(u8, Option<bool>)],
+    &'static [(u8, Option<bool>)],
+    bool,
+);
+const OVERTAKEN: [Overtaken; 2] = [
+    (
+        &[(2, None), (3, Some(true))],
+        &[(2, None), (3, Some(true))],
+        true,
+    ),
+    (&[], &[(3, Some(true))], false),
+];
+
+async fn azure_runs_beside_web(scenario: Value) -> (AzureRuns, tempfile::TempDir) {
+    let runs = AzureRuns::start(scenario).await;
+    let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+    let body = azure_body(web.path(), &json!({"name": "Web"}));
+    let host = &runs.farm.host;
+    let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+    assert_eq!(added.0, 200, "{}", added.1);
+    snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+    (runs, web)
+}
+
+#[tokio::test]
+async fn a_run_start_that_an_edit_overtakes_counts_only_the_pull_requests_of_its_project() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    let claude = json!({"until": "/never"});
+    let claimed = with_rev(azure_seed("Committed", "ready-for-agent", "me"), 4);
+    let undo = [set_field("AssignedTo", ""), set_field("State", "New")];
+    for (before, after, fits) in OVERTAKEN {
+        let writes = [
+            az_update(&CLAIM_AND_COMMIT, &claimed),
+            then(az_patch(4, &[set_tags("")], 412, &stale), "edited.json"),
+        ];
+        let seed = azure_seed("New", "ready-for-agent", "");
+        let mut scenario = azure_linked_to(seed, before, &writes);
+        scenario["claude"]
+            .as_object_mut()
+            .unwrap()
+            .extend(claude.as_object().unwrap().clone());
+        let (runs, _web) = azure_runs_beside_web(scenario).await;
+        let last = if fits { &[set_tags("")][..] } else { &undo };
+        let retry = [az_patch(5, last, 200, &json!({}))];
+        let mut edited = azure_linked_to(with_rev(claimed.clone(), 5), after, &retry);
+        edited["claude"]
+            .as_object_mut()
+            .unwrap()
+            .extend(claude.as_object().unwrap().clone());
+        runs.put("edited.json", &edited);
+
+        let (status, body) = runs.command("work", &run_settings()).await;
+
+        assert_eq!(status, if fits { 200 } else { 502 }, "{body}");
+        assert_eq!(runs.writes()[2..], [json!(last)]);
+    }
+}
+
+#[tokio::test]
+async fn a_move_that_an_edit_overtakes_counts_only_the_pull_requests_of_its_project() {
+    let stale = json!({"value": {"Message": "VS403351: Test Operation for path /rev"}});
+    for (action, seed, change) in [
+        (
+            "ready-for-agent",
+            azure_seed("New", "", ""),
+            set_tags("ready-for-agent"),
+        ),
+        (
+            "new",
+            azure_seed("New", "ready-for-agent", ""),
+            set_tags(""),
+        ),
+        (
+            "send-back",
+            azure_seed("Committed", "", "me"),
+            set_field("State", "New"),
+        ),
+    ] {
+        for (before, after, fits) in OVERTAKEN {
+            let change = [change.clone()];
+            let overtaken = then(az_patch(3, &change, 412, &stale), "edited.json");
+            let scenario = azure_linked_to(seed.clone(), before, &[overtaken]);
+            let (runs, _web) = azure_runs_beside_web(scenario).await;
+            let retry = [az_patch(4, &change, 200, &json!({}))];
+            let edited = azure_linked_to(with_rev(seed.clone(), 4), after, &retry);
+            runs.put("edited.json", &edited);
+
+            let (status, body) = runs.move_to(action).await;
+
+            assert_eq!(status, if fits { 200 } else { 502 }, "{action}: {body}");
+            assert_eq!(runs.writes().len(), if fits { 2 } else { 1 }, "{action}");
+        }
     }
 }
 

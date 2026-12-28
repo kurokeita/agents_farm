@@ -1521,6 +1521,8 @@ async fn prepare_run(
         let polls = state.polls.lock().unwrap();
         state.holds(&polls).has_worktree(project.id, number)
     };
+    let project_id = project.id;
+    let own = |item: &WorkItem| state.own_unless_held(project_id, had_worktree, item);
     let read_startable = async || {
         let item = if reworks {
             poll::read_one(state, project.id, &tracker, number, on_board).await
@@ -1529,11 +1531,7 @@ async fn prepare_run(
         };
         let mut both = None;
         if let Some(as_read) = item.map_err(failed)? {
-            let holds = state.holds(&state.polls.lock().unwrap());
-            if !had_worktree {
-                holds.check_links(project.id, &as_read)?;
-            }
-            both = Some((holds.own(project.id, as_read.clone()), as_read));
+            both = Some((own(&as_read)?, as_read));
         }
         let why = match both {
             // Only the open pull request of a factory run has its threads read.
@@ -1645,7 +1643,7 @@ async fn prepare_run(
         remember(&begun)?;
         begun.written = StartWrites::default();
         tracker
-            .start_writes(&item, stage, &mut begun.written)
+            .start_writes(&item, stage, &mut begun.written, |item| own(item).ok())
             .await
             .map_err(failed)?;
         let id = state

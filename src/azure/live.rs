@@ -235,7 +235,7 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
     let case = async {
         let mut written = written.lock().await;
         board
-            .start_writes(&seed, Stage::Verify, &mut written)
+            .start_writes(&seed, Stage::Verify, &mut written, |w| Some(w.clone()))
             .await
             .unwrap();
         let now = now(&board, &seed).await.unwrap();
@@ -266,7 +266,7 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
     let case = async {
         let mut written = written.lock().await;
         let started = board
-            .start_writes(&wrong, Stage::Verify, &mut written)
+            .start_writes(&wrong, Stage::Verify, &mut written, |w| Some(w.clone()))
             .await;
         let refused = started.unwrap_err();
         assert!(refused.contains(MARK), "{refused}");

@@ -99,9 +99,11 @@ async fn carry_out(
     let key = (project_id, number);
     state.moving.lock().unwrap().insert(key, Some(target));
     poll::refresh(state, project_id);
+    let had_worktree = holds.has_worktree(project_id, number);
+    let own = |item: &WorkItem| state.own_unless_held(project_id, had_worktree, item).ok();
     let written = match tracker {
         Tracker::GitHub(repo) => write(repo, &item, action).await,
-        Tracker::AzureDevOps(board) => done(board.make_move(&item, action).await),
+        Tracker::AzureDevOps(board) => done(board.make_move(&item, action, own).await),
     };
     // After a failure too, since some of the writes may be through.
     poll::reread(state, project_id, tracker, number).await;

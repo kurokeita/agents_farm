@@ -795,11 +795,17 @@ fn hides(item: &WorkItem) -> bool {
     place.is_some_and(|at| is_hidden(&item.labels, at.category))
 }
 
-fn still_fits(item: &WorkItem, action: Action) -> Option<()> {
-    (!hides(item) && item.target_of(action).is_some()).then_some(())
+fn still_fits(
+    item: &WorkItem,
+    action: Action,
+    own: impl Fn(&WorkItem) -> Option<WorkItem>,
+) -> Option<()> {
+    (!hides(item) && own(item)?.target_of(action).is_some()).then_some(())
 }
 
-/// Each write answers `false` when tracker writes are off, so nothing was written.
+/// Each write answers `false` when tracker writes are off, so nothing was written. `own` gives a work
+/// item as the project counts it, since `patch` reads it again with the pull requests of every
+/// project. `None` is one that another project holds.
 impl Board {
     /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
     /// undo. The ready tags take a second one: only this CLI command knows who the dev is, and it
@@ -809,6 +815,7 @@ impl Board {
         item: &WorkItem,
         first: Stage,
         written: &mut StartWrites,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<(), String> {
         let mut item = item.clone();
         let moved = start_move(&item, first)?;
@@ -843,7 +850,7 @@ impl Board {
         written.untagged = ready_tags;
         if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
-                let fits = !hides(item) && item.can_start(first);
+                let fits = !hides(item) && own(item)?.can_start(first);
                 fits.then(|| vec![without_ready_tags(item)])
             };
             if !self.patch(item, untag).await? {
@@ -908,7 +915,12 @@ impl Board {
         }
     }
 
-    pub async fn make_move(&self, item: &WorkItem, action: Action) -> Result<bool, String> {
+    pub async fn make_move(
+        &self,
+        item: &WorkItem,
+        action: Action,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
+    ) -> Result<bool, String> {
         match action {
             Action::Publish | Action::Unpublish => {
                 let publishes = matches!(action, Action::Publish);
@@ -921,11 +933,17 @@ impl Board {
                 }
                 Ok(true)
             }
-            Action::ReadyForAgent => self.set_triage_tag(item, action, READY_FOR_AGENT).await,
-            Action::ReadyForHuman => self.set_triage_tag(item, action, READY_FOR_HUMAN).await,
+            Action::ReadyForAgent => {
+                self.set_triage_tag(item, action, READY_FOR_AGENT, own)
+                    .await
+            }
+            Action::ReadyForHuman => {
+                self.set_triage_tag(item, action, READY_FOR_HUMAN, own)
+                    .await
+            }
             Action::New => {
                 let untag = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![without_ready_tags(item)])
                 };
                 self.patch(item.clone(), untag).await
@@ -934,7 +952,7 @@ impl Board {
                 let state = place(item)?.first_proposed.as_ref();
                 let state = first_state(state, item, "Proposed")?;
                 let send_back = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![set("System.State", state)])
                 };
                 self.patch(item.clone(), send_back).await
@@ -947,9 +965,10 @@ impl Board {
         item: &WorkItem,
         action: Action,
         tag: &str,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<bool, String> {
         let retag = |item: &WorkItem| {
-            still_fits(item, action)?;
+            still_fits(item, action, &own)?;
             let mut tags = tags_without(item, &item.triage_tags_besides(tag));
             if !item.has_label(tag) {
                 tags.push(tag);

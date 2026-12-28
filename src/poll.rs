@@ -573,15 +573,17 @@ impl Tracker {
         })
     }
 
+    /// `own` is as in `Board::start_writes`. GitHub has no conflict to read the work item again after.
     pub async fn start_writes(
         &self,
         item: &WorkItem,
         first: Stage,
         written: &mut StartWrites,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<(), String> {
         match self {
             Tracker::GitHub(repo) => repo.start_writes(item, written).await,
-            Tracker::AzureDevOps(board) => board.start_writes(item, first, written).await,
+            Tracker::AzureDevOps(board) => board.start_writes(item, first, written, own).await,
         }
     }
 

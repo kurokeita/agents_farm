@@ -178,6 +178,22 @@ impl AppState {
         self.holds(&polls).own(project, item)
     }
 
+    /// A fresh read as `project` counts it, for a run start or a move that has begun. Locks as `own`.
+    /// `had_worktree` is from before the start, which cuts one itself.
+    pub fn own_unless_held(
+        &self,
+        project: i64,
+        had_worktree: bool,
+        item: &WorkItem,
+    ) -> Result<WorkItem, Failure> {
+        let polls = self.polls.lock().unwrap();
+        let holds = self.holds(&polls);
+        if !had_worktree {
+            holds.check_links(project, item)?;
+        }
+        Ok(holds.own(project, item.clone()))
+    }
+
     /// Locks chores and db, so call it before `moving` is locked.
     pub fn holds(&self, polls: &BTreeMap<i64, PollResult>) -> Holds {
         let projects = self.list();
