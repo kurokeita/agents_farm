@@ -156,6 +156,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
+        // And for one from before projects of several repositories shared a tracker.
+        let _ = db.execute("ALTER TABLE projects ADD COLUMN repo_id TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,7 +167,8 @@ impl AppState {
                 clone_path TEXT NOT NULL,
                 repo_url TEXT NOT NULL,
                 settings TEXT,
-                scope TEXT
+                scope TEXT,
+                repo_id TEXT
             );
             CREATE TABLE IF NOT EXISTS plots (
                 project_id INTEGER NOT NULL,
@@ -261,7 +264,7 @@ impl AppState {
 
     pub fn snapshot(&self) -> String {
         let polls = self.polls.lock().unwrap().clone();
-        let holds = self.holds();
+        let holds = self.holds(&polls);
         let polls: BTreeMap<i64, PollResult> = polls
             .into_iter()
             .map(|(id, poll)| (id, poll.with_runs(self, &holds, id)))
@@ -289,7 +292,7 @@ impl AppState {
 
     pub fn list(&self) -> Vec<Project> {
         self.rows(
-            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope, repo_id
              FROM projects ORDER BY id",
             [],
             |r| {
@@ -302,9 +305,36 @@ impl AppState {
                     repo_url: r.get(5)?,
                     settings: Settings::stored(r.get(6)?),
                     scope: Scope::stored(r.get(7)?),
+                    repo_id: r.get(8)?,
                 })
             },
         )
+    }
+
+    /// Runs before each poll. The link of an Azure DevOps pull request names its repository only by
+    /// id, so a project has to know its own once one of another repository reads the same tracker.
+    pub async fn learn_repository(&self, id: i64) {
+        let projects = self.list();
+        let unknown = projects.iter().find(|p| p.id == id && p.repo_id.is_none());
+        let repo = unknown.and_then(|p| Some((p, azure::Repo::of(&p.repo_url)?)));
+        let Some((project, repo)) = repo else { return };
+        let of_another = |p: &Project| {
+            p.tracker_url.eq_ignore_ascii_case(&project.tracker_url)
+                && !p.repo_url.eq_ignore_ascii_case(&project.repo_url)
+        };
+        if !projects.iter().any(of_another) {
+            return;
+        }
+        let learned = repo.id().await.and_then(|repo_id| {
+            // A save during the call can have given the project another repository.
+            let store = "UPDATE projects SET repo_id = ?1 WHERE id = ?2 AND repo_url = ?3";
+            let store =
+                (self.db.lock().unwrap()).execute(store, params![repo_id, id, project.repo_url]);
+            store.map_err(|e| e.to_string())
+        });
+        if let Err(e) = learned {
+            eprintln!("could not read the id of the repository of project {id}: {e}");
+        }
     }
 
     /// Projects of two repositories can read one scope: a run holds its work item. See `holds`.
@@ -379,13 +409,18 @@ impl AppState {
             settings,
             scope,
         } = input;
+        let same_repo = |p: &&Project| p.repo_url.eq_ignore_ascii_case(&repo_url);
+        let repo_id = old
+            .as_ref()
+            .filter(same_repo)
+            .and_then(|p| p.repo_id.clone());
         let db = self.db.lock().unwrap();
         // With the lock held, since this would bring back a project that is gone.
         id.map_or(Ok(()), |id| self.check_not_removing(id))?;
         db.execute(
             "INSERT OR REPLACE INTO projects
-                (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope, repo_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 name,
@@ -394,7 +429,8 @@ impl AppState {
                 clone_path,
                 repo_url,
                 json!(settings).to_string(),
-                json!(scope).to_string()
+                json!(scope).to_string(),
+                repo_id
             ],
         )
         .unwrap();
@@ -407,6 +443,7 @@ impl AppState {
             repo_url,
             settings,
             scope,
+            repo_id,
         };
         drop(db);
         drop(planting);
@@ -639,6 +676,9 @@ pub struct Project {
     pub settings: Settings,
     #[serde(flatten)]
     pub scope: Scope,
+    /// Of an Azure DevOps repository. `None` until `learn_repository`.
+    #[serde(skip)]
+    pub repo_id: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -74,7 +74,7 @@ impl Unsaved {
 /// is open, and without any.
 fn merge_of(item: &WorkItem) -> Option<String> {
     let closed = item.closed_pull_requests();
-    let handles: BTreeSet<&str> = closed.iter().map(|pr| pr.handle.as_str()).collect();
+    let handles: BTreeSet<&str> = closed.map(|pr| pr.handle.as_str()).collect();
     (!item.has_open_pull_request() && !handles.is_empty()).then(|| json!(handles).to_string())
 }
 
@@ -107,14 +107,17 @@ impl AppState {
         teardowns.map(|((_, number), _)| *number).collect()
     }
 
-    /// Whether the merge is a past one. `None` is a new merge.
+    /// Whether the merge is a past one. `None` is a new merge: it has a pull request that no stored one
+    /// has. A stored one can have more, such as one that counts in another project by now.
     fn known_merge(&self, project_id: i64, number: i64, merge: &str) -> Option<bool> {
         let known = format!(
-            "SELECT past FROM merges WHERE project_id = ?1 AND work_item = ?2
-                AND pull_requests = ?3 AND {OF_ITS_TRACKER}"
+            "SELECT MAX(past) FROM merges WHERE project_id = ?1 AND work_item = ?2
+                AND {OF_ITS_TRACKER} AND NOT EXISTS (
+                    SELECT 1 FROM json_each(?3)
+                    WHERE value NOT IN (SELECT value FROM json_each(pull_requests)))"
         );
-        let known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
-        known.first().copied()
+        let mut known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
+        known.pop().flatten()
     }
 
     fn store_merge(&self, run: &Run, merge: &str, past: bool) -> rusqlite::Result<()> {
@@ -337,7 +340,8 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 .await
                 .map_err(not_read)
                 .ok()
-                .flatten(),
+                .flatten()
+                .map(|item| state.own(id, item)),
             listed => listed,
         };
         let merge = item.as_ref().and_then(merge_of);

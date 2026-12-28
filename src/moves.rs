@@ -46,8 +46,9 @@ pub async fn make(
 impl AppState {
     /// Keeps runs and other moves off the work item until its entry in `moving` goes.
     fn reserve_move(&self, project_id: i64, number: i64) -> Result<(), Failure> {
+        let polls = self.polls.lock().unwrap();
         let planting = self.planting.lock().unwrap();
-        let holds = self.holds();
+        let holds = self.holds(&polls);
         let mut moving = self.moving.lock().unwrap();
         self.check_not_removing(project_id)?;
         let key = (project_id, number);
@@ -84,6 +85,7 @@ async fn carry_out(
     poll::replace(state, project_id, tracker, number, &kept, item.clone());
     let (item, target) = item
         .and_then(|item| {
+            let item = state.own(project_id, item);
             let target = item.target_of(action)?;
             Some((item, target))
         })

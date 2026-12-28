@@ -414,6 +414,22 @@ fn repo_of(board: &Board) -> Repo {
     }
 }
 
+#[tokio::test]
+#[ignore = "live"]
+async fn a_pull_request_link_names_its_repo_by_the_id_that_the_repo_has() {
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let drafts = items.iter().flat_map(|item| &item.pull_requests);
+    let mut drafts = drafts.filter(|pr| pr.status == PullRequestStatus::Draft);
+    let Some(draft) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+
+    let id = repo_of(&board).id().await.unwrap();
+
+    assert!(id.eq_ignore_ascii_case(draft.repository()));
+}
+
 async fn invoke(repo: &Repo, draft: &str, resource: &str, more: &[&str]) -> Result<Value, String> {
     let organization = organization_url(&repo.organization);
     let route = [

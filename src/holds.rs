@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 
+use crate::poll::PollResult;
 use crate::projects::{AppState, Failure, Project, refuse};
+use crate::work_items::{LinkedPullRequest, WorkItem};
 
 /// What one project holds. Tracker URLs are in lowercase here, since both trackers ignore case.
 struct Holder {
@@ -16,11 +18,25 @@ struct Holder {
     runs: BTreeMap<String, BTreeSet<i64>>,
     /// The work items with a worktree, or with a teardown that is not over.
     worktrees: BTreeSet<i64>,
+    /// As `LinkedPullRequest::repository` spells it. `None` while the project does not know it.
+    repository: Option<String>,
+    /// The work items of its last good poll. `None` before the first one, which may list any.
+    listed: Option<BTreeSet<i64>>,
 }
 
 pub struct Holds(Vec<Holder>);
 
 impl Holder {
+    fn lists(&self, number: i64) -> bool {
+        let listed = self.listed.as_ref();
+        listed.is_none_or(|listed| listed.contains(&number))
+    }
+
+    fn has_repository_of(&self, pull_request: &LinkedPullRequest) -> bool {
+        let repository = self.repository.as_ref();
+        repository.is_some_and(|r| r.eq_ignore_ascii_case(pull_request.repository()))
+    }
+
     fn has_run(&self, tracker_url: &str, number: i64) -> bool {
         let runs = self.runs.get(tracker_url);
         runs.is_some_and(|runs| runs.contains(&number))
@@ -69,6 +85,25 @@ impl Holds {
         Err(refuse(StatusCode::CONFLICT, message))
     }
 
+    /// The work item as `project` counts it: without the pull requests in the repositories of the
+    /// other projects that list it.
+    pub fn own(&self, project: i64, item: WorkItem) -> WorkItem {
+        let Some(here) = self.of(project) else {
+            return item;
+        };
+        let number = item.number;
+        // No poll lists a Hidden one, so there it says nothing that the others do not list it.
+        let may_list = |other: &Holder| other.lists(number) || !here.lists(number);
+        item.without_pull_requests(|pull_request| {
+            let is_theirs = |other: &Holder| {
+                other.tracker_url == here.tracker_url
+                    && other.has_repository_of(pull_request)
+                    && may_list(other)
+            };
+            !here.has_repository_of(pull_request) && self.other(project, is_theirs).is_some()
+        })
+    }
+
     /// Whether both read the same tracker, whatever their scopes.
     pub fn share_a_tracker(&self, a: i64, b: i64) -> bool {
         let [a, b] = [a, b].map(|id| self.of(id).map(|holder| &holder.tracker_url));
@@ -77,8 +112,14 @@ impl Holds {
 }
 
 impl AppState {
+    /// Locks polls, so call it with none of the later locks. See `Holds::own`.
+    pub fn own(&self, project: i64, item: WorkItem) -> WorkItem {
+        let polls = self.polls.lock().unwrap();
+        self.holds(&polls).own(project, item)
+    }
+
     /// Locks chores and db, so call it before `moving` is locked.
-    pub fn holds(&self) -> Holds {
+    pub fn holds(&self, polls: &BTreeMap<i64, PollResult>) -> Holds {
         let projects = self.list();
         // Before the worktrees: a run cuts its worktree before it ends, so one of the two shows.
         let unfinished: Vec<(i64, String, i64)> = self.rows(
@@ -101,6 +142,11 @@ impl AppState {
                 tracker_url: project.tracker_url.to_ascii_lowercase(),
                 runs,
                 worktrees,
+                repository: match project.tracker.as_str() {
+                    "github" => Some(project.repo_url),
+                    _ => project.repo_id,
+                },
+                listed: polls.get(&project.id).and_then(PollResult::numbers),
             }
         };
         Holds(projects.into_iter().map(holder).collect())
@@ -110,6 +156,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::{Category, Facts, Format, Owner, PullRequestStatus, derive_shown};
 
     const BOARD: &str = "https://dev.azure.com/acme/farm";
     const OTHER: &str = "https://dev.azure.com/acme/other";
@@ -125,6 +172,88 @@ mod tests {
             tracker_url: tracker_url.into(),
             runs: by_url,
             worktrees: worktrees.iter().copied().collect(),
+            repository: None,
+            listed: None,
+        }
+    }
+
+    #[test]
+    fn a_pull_request_counts_unless_another_project_of_its_repository_lists_the_work_item() {
+        let repo = |name: &str| format!("https://github.com/acme/{name}");
+        let pull_request = |name: &str| LinkedPullRequest {
+            url: format!("{}/pull/1", repo(name)),
+            handle: String::new(),
+            ids: None,
+            status: PullRequestStatus::Published,
+        };
+        let project = |id, url, name: &str, listed: Option<&[i64]>| Holder {
+            repository: Some(repo(name)),
+            listed: listed.map(|numbers| numbers.iter().copied().collect()),
+            ..holder(id, url, &[], &[])
+        };
+        let (all, both, not_web) = (
+            ["api", "web", "tool"],
+            &["api", "tool"][..],
+            &["api", "web", "tool"][..],
+        );
+        for (case, here, other, counted) in [
+            (
+                "both list it",
+                Some(&[7][..]),
+                (BOARD, "Web", Some(&[7][..])),
+                both,
+            ),
+            ("not polled yet", Some(&[7]), (BOARD, "web", None), both),
+            (
+                "areas apart",
+                Some(&[7]),
+                (BOARD, "web", Some(&[8])),
+                not_web,
+            ),
+            // Such as a Hidden one, which no poll lists.
+            (
+                "nobody lists it",
+                Some(&[8]),
+                (BOARD, "web", Some(&[8])),
+                both,
+            ),
+            (
+                "another tracker",
+                Some(&[7]),
+                (OTHER, "web", Some(&[7])),
+                not_web,
+            ),
+            (
+                "the same repo",
+                Some(&[7]),
+                (BOARD, "API", Some(&[7])),
+                not_web,
+            ),
+        ] {
+            let (url, name, listed) = other;
+            let holds = Holds(vec![
+                project(1, BOARD, "api", here),
+                project(2, url, name, listed),
+            ]);
+            let item = derive_shown(Facts {
+                number: 7,
+                title: String::new(),
+                url: String::new(),
+                kind: String::new(),
+                body: String::new(),
+                body_format: Format::Markdown,
+                labels: vec![],
+                assignees: vec![],
+                owner: Owner::Unassigned,
+                category: Category::Proposed,
+                pull_requests: all.map(pull_request).into(),
+                place: None,
+            });
+
+            let own = holds.own(1, item);
+
+            let expected: Vec<_> = counted.iter().map(|name| pull_request(name)).collect();
+            assert_eq!(own.pull_requests, expected, "{case}");
         }
     }
 

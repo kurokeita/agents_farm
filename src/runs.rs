@@ -362,6 +362,7 @@ impl AppState {
     ) -> Result<(Project, Planted), Failure> {
         let number = of.1;
         let planted = self.is_from_the_seed_bag(of);
+        let polls = self.polls.lock().unwrap();
         let mut planting = self.planting.lock().unwrap();
         // With the lock held, since a save can give the project another clone until the run is in there.
         let project = project_to_plant(self, of.0, &start.settings)?;
@@ -374,7 +375,7 @@ impl AppState {
             let message = format!("#{number} already has an unfinished run");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let holds = self.holds();
+        let holds = self.holds(&polls);
         holds.check(of.0, number)?;
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(of.0, *p);
         if self.moving.lock().unwrap().keys().any(is_same) {
@@ -1442,7 +1443,8 @@ async fn start_from_line(
     let project = taken_back.and_then(|()| {
         let project = project_to_plant(&state, of.0, &start.settings)?;
         // Again, for a Plant from before the factory refused a second one in another project.
-        state.holds().check(of.0, of.1)?;
+        let holds = state.holds(&state.polls.lock().unwrap());
+        holds.check(of.0, of.1)?;
         if project.tracker_url == tracker_url {
             return Ok(project);
         }
@@ -1520,7 +1522,10 @@ async fn prepare_run(
         } else {
             tracker.read_one(number, on_board).await
         };
-        let why = match item.map_err(failed)? {
+        let item = item
+            .map_err(failed)?
+            .map(|item| state.own(project.id, item));
+        let why = match item {
             // Only the open pull request of a factory run has its threads read.
             Some(item) if item.can_start(stage) && (!reworks || item.threads.is_some()) => {
                 return Ok(item);

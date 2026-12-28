@@ -15,8 +15,8 @@ use crate::runs::clip;
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Comment, Discussion, Facts, Format, ItemComment,
-    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
+    Action, Category, Comment, Discussion, Facts, Format, ItemComment, LinkedPullRequest, Owner,
+    Place, PullRequestStatus, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
     WorkItem, derive, derive_shown, is_hidden,
 };
 
@@ -185,7 +185,7 @@ impl Repo {
         Ok(threads.filter(|t| !t.thread.comments.is_empty()).collect())
     }
 
-    async fn check(&self) -> Result<(), String> {
+    async fn show(&self) -> Result<Value, String> {
         let args = [
             "repos",
             "show",
@@ -194,7 +194,14 @@ impl Repo {
             "--repository",
             &self.name,
         ];
-        az::<Value>(&self.organization, &args, None).await.map(drop)
+        az(&self.organization, &args, None).await
+    }
+
+    /// As the link of a pull request names it.
+    pub async fn id(&self) -> Result<String, String> {
+        let shown = self.show().await?;
+        let id = shown["id"].as_str().map(String::from);
+        id.ok_or_else(|| "unexpected az output: a repo without an id".into())
     }
 
     /// The thread is closed, so a policy on open comments does not hold the pull request up. An inner
@@ -497,7 +504,7 @@ impl Board {
             return Ok(None);
         };
         let open = item.open_pull_request(|id| id == number.to_string());
-        let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
+        let Some((project, repository)) = open.and_then(|pr| pr.ids.as_ref()) else {
             return Ok(None);
         };
         let threads: List<CommentThread> =
@@ -701,33 +708,24 @@ impl Board {
                 .into_iter()
                 .collect(),
             category,
-            open_pull_requests: pull_requests
-                .iter()
-                .filter_map(|(repository, id)| {
-                    Some(OpenPullRequest {
-                        is_draft: *evidence.drafts.get(id)?,
-                        handle: id.to_string(),
-                        repository: Some(repository.clone()),
-                    })
-                })
-                .collect(),
-            closed_pull_requests: pull_requests
-                .iter()
-                .filter(|(_, id)| !evidence.drafts.contains_key(id))
-                .map(|(_, id)| ClosedPullRequest {
-                    handle: id.to_string(),
-                    merged: None,
-                })
-                .collect(),
             pull_requests: pull_requests
-                .iter()
+                .into_iter()
                 .map(|((project, name), id)| {
                     let repo = Repo {
                         organization: self.organization.clone(),
                         project: project.clone(),
                         name: name.clone(),
                     };
-                    format!("{}/pullrequest/{id}", repo.url())
+                    LinkedPullRequest {
+                        url: format!("{}/pullrequest/{id}", repo.url()),
+                        handle: id.to_string(),
+                        ids: Some((project, name)),
+                        status: match evidence.drafts.get(&id) {
+                            Some(true) => PullRequestStatus::Draft,
+                            Some(false) => PullRequestStatus::Published,
+                            None => PullRequestStatus::Closed { merged: None },
+                        },
+                    }
                 })
                 .collect(),
             place: Some(Place {
@@ -1019,7 +1017,7 @@ impl Board {
 /// Two read calls, one against the tracker scope and one against the repo, as a warning to show.
 pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
     let scope = board.in_scope(&[]);
-    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.check());
+    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.show());
     let tracker = tracker
         .err()
         .map(|e| format!("Auth check failed for the tracker scope: {e}"));

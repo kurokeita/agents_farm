@@ -21,8 +21,9 @@ use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Discussion, Facts, ItemComment, Owner, Related, Thread, WorkItem, derive, derive_shown,
-    from_issue, from_pages, issue_comments, plot_holders, related_issues, review_threads,
+    Discussion, Facts, ItemComment, Owner, PullRequestStatus, Related, Thread, WorkItem, derive,
+    derive_shown, from_issue, from_pages, issue_comments, plot_holders, related_issues,
+    review_threads,
 };
 
 #[cfg(test)]
@@ -40,7 +41,9 @@ pub enum Status {
 }
 
 /// The latest poll of one project. Only its plots are stored. Any status but `Ok` is the stale mark.
-/// The work items hold tracker facts alone: `with_runs` puts the factory's runs on top.
+/// The work items hold tracker facts alone, with every linked pull request, since `replace` passes
+/// them on to other projects. `Holds::own` leaves out those of others, and `with_runs` puts the
+/// factory's runs on top.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PollResult {
@@ -75,6 +78,12 @@ struct ListedWorktree {
 impl PollResult {
     pub fn has_plot(&self, number: i64) -> bool {
         self.plots.contains(&Some(number))
+    }
+
+    /// Of every work item that the last good poll listed. `None` before that one.
+    pub fn numbers(&self) -> Option<BTreeSet<i64>> {
+        let items = self.work_items.as_ref()?.iter();
+        Some(items.map(|item| item.number).collect())
     }
 
     fn waiting(tracker: Tracker, plots: Plots) -> PollResult {
@@ -132,7 +141,7 @@ fn with_runs(state: &AppState, holds: &Holds, id: i64, items: Vec<WorkItem>) -> 
         .map(|item| {
             let pending = planting.get(&(id, item.number)).map(|p| p.state);
             let active = runs.get(&item.number).copied();
-            item.with_run(pending, active)
+            holds.own(id, item).with_run(pending, active)
         })
         .collect()
 }
@@ -148,6 +157,7 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
         while let Some(tracker) = state.tracker(id) {
             let replaced = begin(&state, id);
             let begun = state.begun_runs(id);
+            state.learn_repository(id).await;
             let result = match tracker.read_all(&kept(&state, id)).await {
                 Ok(mut items) => {
                     let read = read_threads(&state, id, &tracker, &mut items).await;
@@ -212,7 +222,7 @@ fn store_plots(state: &AppState, id: i64, plots: &[Option<i64>]) {
 
 /// Of every project, since a work item that one of them holds has no plot in the others.
 pub fn settle_all(state: &AppState, polls: &mut BTreeMap<i64, PollResult>) {
-    let holds = state.holds();
+    let holds = state.holds(polls);
     for (id, poll) in polls {
         settle_plots(state, &holds, *id, poll);
     }
@@ -280,8 +290,8 @@ pub fn taken_by(state: &AppState, id: i64, number: i64) -> Option<String> {
     last_read(state, id, number)?.taken_by()
 }
 
-/// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker
-/// has them. `None` after a failed one.
+/// The tracker of the latest poll with those work items of `numbers` that it lists, as the project
+/// counts them. `None` after a failed one.
 pub fn latest(
     state: &AppState,
     id: i64,
@@ -291,8 +301,9 @@ pub fn latest(
     let poll = polls.get(&id).filter(|p| p.status == Status::Ok)?;
     let items = poll.work_items.as_ref()?.iter();
     let wanted = items.filter(|item| numbers.contains(&item.number));
-    let items = wanted.map(|item| (item.number, item.clone())).collect();
-    Some((poll.tracker.clone(), items))
+    let holds = state.holds(&polls);
+    let items = wanted.map(|item| (item.number, holds.own(id, item.clone())));
+    Some((poll.tracker.clone(), items.collect()))
 }
 
 /// The work items on a plot, with an unfinished run or with a worktree, which an Azure DevOps poll
@@ -316,9 +327,9 @@ pub fn refresh(state: &AppState, id: i64) {
     let _ = state.changes.send(());
 }
 
-/// Swaps in fresh facts of one work item, from a read with `kept`. `None` is Hidden. The caller
-/// refreshes. The other projects that list it get the facts too, so that it is in the right state
-/// there once it is let go.
+/// Swaps in fresh facts of one work item, from a read with `kept`, and before `Holds::own`. `None`
+/// is Hidden. The caller refreshes. The other projects that list it get the facts too, so that it is
+/// in the right state there once it is let go.
 pub fn replace(
     state: &AppState,
     id: i64,
@@ -399,12 +410,14 @@ pub async fn read_one(
 
 /// As the last good poll had it, also after a failed one. `None` while another project holds it.
 pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
-    if state.holds().elsewhere(id, number).is_some() {
+    let polls = state.polls.lock().unwrap();
+    let holds = state.holds(&polls);
+    if holds.elsewhere(id, number).is_some() {
         return None;
     }
-    let polls = state.polls.lock().unwrap();
     let mut items = polls.get(&id)?.work_items.as_ref()?.iter();
-    items.find(|item| item.number == number).cloned()
+    let item = items.find(|item| item.number == number).cloned();
+    item.map(|item| holds.own(id, item))
 }
 
 pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {
@@ -646,9 +659,10 @@ impl Tracker {
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
         for pull_request in item.closed_pull_requests() {
-            merges.push(match self {
-                Tracker::GitHub(_) => pull_request.merged.clone(),
-                Tracker::AzureDevOps(board) => board.merged(&pull_request.handle).await?,
+            merges.push(match (self, &pull_request.status) {
+                (Tracker::AzureDevOps(board), _) => board.merged(&pull_request.handle).await?,
+                (_, PullRequestStatus::Closed { merged }) => merged.clone(),
+                _ => None,
             });
         }
         Ok(merges)
