@@ -9542,6 +9542,35 @@ async fn a_restart_ends_the_teardown_script_that_was_under_way() {
 }
 
 #[tokio::test]
+async fn a_restart_that_ends_a_clicked_plain_teardown_says_so() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    farm.silence_the_remote();
+    assert_eq!(farm.tear_down().await.0, 200);
+    wait_for(|| !farm.pids_of_fetches().is_empty()).await;
+
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+    drop(Sleepers(farm.pids_of_fetches()));
+    let notice = farm.teardown_notice().await;
+    assert!(
+        notice["body"].as_str().unwrap().contains("restarted"),
+        "{notice}"
+    );
+    assert!(farm.worktree().exists());
+
+    let speaks = ["config", "--unset", "remote.origin.uploadpack"];
+    git(farm.clone.path(), &speaks);
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+    let is_asked = || -> bool {
+        let asked = "SELECT teardown_asked FROM runs";
+        farm.db().query_row(asked, [], |r| r.get(0)).unwrap()
+    };
+    wait_for(|| !is_asked()).await;
+}
+
+#[tokio::test]
 async fn a_run_after_a_failed_teardown_sets_its_worktree_up_again() {
     let farm = TriageFarm::stopped().await;
     let entries = json!({
