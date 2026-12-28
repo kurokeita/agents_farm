@@ -716,7 +716,7 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 | Send back to the bag | A Working item, or a Needs-info item the tracker reports in progress, with no open pull request | Removes the ready tags. For an item the tracker reports in progress it also moves an Azure DevOps item to its first Proposed category state, or unassigns the dev on GitHub. |
 
 - The menu shows only the actions that apply to the work item. While tracker writes are off it shows them disabled and says why.
-- These actions see only the pull requests that the project counts. So Publish and Un-publish never change one of another project. See Holding.
+- These actions see only the pull requests that the project counts. So Publish and Un-publish never change one that belongs to another project, and their confirms say so. See Holding.
 - If a publish or un-publish call fails, the work item returns to where it was with the error, and the pull requests already changed stay changed. The host reads the work item again after a failure too, so one that was partly un-published shows as Drafted.
 - A work item with an unfinished run refuses these actions and the triage tag actions, a paused or waiting run included.
 - On Azure DevOps, Send back to the bag changes only the state. The assignee stays, and the confirm says so. A kind without a Proposed state gives an error.
@@ -1589,7 +1589,10 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - Teardown is due when every pull request that the project counts for a work item with a factory worktree is merged. See Holding for which ones count and Backend for how the host detects it.
 - A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
-- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work. For that, the start of a working run stores every linked pull request that is merged by then, also one that only another project counts. A merge is new only when it has a pull request that is not stored as merged yet. So an old one stays old when a link is removed, or when the project counts more or fewer pull requests than before because another project was added, changed or removed. A pull request that was only closed when the later run began, and is merged after it, counts for that run.
+- A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge does not end new work, except after a start beside an open pull request. See below.
+- For that, the start of a working run stores every linked pull request that is merged by then, also one that only another project counts. It does so only while the project counts no open pull request of the work item. When the host cannot read which of the closed ones are merged, which can happen on Azure DevOps, it stores them all.
+- A merge is new only when it has a pull request that is not stored as merged yet. So a stored one stays old when a link is removed, or when the project counts more or fewer pull requests than before because another project was added, changed or removed. A pull request that was only closed when the later run began, and is merged after it, counts for that run, unless that read failed.
+- **A run that starts beside an open pull request**, as every rework run does, stores no merge. No merge is due while the project counts the open one. The project can stop counting it, because its link is removed or because another project takes it over. If every pull request that is left is merged, that ends the worktree, also when they were merged before the run, unless the start of an earlier run stored them. The check for unsaved work below still comes first.
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
 - An untracked file is uncommitted work. A file that git ignores is not.
 - A git worktree inside the factory worktree, which an agent can make for itself, counts as uncommitted work, whatever it holds. Git would delete it with the outer one.
@@ -1820,7 +1823,7 @@ The SQLite file holds:
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
-- Raised teardown-due events: for each work item, the pull requests whose merge was seen, and whether a later run has started since.
+- For each work item, the merged pull requests that a teardown was due for or that a run start stored, and whether a run start stored them, which makes them old. See Teardown.
 
 The SQLite file never holds:
 
