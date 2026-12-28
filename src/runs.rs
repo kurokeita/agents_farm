@@ -1314,11 +1314,6 @@ async fn cut_worktree(
 ) -> Result<(), String> {
     ignore_worktrees(clone_path).await?;
     let path = worktree.to_string_lossy();
-    if worktree.exists() {
-        tokio::fs::remove_dir_all(worktree)
-            .await
-            .map_err(|e| format!("could not remove the old worktree: {e}"))?;
-    }
     // Git may still have the old worktree on record. `add --force` would pass over that, but over
     // its refusal to check out one branch in two worktrees as well.
     let _ = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await;
@@ -1617,6 +1612,12 @@ async fn prepare_run(
                 }
                 None => false,
             };
+            // Of an earlier triage. Before the cut is stored: a restart deletes the folder of a cut.
+            if worktree.exists() {
+                tokio::fs::remove_dir_all(&worktree)
+                    .await
+                    .map_err(|e| failed(format!("could not remove the old worktree: {e}")))?;
+            }
             begun.cut = Some(Cut {
                 clone_path: clone_path.clone(),
                 branch: branch.filter(|_| !branch_exists).map(String::from),

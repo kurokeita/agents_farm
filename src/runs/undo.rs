@@ -109,6 +109,13 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
     if begun.cut.is_some() {
         let _ = timeout(state.grace, end_leftover_git(&worktree)).await;
+        // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
+        // folder was there when the start stored its cut, so this one holds no work.
+        if worktree.exists()
+            && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
+        {
+            eprintln!("could not delete {}: {e}", worktree.display());
+        }
     }
     take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;

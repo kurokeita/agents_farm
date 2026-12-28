@@ -10985,6 +10985,57 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
 }
 
 #[tokio::test]
+async fn a_cut_off_checkout_that_git_has_forgotten_is_deleted_and_starts_afresh() {
+    let (farm, pids) = TriageFarm::cut_off_in_its_checkout("work", "exec sleep 60").await;
+    let gits = Sleepers(pids);
+    for pid in &gits.0 {
+        let kill = ["-KILL", &pid.to_string()];
+        let _ = Command::new("kill").args(kill).status();
+    }
+    wait_for(|| !gits.0.iter().any(is_alive)).await;
+    // As a git that is killed while it deletes: it drops the record first.
+    let left = farm.worktree().join("left");
+    std::fs::write(&left, "").unwrap();
+    std::fs::remove_dir_all(farm.clone.path().join(".git/worktrees")).unwrap();
+    assert_eq!(farm.worktrees(), 0);
+
+    let farm = farm.restarted(in_line("work", &[], &START_WRITES));
+
+    farm.until_run_is_at("running", "verify").await;
+    farm.inbox_of(0).await;
+    assert!(!left.exists());
+    assert_eq!(farm.worktrees(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_never_deletes_a_worktree_that_the_cut_off_start_did_not_make() {
+    let farm = TriageFarm::stopped().await;
+    let head = farm.head();
+    let notes = farm.worktree().join("notes.md");
+    std::fs::write(&notes, "mine").unwrap();
+    let live = json!({"until": "/never"});
+    let scenario = triage_scenario(facts(&["ready-for-agent"], &[]), &START_WRITES, live);
+    farm.host.script(&scenario);
+    let is_free = |poll: &Value| item(poll, TRIAGED).is_some_and(|w| w["state"] != "in-progress");
+    poll_until(&farm.host, is_free).await;
+    let writes = farm.host.tracker_writes().len();
+    farm.host.hang_after("gh", "--add-assignee");
+    let settings = run_settings();
+    tokio::select! {
+        answer = farm.start_run("work", &settings) => panic!("{answer:?}"),
+        () = wait_for(|| farm.host.tracker_writes().len() > writes) => {}
+    }
+
+    let farm = farm.restarted(scenario);
+
+    farm.until_run_is_at("running", "verify").await;
+    farm.inbox_of(0).await;
+    assert_eq!(farm.host.tracker_writes()[0], RELEASE, "it was taken back");
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+    assert_eq!(farm.head(), head);
+}
+
+#[tokio::test]
 async fn a_restart_never_deletes_a_branch_that_the_cut_off_start_did_not_make() {
     let mut farm = TriageFarm::waits_to("work").await;
     let clone = farm.clone.path();
