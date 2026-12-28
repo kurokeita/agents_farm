@@ -1,5 +1,11 @@
 import { Button } from "@base-ui/react/button";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+	useEffect,
+	useEffectEvent,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { SendButton } from "./CommandButton";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
@@ -33,6 +39,14 @@ window.addEventListener(
 	},
 	true,
 );
+
+// The inbox takes 360 px, and a farm under 386 px needs the phone rules, which go by the window.
+const NARROW = "(width < 750px)";
+function onNarrowChange(changed: () => void) {
+	const query = matchMedia(NARROW);
+	query.addEventListener("change", changed);
+	return () => query.removeEventListener("change", changed);
+}
 
 function RefreshProject({ project, poll }: { project: number; poll?: Poll }) {
 	const [error, setError] = useState<string>();
@@ -113,8 +127,16 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
-	const [inboxPinned, pinInbox] = useRemembered("inboxPinned");
+	const [pinRemembered, pinInbox] = useRemembered("inboxPinned");
+	const narrow = useSyncExternalStore(
+		onNarrowChange,
+		() => matchMedia(NARROW).matches,
+	);
+	const inboxPinned = pinRemembered && !narrow;
 	const [pinnedClosed, setPinnedClosed] = useState(false);
+	// The window can cross the width with the inbox open over the farm, or closed beside it.
+	if (inboxPinned && panel === "inbox") setPanel(null);
+	if (narrow && pinnedClosed) setPinnedClosed(false);
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
 	const tabTitlePrefix = useFarm((s) => s.tabTitlePrefix);
@@ -215,11 +237,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<main ref={main} className="farm">
 				<InboxPanel
 					open={shownPanel === "inbox"}
-					pinned={pinnedInboxOpen}
+					beside={pinnedInboxOpen}
+					pinned={pinRemembered}
 					onPin={(pinned) => {
 						pinInbox(pinned);
 						// Unpinned, it stays open over the farm.
-						setPanel(pinned ? null : "inbox");
+						setPanel("inbox");
 					}}
 					entries={inbox}
 					container={main}

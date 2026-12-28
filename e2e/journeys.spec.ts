@@ -104,6 +104,49 @@ test("the dev refreshes the project on a phone, by keyboard, ahead of its next p
 	await expect(toolbarButton(page, "Inbox (1)")).toBeInViewport({ ratio: 1 });
 });
 
+test("a pinned inbox leaves a narrow window to the farm and is beside it again in a wide one", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	const resize = (width: number) =>
+		page.setViewportSize({ width, height: 740 });
+	await resize(1280);
+	await page.goto(farm.host.base);
+	const beside = page.getByRole("complementary", { name: "Inbox" });
+	const over = page.getByRole("dialog", { name: "Inbox" });
+	const inbox = toolbarButton(page, "Inbox (0)");
+	await inbox.click();
+	await over.getByRole("button", { name: "Pin" }).click();
+	await expect(beside).toBeVisible();
+
+	const farmAt = (x: number, width: number) =>
+		expect
+			.poll(() => page.getByRole("main").boundingBox())
+			.toMatchObject({ x, width });
+	await resize(749);
+	await farmAt(0, 749);
+	await resize(360);
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	expect(await pane.boundingBox()).toMatchObject({ x: 0, width: 360 });
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await farmAt(0, 360);
+	await inbox.click();
+	await expect(over.getByRole("button", { name: "Unpin" })).toBeVisible();
+
+	await resize(750);
+	await expect(beside).toBeVisible();
+	await farmAt(360, 390);
+	await beside.getByRole("button", { name: "Close the inbox" }).click();
+	await expect(beside).toBeHidden();
+	await expect(over).toBeHidden();
+	await inbox.click();
+	await expect(beside).toBeVisible();
+});
+
 test("the dev plants a seed for triage and reads its live transcript", async ({
 	page,
 }) => {
