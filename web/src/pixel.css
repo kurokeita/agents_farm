@@ -383,6 +383,17 @@ textarea.pixel-input {
 	display: grid;
 }
 
+@media (max-width: 480px) {
+	.path-row:has(> .tick) {
+		flex-wrap: wrap;
+	}
+
+	.path-row > .tick {
+		flex-basis: 100%;
+		order: 1;
+	}
+}
+
 .folder-list ul {
 	max-height: 40vh;
 	margin: 0;
