@@ -73,22 +73,42 @@ impl Holds {
         others.find(|h| is_wanted(h))
     }
 
-    /// The project that a pull request belongs to when that is not `here`: the one of its repository
-    /// that lists the work item.
+    /// The projects that a pull request can belong to when that is not `here`: those of its repository
+    /// that list the work item.
+    fn owners_besides(
+        &self,
+        here: &Holder,
+        number: i64,
+        pull_request: &LinkedPullRequest,
+    ) -> impl Iterator<Item = &Holder> {
+        self.0.iter().filter(move |other| {
+            other.project != here.project
+                && !here.has_repository_of(pull_request)
+                && other.tracker_url == here.tracker_url
+                && other.has_repository_of(pull_request)
+                // No poll lists a Hidden one, so there it says nothing that `other` does not.
+                && (other.lists(number) || !here.lists(number))
+        })
+    }
+
     fn owner_besides(
         &self,
         here: &Holder,
         number: i64,
         pull_request: &LinkedPullRequest,
     ) -> Option<&Holder> {
-        if here.has_repository_of(pull_request) {
-            return None;
-        }
-        self.other(here.project, |other| {
-            other.tracker_url == here.tracker_url
-                && other.has_repository_of(pull_request)
-                // No poll lists a Hidden one, so there it says nothing that `other` does not.
-                && (other.lists(number) || !here.lists(number))
+        self.owners_besides(here, number, pull_request).next()
+    }
+
+    /// Whether `own` leaves out a pull request that can count here after all: no project that it can
+    /// belong to has had a good poll, so nobody knows yet whether one lists the work item.
+    pub fn is_own_a_guess(&self, project: i64, number: i64) -> bool {
+        let Some(here) = self.of(project) else {
+            return false;
+        };
+        here.linked(number).iter().any(|pr| {
+            let mut owners = self.owners_besides(here, number, pr).peekable();
+            owners.peek().is_some() && owners.all(|owner| owner.listed.is_none())
         })
     }
 
@@ -424,6 +444,35 @@ mod tests {
 
             let expected: Vec<_> = counted.iter().map(|name| pull_request(name)).collect();
             assert_eq!(own.pull_requests, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn what_a_project_counts_is_a_guess_until_a_project_that_can_own_a_pull_request_was_polled() {
+        let (none, seven, eight) = (None, Some(&[7][..]), Some(&[8][..]));
+        for (case, here, others, is_guess) in [
+            ("not polled yet", seven, &[("web", none)][..], true),
+            ("listed there", seven, &[("web", seven)], false),
+            ("areas apart", seven, &[("web", eight)], false),
+            ("one of two", seven, &[("web", none), ("web", seven)], false),
+            ("neither yet", seven, &[("web", none), ("web", eight)], true),
+            ("no linked one", seven, &[("tool", none)], false),
+            ("the same repo", seven, &[("api", none)], false),
+            ("a Hidden one", eight, &[("web", none)], false),
+            ("alone", seven, &[], false),
+        ] {
+            let linked = || ["api", "web"].map(pull_request).to_vec();
+            let project = |id, name: &str, listed: Option<&[i64]>| Holder {
+                repository: Some(repo(name)),
+                listed: listed.map(|numbers| numbers.iter().map(|n| (*n, linked())).collect()),
+                ..holder(id, BOARD, &[], &[])
+            };
+            let others = (2..).zip(others);
+            let others = others.map(|(id, (name, listed))| project(id, name, *listed));
+            let mut holds = Holds(vec![project(1, "api", here)]);
+            holds.0.extend(others);
+
+            assert_eq!(holds.is_own_a_guess(1, 7), is_guess, "{case}");
         }
     }
 
