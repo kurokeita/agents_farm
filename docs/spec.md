@@ -90,6 +90,8 @@ The project dialog adds and edits a project. See Farm view for its layout.
 - A project polls every kind. There is no kind setting.
 - The tracker scope and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
 - A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run.
+- The clone path is the exception. The save refuses another one while the project has a factory worktree in the present clone, or a run on its way to cut one. The error names the work items, and nothing is saved. The dev tears the worktrees down first.
+- A run stores no clone path of its own: it always uses the project's present one. So the dev can move a clone together with its worktrees: move the folder, run `git worktree repair` in it with the path of each worktree, and save the new clone path. The factory then finds the worktrees in the new place.
 
 ### The auth check at setup
 
@@ -181,7 +183,7 @@ After removal:
 ### What removal leaves alone
 
 - **The tracker.** Removal makes no tracker write of any kind. Assignments, tags, draft pull requests and comments stay as they are. Removal needs no tracker access, so it works on a project whose auth check fails.
-- **The clone** and its local branches.
+- **The clone**, its local branches and the ignore rule in its exclude file. See Backend.
 - **The Claude CLI's own session store.**
 
 ### Adding a removed project again
@@ -1424,6 +1426,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Its prompt carries the previous stage's summary, the failure or block summary, and the dev's optional note or new prompt.
 - See Agent runner for feedback sent to a paused run.
 - Uncommitted changes in the worktree stay for the new agent to judge.
+- When the worktree is gone, or a plain folder is in its place, no agent starts and the run pauses again with a Notice that names the folder. In a plain folder inside the clone, git would act on the clone itself.
 - One exception to the fresh agent: when the agent ended by itself with a Question open or lost, Retry stage resumes that agent's session with a short "continue" message, so the agent asks again with its context intact. The agent had not failed, it was only waiting.
 
 **Unverified:** that a resumed agent reliably asks a typed question again; it did in one run on CLI 2.1.357 with a small model.
@@ -1471,7 +1474,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
 - **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
-- **A copied, moved or older data folder:** the host kills nothing at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens.
+- **A copied, moved or older data folder:** the host kills nothing at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. Give the projects of a copy other clones before you start a run there.
 - **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent. In Review it starts only the reviewers that were not done.
 - **A stage that finished while the factory was down:** a valid outcome file is accepted, so the stage is not rerun. The run still comes up paused before the next stage, and Continue starts that stage. Continue is offered nowhere else: a run the dev paused takes Resume, and every other paused run takes Retry stage.
 - **A last stage that finished while the factory was down:** there is no next stage to continue with, so the run finishes with its usual Notice.
@@ -1483,6 +1486,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A run that had already started takes its place at once. A waiting Plant does so after a good poll of its project, since a start before the network is up would fail and end it. The Plants keep their order: they wait until each project that has one was polled once, and only those of a project whose poll failed come later. The dev can un-plant all that time.
 - **A Plant that was cut off in the middle of its start,** whether it had to wait for a farmhand or got one at once: the host stores every Plant as waiting before its first write, so the restart finds it in the waiting line. When its turn comes, the host first takes back what that start left, and then starts it afresh. It takes back the worktree, the branch if the start made it, the claim, the removed ready tags and the Azure DevOps state, on the tracker that the run was planted on. An un-plant takes back the same. When the tracker refuses, the "not started" Notice says so, and an un-plant answers with the error and leaves the run waiting.
 - **A limit of that:** a `gh` or `az` call can outlive a factory that was killed. When its write reaches the tracker only after the host took the start back, that write stays.
+- **A clone path that changed since the cut-off start:** the host takes the worktree and the branch back in the clone where the start made them, since a branch of that name in another clone can hold work. When the dev moved that clone, both stay in it. A new working run then refuses to start and names the folder, and the dev removes it by hand.
 - **A clicked Tear down that waited for a farmhand:** the restart drops it and deletes nothing. The teardown Notice says that it was dropped and offers Tear down.
 - **A merge first seen after a restart:** the clean teardown still runs unasked. So does an unasked teardown that waited for a farmhand at the restart.
 - What the factory stores to make this possible is in Backend.
@@ -1490,6 +1494,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Worktree setup
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
+- Every worktree is in the project's clone, under `.claude/worktrees`. See Backend for its name and for how git comes to ignore it.
 - See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
 - The host runs a setup script itself, with no agent, before Verify.
@@ -1527,6 +1532,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge never ends new work. A pull request that was only closed when the later run began, and is merged after it, counts for that run.
 - Before any script or skill runs, the host checks the worktree itself: nothing uncommitted, and no commit missing from the remote.
 - An untracked file is uncommitted work. A file that git ignores is not.
+- A git worktree inside the factory worktree, which an agent can make for itself, counts as uncommitted work, whatever it holds. Git would delete it with the outer one.
+- Any other file or git repository in `.claude/worktrees` of the factory worktree counts as uncommitted work too, although git ignores it: the factory wrote that ignore rule itself. An empty folder there counts as nothing.
 - A commit is on the remote when the remote's default branch, the run's own remote branch or a merged pull request holds it. The last one covers a squash merge that deleted the remote branch: the host compares with the last commit of the pull request. A commit made after that one is missing from the remote.
 - A submodule's local branches and stashes go with the worktree, so a commit there that none of the submodule's remote branches holds counts as missing too. This also covers a submodule that is no longer checked out, since git keeps its repository with the worktree.
 - The host looks for uncommitted work last, after its calls to the remote, in the worktree and in each submodule. Git settings that hide untracked files or submodule changes do not count.
@@ -1553,7 +1560,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Pause and Stop both end a teardown under way. The Notice then says that the dev stopped it.
 - See Commands and consent for what the factory never does.
 - **Port check:** Plain teardown stops nothing, which is why the port check exists. See Pipeline for the running app at teardown and the port check after it.
-- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself, not even once a merge comes in after a script or skill that failed or that the dev stopped. Git can forget a worktree that it could not delete in full. The dev's next click then deletes the folder that is left, and the local branch stays.
+- **Teardown fails** (the script or skill errors, or plain removal fails): the teardown Notice shows the error, and its Tear down action tries again. Nothing retries by itself, not even once a merge comes in after a script or skill that failed or that the dev stopped. Git can forget a worktree that it could not delete in full. The dev's next click then deletes the folder that is left, and the local branch stays. The project's own script or skill does not run there, since git in that folder would act on the clone.
 - **The folder is still there after a script or skill that ended well:** the teardown Notice says so. The host deletes nothing.
 - **The folder is gone after a script or skill that failed:** no Notice, since there is nothing left to tear down. The outcome stays in the stage's transcript.
 - **A restart ends a teardown under way:** at startup the host kills a teardown script or agent that is left over, by the kill rule in Agent runner. It raises the teardown Notice when the folder is still there, merged or not.
@@ -1724,7 +1731,7 @@ The backend is one Rust process, the host. It keeps durable state in one SQLite 
 - The data folder defaults to a folder under the home directory.
 - The data folder holds the SQLite file and the run files.
 - One factory runs on a data folder at a time. It holds a lock on a file in the folder, and a second one says so and ends before it opens the SQLite file. On a file system without locks the factory prints that and goes on.
-- Nothing the factory stores lands in a project's clone or in a worktree. Git's own record of a worktree, inside the clone's `.git`, is the one exception.
+- Nothing the factory stores lands in a project's clone or in a worktree, with three exceptions in the clone: the factory worktrees, git's own record of each, and one ignore rule in the clone's exclude file. See Factory worktrees below.
 
 ### What the SQLite file stores
 
@@ -1745,9 +1752,10 @@ The SQLite file holds:
 - Hide others' items, as one row for the whole factory.
 - The farmhand limit, as one row for the whole factory.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
-- With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the project and the work item number. See Pipeline.
+- With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the clone, the factory id, the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry, and the rows and instructions of a rework run. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
 - The path of the data folder at the last start. See Run lifecycle.
+- The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed.
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
@@ -1770,12 +1778,21 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Each run has one folder: `runs/<run id>`.
 - Each agent has one stream log and one outcome file in its run's folder: `agent-<agent id>.jsonl` and `agent-<agent id>.outcome.json`. The outcome file is one JSON object with `status` and `summary`, and `pullRequest` for Draft PR. An agent that may write files leaves its report in `agent-<agent id>.report.json`, with the same shape.
 - A setup or teardown script is stored as an agent with no session of its own: its process id and start time are in the same place, and it has the same files. What it prints goes to `agent-<agent id>.output.log`, and its stream log stays empty.
-- Factory worktrees live in the data folder too, under `worktrees`. A triage run's is `triage-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. A working run's is `work-<project id>-<owner>_<repo>-<work item number>`, on the run's new branch from there.
 - See Agent runner for what the host writes to the stream log.
 - The report file path that the host gives an agent points into the run's folder, outside the worktree.
 - The clip of a run is kept as a run file. The detail pane plays it from there. The outcome file of its Final browser check holds `clip`, the path inside the run's folder, or `clipFailed`, why there is none.
 - The route of a clip is `GET /api/agents/{agent}/clip`. It checks the path again, serves no other file and answers 404 without a clip. It answers a range request with only that part, so the player can jump.
 - Run files outlive the teardown of the worktree.
+
+### Factory worktrees
+
+- Factory worktrees live in the project's clone, at `<clone>/.claude/worktrees/<name>`. The place is the same for every project, and there is no setting for it. When the clone path goes through a symlink, `<clone>` is its real path, since git records a worktree under that one.
+- A triage run's name is `triage-<factory id>-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. The name for a working run and its rework runs is `work-<factory id>-<project id>-<owner>_<repo>-<work item number>`, on the run's own branch.
+- The dev's own worktrees and those of another factory can be in the same folder. The host lists, reuses, counts and tears down only the folders whose name carries its own factory id. So two factories can share a clone, also when both hold the project under the same project id. See Run lifecycle for a copied data folder.
+- Before the host cuts a worktree, it makes git ignore `.claude/worktrees/`, so `git status` in the clone shows no factory worktree. The rule goes into the clone's local exclude file, `info/exclude`, so no tracked file changes and nothing is committed. Git names the file, which for a clone that is itself a linked worktree is in the main repository.
+- The host writes the rule once. An exclude file that already has a line for `.claude` or `.claude/worktrees` stays as it is. When the file cannot be written, the run does not start, and the error names the file.
+
+**Unverified:** that an agent in a worktree inside the clone does not also load the `CLAUDE.md` of the clone through the parent folders. The Claude Code docs say that it loads from the worktree, and say nothing about the parents.
 
 ### Event stream
 
@@ -1808,7 +1825,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - A run in the snapshot carries `port`: the port of its app, or null when its worktree has no setup entry or is gone.
 - Run setup again is `POST /api/runs/{id}/setup`. It answers 409 when the action does not apply.
 - Tear down is `POST /api/projects/{id}/work-items/{number}/teardown`. It returns once the teardown has started or waits for a farmhand. It answers 404 for a work item with no factory worktree, and 409 while a run or another setup or teardown is on its way.
-- The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
+- The confirm reads `GET /api/projects/{id}/work-items/{number}/unsaved`: `uncommitted`, the lines of `git status`, one for each file or git repository that git ignores in `.claude/worktrees`, and one for each git worktree inside this one; `lost`, the commits that go with the worktree; and `commits`, those missing from the remote that a local branch keeps. It answers 502 when the host cannot check.
 - A poll in the snapshot carries `worktrees`: every work item with a factory worktree or a teardown that is not over, keyed by its number, each with `tearingDown`, and with `waiting` while that teardown waits for a farmhand. It is known before the first poll returns.
 - Delete transcripts is `POST /api/projects/{id}/work-items/{number}/delete-transcripts`. It answers 409 while a run, a repeated setup or a teardown of the work item is not over. Its confirm reads `GET /api/projects/{id}/work-items/{number}/transcripts`: `runs`, how many runs still have a stream log or a clip, and `bytes`, the size of those files.
 - The Fix dialog reads its rows from `GET /api/projects/{id}/work-items/{number}/rework`. `findings` are the parked ones, each with its `run`, its `number` in the Judge's list, its score and verdict, and as `reason` why it was not fixed. `threads` are the unresolved review threads of the last good poll, each with its `id`, `url`, `file`, `line`, `comments` and `addressed`. It answers 404 for a work item that the poll does not list.
@@ -2459,6 +2476,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | The exact command patterns of the deny list on each tracker. | Commands and consent |
 | A stage prompt reliably makes an agent read the ticked instruction files. | Pipeline |
 | The CLI prunes its sessions after 30 days by default. | Run lifecycle |
+| An agent in a worktree inside the clone does not also load the `CLAUDE.md` of the clone. | Backend |
 
 ### Processes and git
 

@@ -330,7 +330,7 @@ impl AppState {
     async fn fixed_rows(&self, project_id: i64, number: i64) -> BTreeSet<Row> {
         let reworks = format!(
             "SELECT id, rework, COALESCE(branch, ''),
-                COALESCE(clone_path, (SELECT clone_path FROM projects WHERE id = ?1))
+                (SELECT clone_path FROM projects WHERE id = ?1)
              FROM runs WHERE project_id = ?1 AND work_item = ?2
                 AND rework IS NOT NULL AND {OF_ITS_TRACKER}"
         );

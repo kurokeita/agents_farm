@@ -3059,7 +3059,8 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
         wait_for(|| farm.host.calls("stdin").len() == 1).await;
         let agent = &farm.host.calls("claude")[0];
         let worktree = Path::new(agent["cwd"].as_str().unwrap());
-        assert!(worktree.starts_with(farm.data.path().canonicalize().unwrap()));
+        let clone = farm.clone.path().canonicalize().unwrap();
+        assert!(worktree.starts_with(clone.join(".claude/worktrees")));
         assert_eq!(
             git(worktree, &["rev-parse", "HEAD"]),
             git(farm.remote.path(), &["rev-parse", "main"])
@@ -3513,9 +3514,8 @@ async fn plant_replaces_a_leftover_worktree() {
     for registered in [true, false] {
         let claude = json!({"result": done()});
         let farm = TriageFarm::claimed(claude).await;
-        let left = farm.data.path().join(format!(
-            "worktrees/triage-1-kurokeita_agents_farm-{TRIAGED}"
-        ));
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        let left = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
         if registered {
             let path = left.to_str().unwrap();
             git(farm.clone.path(), &["worktree", "add", "--detach", path]);
@@ -4088,15 +4088,22 @@ async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
 }
 
 #[tokio::test]
-async fn a_run_keeps_the_repo_it_started_with_when_the_project_moves_to_another_clone() {
+async fn a_run_keeps_the_repo_it_started_with_when_the_clone_gets_another_origin() {
     let gate = tempfile::tempdir().unwrap();
     let until = gate.path().join("go");
     let farm = TriageFarm::held(json!({"verify": {"until": until}})).await;
     assert_eq!(farm.work().await.0, 200);
-    let fork = clone_with_origin(Some("https://github.com/acme/fork"));
+    let clone = farm.clone.path();
+    let origin = |url: &str| git(clone, &["remote", "set-url", "origin", url]);
+    origin("https://github.com/acme/fork");
     let url = "https://github.com/kurokeita/agents_farm";
-    let (status, body) = edit_project(&farm.host, 1, fork.path(), url).await;
+    let (status, body) = edit_project(&farm.host, 1, clone, url).await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["project"]["repoUrl"], "https://github.com/acme/fork",
+        "{body}"
+    );
+    origin(farm.remote.path().to_str().unwrap());
 
     std::fs::write(&until, "").unwrap();
 
@@ -6263,11 +6270,8 @@ async fn only_a_completed_azure_devops_pull_request_tears_down() {
         let runs = AzureRuns::start(azure_run_scenario(&started, &[], &claude)).await;
         assert_eq!(runs.command("work", &run_settings()).await.0, 200);
         runs.until_run_is("finished").await;
-        let worktree = runs
-            .farm
-            .data
-            .path()
-            .join("worktrees/work-1-acme_agents-farm-1");
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
         let head = git(&worktree, &["rev-parse", "HEAD"]);
 
         let mut done = with_pull_request(azure_seed("Done", "", "me"), 1);
@@ -6891,8 +6895,8 @@ impl TriageFarm {
     }
 
     fn worktree(&self) -> std::path::PathBuf {
-        let name = format!("work-1-kurokeita_agents_farm-{TRIAGED}");
-        self.data.path().join("worktrees").join(name)
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        worktree_in(self.clone.path(), self.data.path(), "work", &item)
     }
 
     fn setups(&self) -> Vec<String> {
@@ -7234,6 +7238,20 @@ async fn a_worktree_deleted_by_hand_is_cut_again_on_the_branch_that_is_left() {
 }
 
 #[tokio::test]
+async fn a_clone_path_through_a_symlink_takes_a_worktree_deleted_with_its_folder() {
+    let farm = TriageFarm::stopped().await;
+    let link = farm.fake_file("clone");
+    std::os::unix::fs::symlink(farm.clone.path(), &link).unwrap();
+    std::fs::remove_dir_all(farm.clone.path().join(".claude/worktrees")).unwrap();
+    let (status, body) = farm.save_settings(json!({"clonePath": link})).await;
+    assert_eq!(status, 200, "{body}");
+
+    farm.work_again().await;
+
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+}
+
+#[tokio::test]
 async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alone() {
     let farm = TriageFarm::stopped().await;
     std::fs::remove_dir_all(farm.worktree()).unwrap();
@@ -7269,7 +7287,7 @@ async fn retry_stage_without_the_worktree_folder_names_the_folder() {
         assert_eq!(farm.work().await.0, 200);
         farm.until_run_is("paused").await;
         let first = farm.inbox_of(1).await[0]["id"].clone();
-        let folder = farm.worktree().canonicalize().unwrap();
+        let folder = farm.worktree();
         std::fs::remove_dir_all(&folder).unwrap();
 
         assert_eq!(farm.command("retry", &json!({})).await.0, 200);
@@ -7283,6 +7301,23 @@ async fn retry_stage_without_the_worktree_folder_names_the_folder() {
         );
         assert!(body.contains(folder.to_str().unwrap()), "{body}");
     }
+}
+
+#[tokio::test]
+async fn no_agent_starts_in_a_plain_folder_where_git_would_find_the_clone() {
+    let failed = json!({"verify": {"outcome": {"status": "failed", "summary": "No."}}});
+    let farm = TriageFarm::held(failed).await;
+    assert_eq!(farm.work().await.0, 200);
+    farm.until_run_is("paused").await;
+    let first = farm.inbox_of(1).await[0]["id"].clone();
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    std::fs::create_dir(farm.worktree()).unwrap();
+
+    assert_eq!(farm.command("retry", &json!({})).await.0, 200);
+
+    let raised = |s: &Value| s["inbox"][0]["id"].is_i64() && s["inbox"][0]["id"] != first;
+    snapshot_until(&farm.host, raised).await;
+    assert_eq!(farm.host.calls("claude").len(), 1);
 }
 
 #[tokio::test]
@@ -8504,6 +8539,64 @@ async fn a_merge_with_uncommitted_work_waits_for_the_devs_click() {
 }
 
 #[tokio::test]
+async fn a_worktree_that_an_agent_made_in_its_own_waits_for_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let add = ["worktree", "add", "-q", "-b"];
+    for name in ["try", "gone"] {
+        let place = format!(".claude/worktrees/{name}");
+        git(&farm.worktree(), &[&add[..], &[name, &place]].concat());
+    }
+    let nested = farm.worktree().join(".claude/worktrees");
+    std::fs::write(nested.join("try/notes.md"), "mine").unwrap();
+    std::fs::remove_dir_all(nested.join("gone")).unwrap();
+
+    let held = "a git worktree of its own: .claude/worktrees/try";
+    let unsaved = json!({"uncommitted": [held], "lost": [], "commits": []});
+    assert_eq!(farm.unsaved().await, (200, unsaved));
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    assert!(notice["body"].as_str().unwrap().contains(held), "{notice}");
+    assert!(nested.join("try/notes.md").exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn a_file_that_only_the_factorys_rule_hides_waits_for_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let hidden = farm.worktree().join(".claude/worktrees");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let nothing = json!({"uncommitted": [], "lost": [], "commits": []});
+    assert_eq!(farm.unsaved().await, (200, nothing));
+
+    std::fs::write(hidden.join("notes.md"), "mine").unwrap();
+    git(&hidden, &["init", "-q", "other"]);
+    std::fs::write(hidden.join("other/notes.md"), "mine").unwrap();
+
+    let held = [
+        "?? .claude/worktrees/notes.md",
+        "?? .claude/worktrees/other/",
+    ];
+    let unsaved = json!({"uncommitted": held, "lost": [], "commits": []});
+    assert_eq!(farm.unsaved().await, (200, unsaved));
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(held.iter().all(|line| body.contains(line)), "{notice}");
+    assert!(hidden.join("notes.md").exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn a_merge_that_misses_a_commit_waits_for_the_dev_and_the_branch_outlives_the_teardown() {
     let farm = TriageFarm::drafted(json!({})).await;
     let pushed = farm.head_commit();
@@ -8630,6 +8723,22 @@ async fn a_teardown_that_git_left_half_done_ends_with_the_devs_next_click() {
 
     assert_eq!(farm.tear_down().await.0, 200);
 
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
+async fn no_teardown_script_runs_in_a_folder_that_is_no_worktree_any_more() {
+    let farm = TriageFarm::stopped().await;
+    let ran = farm.fake_file("ran");
+    let script = teardown_script(&format!("touch '{ran}'"));
+    assert_eq!(farm.save_settings(script).await.0, 200);
+    std::fs::remove_file(farm.worktree().join(".git")).unwrap();
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    wait_for(|| !farm.worktree().exists() || Path::new(&ran).exists()).await;
+    assert!(!Path::new(&ran).exists(), "git there acts on the clone");
     farm.inbox_of(0).await;
     assert!(!farm.worktree().exists());
 }
@@ -8980,7 +9089,7 @@ async fn a_teardown_skill_runs_unasked_on_a_farmhand_of_the_doing_group() {
     let prompt = &farm.prompts()[5];
     let opening = format!("/{SETUP_SKILL} Tear down this worktree");
     assert!(prompt.starts_with(&opening), "{prompt}");
-    let worktree = farm.worktree().canonicalize().unwrap();
+    let worktree = farm.worktree();
     assert!(prompt.contains(&*worktree.to_string_lossy()), "{prompt}");
     assert!(prompt.contains(&clone), "{prompt}");
 
@@ -9102,7 +9211,6 @@ impl TriageFarm {
     }
 
     fn worktree_reason(&self, number: u64, folder: &Path) -> String {
-        let folder = folder.canonicalize().unwrap();
         format!("#{number} still has a worktree in {}", folder.display())
     }
 
@@ -9188,10 +9296,13 @@ async fn an_unfinished_run_and_a_worktree_on_disk_each_block_a_removal() {
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);
     farm.removal_is_blocked_by(&[&worktree]).await;
 
-    let folders = farm.data.path().join("worktrees");
-    let left_by_a_triage = folders.join("triage-1-acme_old-7");
+    let (clone, data) = (farm.clone.path(), farm.data.path());
+    let left_by_a_triage = worktree_in(clone, data, "triage", "acme_old-7");
     std::fs::create_dir(&left_by_a_triage).unwrap();
-    std::fs::create_dir(folders.join("work-11-acme_other-7")).unwrap();
+    // The folder of project 11.
+    let name = left_by_a_triage.file_name().unwrap().to_str().unwrap();
+    let of_another = name.replace("-1-acme_old", "-11-acme_other");
+    std::fs::create_dir(left_by_a_triage.with_file_name(of_another)).unwrap();
     let left = farm.worktree_reason(7, &left_by_a_triage);
     std::fs::remove_dir_all(farm.worktree()).unwrap();
     farm.removal_is_blocked_by(&[&left]).await;
@@ -10233,6 +10344,25 @@ async fn an_un_plant_takes_back_what_a_cut_off_start_left_on_its_own_tracker_or_
     assert_eq!(writes, [RELEASE, RETAG].repeat(2));
     let ours = |call: &Value| call["gh"][4] == THIS_REPO;
     assert!(farm.host.calls("gh").iter().all(ours));
+}
+
+#[tokio::test]
+async fn a_cut_off_start_is_taken_back_in_the_clone_where_it_was_made() {
+    let farm = TriageFarm::hangs_after_the_claim("work").await;
+    let farm = farm.restarted(in_line("work", &["kurokeita"], &START_WRITES));
+    farm.until_agents_started(1).await;
+    let other = clone_with_origin(Some(OUR_URL));
+    let commit = ["commit", "-q", "--allow-empty", "-m", "only here"];
+    git(other.path(), &commit);
+    git(other.path(), &["branch", BRANCH]);
+    std::fs::remove_dir_all(farm.clone.path().join(".claude/worktrees")).unwrap();
+    let (status, body) = edit_project(&farm.host, 1, other.path(), OUR_URL).await;
+    assert_eq!(status, 200, "{body}");
+
+    farm.stop_run(2).await;
+
+    git(other.path(), &["rev-parse", "--verify", BRANCH]);
+    assert!(!farm.has_branch(BRANCH), "the start made it");
 }
 
 #[tokio::test]
@@ -12960,4 +13090,241 @@ async fn an_edit_on_azure_devops_stops_a_run_and_writes_nothing() {
             assert!(runs.writes().is_empty(), "{:?}", runs.writes());
         }
     }
+}
+
+const IGNORE_RULE: &str = ".claude/worktrees/";
+const OUR_URL: &str = "https://github.com/kurokeita/agents_farm";
+
+/// Where the factory on `data` cuts the `kind` worktree of its project 1 in `clone`. `item` is the
+/// repo and the number.
+fn worktree_in(clone: &Path, data: &Path, kind: &str, item: &str) -> std::path::PathBuf {
+    let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
+    let id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
+    let id: String = id.unwrap();
+    let name = format!("{kind}-{id}-1-{item}");
+    let clone = clone.canonicalize().unwrap();
+    clone.join(".claude/worktrees").join(name)
+}
+
+fn ignore_rules(clone: &Path) -> usize {
+    let file = git(clone, &["rev-parse", "--git-path", "info/exclude"]);
+    let text = std::fs::read_to_string(clone.join(file)).unwrap_or_default();
+    text.lines().filter(|line| *line == IGNORE_RULE).count()
+}
+
+/// The only one is the `kind` one of `item`, and nothing else in the clone tells of it.
+fn assert_its_worktree_is_in_the_clone(clone: &Path, data: &Path, kind: &str, item: &str) {
+    let list = git(clone, &["worktree", "list", "--porcelain"]);
+    let folders = list.lines().filter_map(|l| l.strip_prefix("worktree "));
+    let folders: Vec<&Path> = folders.skip(1).map(Path::new).collect();
+    let [folder] = folders[..] else {
+        panic!("{list}")
+    };
+    let place = clone.canonicalize().unwrap().join(".claude/worktrees");
+    assert_eq!(folder.parent(), Some(&*place));
+    let expected = worktree_in(clone, data, kind, item);
+    assert_eq!(folder.file_name(), expected.file_name());
+    assert_eq!(git(clone, &["status", "--porcelain"]), "");
+    assert_eq!(ignore_rules(clone), 1);
+    assert!(data.join("runs").is_dir());
+    assert!(!data.join("worktrees").exists());
+}
+
+#[tokio::test]
+async fn every_run_gets_its_worktree_in_the_clone_where_git_ignores_it() {
+    let live = json!({"until": "/never"});
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let stages = json!({"verify": live});
+    for (command, kind, farm) in [
+        ("triage", "triage", TriageFarm::claimed(live.clone()).await),
+        ("work", "work", TriageFarm::held(stages).await),
+    ] {
+        for run in [1, 2] {
+            let (status, body) = farm.start_run(command, &run_settings()).await;
+            assert_eq!(status, 200, "{body}");
+            let (clone, data) = (farm.clone.path(), farm.data.path());
+            assert_its_worktree_is_in_the_clone(clone, data, kind, &item);
+            farm.stop_run(run).await;
+        }
+    }
+
+    for (command, seed) in [
+        ("triage", azure_seed("New", "needs-info", "me")),
+        ("work", azure_seed("Committed", "", "me")),
+    ] {
+        let runs = AzureRuns::start(azure_run_scenario(&seed, &[], &live)).await;
+        let (status, body) = runs.command(command, &run_settings()).await;
+        assert_eq!(status, 200, "{body}");
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        assert_its_worktree_is_in_the_clone(clone, data, command, "acme_agents-farm-1");
+    }
+}
+
+#[tokio::test]
+async fn the_ignore_rule_goes_after_what_the_exclude_file_has_and_only_when_it_lacks_one() {
+    for (before, after) in [
+        ("*.log", "*.log\n.claude/worktrees/\n"),
+        ("/.claude/\n*.log", "/.claude/\n*.log"),
+        (".claude/worktrees", ".claude/worktrees"),
+    ] {
+        let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+        let exclude = farm.clone.path().join(".git/info/exclude");
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        std::fs::write(&exclude, before).unwrap();
+
+        assert_eq!(farm.plant().await.0, 200);
+
+        assert_eq!(std::fs::read_to_string(&exclude).unwrap(), after);
+    }
+}
+
+#[tokio::test]
+async fn a_linked_or_bare_clone_holds_worktrees_and_a_plain_folder_there_is_still_none() {
+    for bare in [false, true] {
+        let farm = TriageFarm::held(json!({"verify": {"until": "/never"}})).await;
+        let folder = tempfile::tempdir().unwrap();
+        let clone = folder.path().join("clone");
+        let path = clone.to_str().unwrap();
+        let make = if bare {
+            ["clone", "-q", "--bare", ".", path]
+        } else {
+            ["worktree", "add", "-q", "--detach", path]
+        };
+        git(farm.clone.path(), &make);
+        git(&clone, &["remote", "set-url", "origin", OUR_URL]);
+        let (status, body) = edit_project(&farm.host, 1, &clone, OUR_URL).await;
+        assert_eq!(status, 200, "{body}");
+        let remote = farm.remote.path().to_str().unwrap();
+        git(&clone, &["remote", "set-url", "origin", remote]);
+
+        let (status, body) = farm.work().await;
+
+        assert_eq!(status, 200, "{body}");
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        let worktree = worktree_in(&clone, farm.data.path(), "work", &item);
+        assert!(worktree.join(SETUP_SCRIPT).exists());
+        assert_eq!(ignore_rules(&clone), 1);
+        if !bare {
+            assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+        }
+
+        farm.stop_run(1).await;
+        std::fs::remove_dir_all(&worktree).unwrap();
+        std::fs::create_dir(&worktree).unwrap();
+        let (status, body) = farm.work().await;
+        assert_eq!(status, 409, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_factory_leaves_each_folder_alone_that_it_did_not_make() {
+    let farm = TriageFarm::stopped().await;
+    let clone = farm.clone.path();
+    let theirs = farm.worktree();
+    let of_the_dev = clone.join(".claude/worktrees/my-feature");
+    let add = ["worktree", "add", "-q", "-b", "my-feature"];
+    git(clone, &[&add[..], &[of_the_dev.to_str().unwrap()]].concat());
+    let data = tempfile::tempdir().unwrap();
+    let other = Host::start_with(data.path(), TriageFarm::held_scenario(json!({})));
+    let mut project = project_body(clone, OUR_URL);
+    // Git would refuse the branch that the first factory has checked out.
+    project["branchNameTemplate"] = "other/{id}".into();
+    git(clone, &["remote", "set-url", "origin", OUR_URL]);
+    let (status, body) = send(reqwest::Method::POST, &other, "/api/projects", &project).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["id"], 1, "the same id as in the first one");
+    let remote = farm.remote.path().to_str().unwrap();
+    git(clone, &["remote", "set-url", "origin", remote]);
+    let has_nothing = |p: &Value| p["worktrees"] == json!({}) && p["removalBlockers"] == json!([]);
+    let poll = poll_until(&other, |p| p["status"] == "ok").await;
+    assert!(has_nothing(&poll), "{poll}");
+
+    let of_the_item = format!("/api/projects/1/work-items/{TRIAGED}");
+    let work = format!("{of_the_item}/work");
+    let (status, body) = send(reqwest::Method::POST, &other, &work, &run_settings()).await;
+    assert_eq!(status, 200, "{body}");
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let own = worktree_in(clone, data.path(), "work", &item);
+    let is_over = |p: &Value| p["runs"][TRIAGED.to_string()][0]["state"] == "finished";
+    let poll = poll_until(&other, is_over).await;
+    let reason = farm.worktree_reason(TRIAGED, &own);
+    assert_eq!(poll["removalBlockers"], json!([reason]));
+    let reason = farm.worktree_reason(TRIAGED, &theirs);
+    farm.removal_is_blocked_by(&[&reason]).await;
+
+    let tear_down = format!("{of_the_item}/teardown");
+    let (status, body) = send(reqwest::Method::POST, &other, &tear_down, &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    poll_until(&other, has_nothing).await;
+    assert!(!own.exists());
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+    assert_eq!(git(&of_the_dev, &["rev-parse", "--show-prefix"]), "");
+    assert_eq!(ignore_rules(clone), 1);
+}
+
+#[tokio::test]
+async fn a_changed_clone_path_is_refused_while_the_project_has_a_worktree() {
+    let farm = TriageFarm::stopped().await;
+    let worktree = farm.worktree();
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+    let other = clone_with_origin(Some(OUR_URL));
+    let before = projects(&farm.host).await;
+
+    let (status, body) = edit_project(&farm.host, 1, other.path(), OUR_URL).await;
+
+    assert_eq!(status, 409, "{body}");
+    let reason = farm.worktree_reason(TRIAGED, &worktree);
+    assert!(body["error"].as_str().unwrap().contains(&reason), "{body}");
+    assert_eq!(projects(&farm.host).await, before);
+    let same = json!({"clonePath": format!("{}/", farm.clone.path().display())});
+    let (status, body) = farm.save_settings(same).await;
+    assert_eq!(status, 200, "the same folder: {body}");
+
+    std::fs::remove_dir_all(worktree).unwrap();
+    let (status, body) = edit_project(&farm.host, 1, other.path(), OUR_URL).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_worktree_that_moved_with_its_clone_is_torn_down_there() {
+    let mut farm = TriageFarm::drafted(json!({})).await;
+    let moved = tempfile::tempdir().unwrap();
+    std::fs::rename(farm.clone.path(), moved.path()).unwrap();
+    farm.clone = moved;
+    let worktree = farm.worktree();
+    let repair = ["worktree", "repair", worktree.to_str().unwrap()];
+    git(farm.clone.path(), &repair);
+    let (status, body) = farm.save_settings(json!({})).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = farm.tear_down().await;
+
+    assert_eq!(status, 200, "{body}");
+    wait_for(|| !worktree.exists()).await;
+    wait_for(|| !farm.has_branch(BRANCH)).await;
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
+async fn a_changed_clone_path_is_refused_while_a_run_is_about_to_cut_its_worktree() {
+    let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
+    let [begun, go] = ["begun", "go"].map(|name| farm.fake_file(name));
+    let held =
+        format!("touch '{begun}'; while ! test -f '{go}'; do sleep 0.02; done; git-upload-pack");
+    let set = ["config", "remote.origin.uploadpack", &held];
+    git(farm.clone.path(), &set);
+    let other = clone_with_origin(Some(OUR_URL));
+    let change = async {
+        wait_for(|| Path::new(&begun).exists()).await;
+        let answer = edit_project(&farm.host, 1, other.path(), OUR_URL).await;
+        std::fs::write(&go, "").unwrap();
+        answer
+    };
+
+    let (planted, (status, body)) = tokio::join!(farm.plant(), change);
+
+    assert_eq!(planted.0, 200, "{}", planted.1);
+    assert_eq!(status, 409, "{body}");
+    let reason = format!("a run on #{TRIAGED} is starting");
+    assert!(body["error"].as_str().unwrap().contains(&reason), "{body}");
 }
