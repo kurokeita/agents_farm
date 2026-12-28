@@ -602,6 +602,7 @@ function StartWork({
 	onError: (error: string | undefined, startOf?: number) => void;
 }) {
 	const [asking, setAsking] = useState(false);
+	const trigger = useRef<HTMLButtonElement>(null);
 	async function start(command: StartCommand, settings: RunSettings) {
 		setAsking(false);
 		onError(undefined);
@@ -612,7 +613,11 @@ function StartWork({
 		<>
 			{offered && (
 				<span ref={passFocusOn}>
-					<Button className="pixel-button tiny" onClick={() => setAsking(true)}>
+					<Button
+						ref={trigger}
+						className="pixel-button tiny"
+						onClick={() => setAsking(true)}
+					>
 						Start work
 					</Button>
 				</span>
@@ -622,6 +627,7 @@ function StartWork({
 					number={number}
 					command="work"
 					project={project}
+					trigger={trigger}
 					onClose={() => setAsking(false)}
 					onStart={start}
 				/>

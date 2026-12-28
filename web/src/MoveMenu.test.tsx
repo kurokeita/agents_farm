@@ -250,6 +250,27 @@ test("a confirm that no longer applies stays closed when its move applies again"
 	expect(screen.queryByRole("dialog", { name: "Publish #7?" })).toBeNull();
 });
 
+test.each(["menu", "dialog"])(
+	"the pane keeps the focus when its item is taken away under the open %s",
+	async (role) => {
+		const working: Partial<WorkItem> = { state: "working", assignees: ["me"] };
+		showInPane(working);
+		if (role === "menu") await openMenu();
+		else await choose("Send back to the bag");
+		const name = role === "menu" ? "Move to… #7" : "Send #7 back to the bag?";
+		const open = await screen.findByRole(role, { name });
+		await waitFor(() =>
+			expect(open).toContainElement(document.activeElement as HTMLElement),
+		);
+		act(() => brings(item({ ...working, owner: "other" })));
+		await waitFor(() => expect(open).not.toBeInTheDocument());
+		await act(() => new Promise(requestAnimationFrame));
+		expect(
+			screen.getByRole("dialog", { name: "Add a farewell" }),
+		).toContainElement(document.activeElement as HTMLElement);
+	},
+);
+
 test("a failed move of a seed shows in the bag, and on the farm once the bag is closed", async () => {
 	answer.mockImplementation(() =>
 		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
