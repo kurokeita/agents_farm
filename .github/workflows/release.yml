@@ -43,8 +43,7 @@ jobs:
             exit 1
           fi
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: cargo build --release --locked
+      - run: pnpm build:release
       - run: scripts/smoke-test.sh target/release/agents_farm
       - name: Package
         env:

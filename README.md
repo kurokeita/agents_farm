@@ -55,8 +55,7 @@ You need stable Rust, Node 24 and pnpm.
 
 ```sh
 pnpm install
-pnpm build
-cargo build --release
+pnpm build:release
 ```
 
 The binary is `target/release/agents_farm`.
