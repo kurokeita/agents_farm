@@ -26,8 +26,9 @@ use crate::stages::Stage;
 use crate::stream::Status;
 use crate::work_items::WorkItem;
 
-/// The merges that a teardown was due for, by the pull requests of the work item. A `past` one was
-/// there before the latest run began, so it says nothing about that run's worktree.
+/// The merged pull requests of a work item, as a teardown was due for them or a run start found them.
+/// Those of a `past` row were merged before the latest run began, so they say nothing about that
+/// run's worktree.
 pub const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS merges (
         project_id INTEGER NOT NULL,
@@ -107,17 +108,18 @@ impl AppState {
         teardowns.map(|((_, number), _)| *number).collect()
     }
 
-    /// Whether the merge is a past one. `None` is a new merge: it has a pull request that no stored one
-    /// has. A stored one can have more, such as one that counts in another project by now.
+    /// Whether the merge is a past one. `None` is a new merge: one of its pull requests is in no stored
+    /// one. Each is looked up alone, since the ones that the project counts can change.
     fn known_merge(&self, project_id: i64, number: i64, merge: &str) -> Option<bool> {
         let known = format!(
-            "SELECT MAX(past) FROM merges WHERE project_id = ?1 AND work_item = ?2
-                AND {OF_ITS_TRACKER} AND NOT EXISTS (
-                    SELECT 1 FROM json_each(?3)
-                    WHERE value NOT IN (SELECT value FROM json_each(pull_requests)))"
+            "SELECT (SELECT MAX(past) FROM merges, json_each(pull_requests) AS stored
+                WHERE project_id = ?1 AND work_item = ?2 AND {OF_ITS_TRACKER}
+                    AND stored.value = linked.value)
+             FROM json_each(?3) AS linked"
         );
-        let mut known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
-        known.pop().flatten()
+        let known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
+        let known: Option<Vec<bool>> = known.into_iter().collect();
+        known.map(|past| !past.contains(&false))
     }
 
     fn store_merge(&self, run: &Run, merge: &str, past: bool) -> rusqlite::Result<()> {
@@ -130,22 +132,31 @@ impl AppState {
         Ok(())
     }
 
-    /// For a new run in the worktree: what was merged before it does not end its worktree.
+    /// For a new run in the worktree: what was merged before it does not end its worktree. `as_read` is
+    /// `item` with the pull requests of the other projects, which can count here later.
     pub(super) async fn leave_merges_behind(
         &self,
         run: &Run,
         item: &WorkItem,
+        as_read: &WorkItem,
     ) -> rusqlite::Result<()> {
         inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number)?;
-        let Some(merge) = merge_of(item) else {
-            return Ok(());
-        };
-        // One that was closed without a merge can still be merged for this run.
-        let heads = run.tracker.merges(item).await;
-        if heads.is_ok_and(|heads| heads.contains(&None)) {
+        if item.has_open_pull_request() {
             return Ok(());
         }
-        self.store_merge(run, &merge, true)
+        let closed = as_read.closed_pull_requests().map(|pr| pr.handle.as_str());
+        let merged: BTreeSet<&str> = match run.tracker.merges(as_read).await {
+            // One that was closed without a merge can still be merged for this run.
+            Ok(heads) => {
+                let merged = closed.zip(heads).filter(|(_, head)| head.is_some());
+                merged.map(|(handle, _)| handle).collect()
+            }
+            Err(_) => closed.collect(),
+        };
+        if merged.is_empty() {
+            return Ok(());
+        }
+        self.store_merge(run, &json!(merged).to_string(), true)
     }
 
     /// Whether a teardown came after the run's last setup, so the app's data may be gone.

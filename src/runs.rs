@@ -1527,21 +1527,23 @@ async fn prepare_run(
         } else {
             tracker.read_one(number, on_board).await
         };
-        let mut item = item.map_err(failed)?;
-        if let Some(read) = item.take() {
+        let mut both = None;
+        if let Some(as_read) = item.map_err(failed)? {
             let holds = state.holds(&state.polls.lock().unwrap());
             if !had_worktree {
-                holds.check_links(project.id, &read)?;
+                holds.check_links(project.id, &as_read)?;
             }
-            item = Some(holds.own(project.id, read));
+            both = Some((holds.own(project.id, as_read.clone()), as_read));
         }
-        let why = match item {
+        let why = match both {
             // Only the open pull request of a factory run has its threads read.
-            Some(item) if item.can_start(stage) && (!reworks || item.threads.is_some()) => {
-                return Ok(item);
+            Some((item, as_read))
+                if item.can_start(stage) && (!reworks || item.threads.is_some()) =>
+            {
+                return Ok((item, as_read));
             }
-            Some(item) if item.is_done() => ": it is done".into(),
-            Some(item) => match item.taken_by() {
+            Some((item, _)) if item.is_done() => ": it is done".into(),
+            Some((item, _)) => match item.taken_by() {
                 Some(other) => format!(": it is assigned to {other}"),
                 None if reworks => ": it has no open pull request of a factory run".into(),
                 None => " in its present state".into(),
@@ -1556,7 +1558,7 @@ async fn prepare_run(
         let message = format!("#{number} cannot be {done}{why}");
         Err(refuse(StatusCode::CONFLICT, message))
     };
-    let item = read_startable().await?;
+    let (item, _) = read_startable().await?;
     let clone_path = &project.clone_path;
     let worktree = worktree_of(state, clone_path, project.id, &tracker, number, stage);
     let earlier = if triages {
@@ -1638,7 +1640,7 @@ async fn prepare_run(
             (rework.base, rework.unpushed) = rework::catch_up(&worktree, branch).await?;
         }
         // Again, since the fetch before the cut can take long enough for someone to take the item.
-        let item = read_startable().await?;
+        let (item, as_read) = read_startable().await?;
         begun.written = tracker.plan_writes(&item, stage).map_err(failed)?;
         remember(&begun)?;
         begun.written = StartWrites::default();
@@ -1658,7 +1660,7 @@ async fn prepare_run(
             .map_err(|e| failed(format!("could not store the run: {e}")))?;
         let unreadable = || failed("could not read the stored run".into());
         let run = state.run(id).ok_or_else(unreadable)?;
-        if !triages && let Err(e) = state.leave_merges_behind(&run, &item).await {
+        if !triages && let Err(e) = state.leave_merges_behind(&run, &item, &as_read).await {
             eprintln!("could not store the merges before run {id}: {e}");
         }
         Ok(run)

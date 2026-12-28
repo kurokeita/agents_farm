@@ -14326,16 +14326,70 @@ async fn a_merge_in_one_repository_ends_no_worktree_of_the_project_of_another() 
     wait_for(|| !farm.worktree().exists()).await;
 }
 
+impl TriageFarm {
+    /// Its own pull request is merged, one in Web is `in_web`, and the work item is open again.
+    fn reopened_beside(&self, in_web: &str) -> Value {
+        let mut reopened = merged(&self.head_commit());
+        reopened["state"] = "OPEN".into();
+        let nodes = &mut reopened["closedByPullRequestsReferences"]["nodes"];
+        let mut other = nodes[0].clone();
+        other["url"] = IN_WEB.into();
+        other["state"] = in_web.into();
+        nodes.as_array_mut().unwrap().push(other);
+        reopened
+    }
+
+    async fn keeps_its_worktree(&self, facts: &Value) {
+        self.polled(facts).await;
+        let poll = poll_until(&self.host, |_| true).await;
+        let worktree = &poll["worktrees"][TRIAGED.to_string()];
+        assert_eq!(worktree["tearingDown"], false, "{poll}");
+        assert_eq!(self.inbox_of(1).await[0]["reason"], "run finished");
+    }
+}
+
+#[tokio::test]
+async fn an_old_merge_stays_old_when_the_project_of_one_of_its_pull_requests_is_removed() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let _web = farm.add_web().await;
+    let reopened = farm.reopened_beside("MERGED");
+    let notes = farm.worktree().join("notes.md");
+    std::fs::write(&notes, "mine").unwrap();
+    farm.show(reopened.clone());
+    farm.teardown_notice().await;
+    std::fs::remove_file(&notes).unwrap();
+    farm.work_again().await;
+
+    assert_eq!(remove(&farm.host, 2).await.0, 200);
+
+    farm.keeps_its_worktree(&reopened).await;
+}
+
+#[tokio::test]
+async fn an_old_merge_stays_old_when_a_new_project_takes_over_what_was_closed_beside_it() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let mut reopened = farm.reopened_beside("CLOSED");
+    farm.polled(&reopened).await;
+    farm.work_again().await;
+
+    let _web = farm.add_web().await;
+
+    let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
+    snapshot_until(&farm.host, is_read).await;
+    farm.keeps_its_worktree(&reopened).await;
+
+    // One that was only closed when the run began ends its worktree once it is merged.
+    let nodes = &mut reopened["closedByPullRequestsReferences"]["nodes"];
+    nodes[1]["state"] = "MERGED".into();
+    assert_eq!(remove(&farm.host, 2).await.0, 200);
+    farm.show(reopened);
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
 #[tokio::test]
 async fn an_old_merge_stays_old_when_a_new_project_takes_over_one_of_its_pull_requests() {
     let farm = TriageFarm::drafted(json!({})).await;
-    let mut reopened = merged(&farm.head_commit());
-    reopened["state"] = "OPEN".into();
-    reopened["assignees"] = json!({"nodes": [{"login": "kurokeita"}]});
-    let nodes = &mut reopened["closedByPullRequestsReferences"]["nodes"];
-    let mut in_web = nodes[0].clone();
-    in_web["url"] = IN_WEB.into();
-    nodes.as_array_mut().unwrap().push(in_web);
+    let reopened = farm.reopened_beside("MERGED");
     let notes = farm.worktree().join("notes.md");
     std::fs::write(&notes, "mine").unwrap();
     farm.show(reopened.clone());
@@ -14347,11 +14401,7 @@ async fn an_old_merge_stays_old_when_a_new_project_takes_over_one_of_its_pull_re
 
     let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
     snapshot_until(&farm.host, is_read).await;
-    farm.polled(&reopened).await;
-    let poll = poll_until(&farm.host, |_| true).await;
-    let worktree = &poll["worktrees"][TRIAGED.to_string()];
-    assert_eq!(worktree["tearingDown"], false, "{poll}");
-    assert_eq!(farm.inbox_of(1).await[0]["reason"], "run finished");
+    farm.keeps_its_worktree(&reopened).await;
 }
 
 /// Pull requests, each with its state, on a work item of the dev's.
