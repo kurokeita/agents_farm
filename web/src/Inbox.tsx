@@ -212,12 +212,17 @@ export function InboxEntries({
 
 /** A narrow window takes the pinned inbox away: its focus goes to the open pane, or to the Inbox button. */
 const passFocusBack = (inbox: HTMLElement | null) => () => {
-	if (!inbox?.contains(document.activeElement)) return;
 	const pane = document.querySelector<HTMLElement>(".pane:not(.inbox)");
 	const button = document.querySelector<HTMLElement>(
 		".toolbar [aria-expanded]",
 	);
-	(pane ?? button)?.focus();
+	const pass = () => (pane ?? button)?.focus();
+	if (inbox?.contains(document.activeElement)) pass();
+	// A confirm that an entry opened goes with the inbox, but only after this.
+	else if (document.activeElement?.closest(".dialog"))
+		queueMicrotask(() => {
+			if (document.activeElement === document.body) pass();
+		});
 };
 
 export function InboxPanel({

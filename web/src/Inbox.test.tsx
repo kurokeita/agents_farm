@@ -632,6 +632,21 @@ test("the Notice of a run stopped outside says what changed and has only Dismiss
 		expect(entry.queryByRole("button", { name })).toBeNull();
 });
 
+test("the toolbar gets the focus when a narrow window takes a pinned inbox away under its confirm", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	const unsaved = { uncommitted: [], lost: [], commits: [] };
+	fetchMock.mockResolvedValueOnce(Response.json(unsaved));
+	show([{ ...paused, reason: "teardown due", actions: ["teardown"] }]);
+	fireEvent.click(screen.getByRole("button", { name: "Tear down" }));
+	const confirm = await screen.findByRole("dialog", { name: /^Tear down/ });
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	resize("narrow");
+	expect(confirm).not.toBeInTheDocument();
+	await act(async () => {});
+	expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus();
+});
+
 test("a teardown Notice asks the same confirm as the pane", async () => {
 	fetchMock.mockResolvedValueOnce(
 		Response.json({ uncommitted: ["?? notes.md"], lost: [], commits: [] }),
