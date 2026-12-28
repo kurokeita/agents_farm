@@ -1,8 +1,10 @@
 import { Button } from "@base-ui/react/button";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { SendButton } from "./CommandButton";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
 import { FarmhandsPane } from "./FarmhandsPane";
+import { FormError } from "./FormError";
 import { InboxPanel } from "./Inbox";
 import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
@@ -12,7 +14,9 @@ import {
 	activeProject,
 	type MoveAction,
 	navigate,
+	type Poll,
 	postCommand,
+	request,
 	useFarm,
 	type WorkItem,
 	workItemInPane,
@@ -29,6 +33,35 @@ window.addEventListener(
 	},
 	true,
 );
+
+function RefreshProject({ project, poll }: { project: number; poll?: Poll }) {
+	const [error, setError] = useState<string>();
+	const endedWell = poll?.status === "ok" && !poll.reading;
+	const [lastEndedWell, setLastEndedWell] = useState(endedWell);
+	if (endedWell !== lastEndedWell) {
+		setLastEndedWell(endedWell);
+		if (endedWell) setError(undefined);
+	}
+	async function press() {
+		setError(undefined);
+		const url = `/api/projects/${project}/poll`;
+		setError((await request(url, "POST", {})).error);
+	}
+	return (
+		<>
+			<SendButton
+				className="pixel-button"
+				aria-label="Refresh project"
+				disabled={poll?.reading ?? true}
+				focusableWhenDisabled
+				onClick={press}
+			>
+				↻
+			</SendButton>
+			<FormError error={error} />
+		</>
+	);
+}
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -162,6 +195,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					>
 						⚙
 					</Button>
+				)}
+				{active && (
+					<RefreshProject key={active.id} project={active.id} poll={poll} />
 				)}
 				<Button
 					className="pixel-button"

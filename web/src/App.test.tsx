@@ -12,6 +12,7 @@ import {
 	choose,
 	gadgets,
 	item,
+	jsonPost,
 	pausedNotice,
 	pollBrings,
 	proposedReply,
@@ -639,6 +640,7 @@ const blockRemoval = (...removalBlockers: string[]) =>
 				runs: {},
 				worktrees: {},
 				removalBlockers,
+				reading: false,
 			};
 			return { farm: { ...s.farm, polls: { "1": poll } } };
 		}),
@@ -858,6 +860,7 @@ function polled(
 					runs: {},
 					worktrees: {},
 					removalBlockers: [],
+					reading: false,
 				},
 			},
 		},
@@ -870,6 +873,71 @@ function toolbarButton(name: string) {
 	const toolbar = document.querySelector<HTMLElement>(".toolbar");
 	return within(toolbar as HTMLElement).getByRole("button", { name });
 }
+
+const refreshButton = () =>
+	screen.getByRole("button", { name: "Refresh project" });
+
+test("Refresh in the top bar asks for one poll, and none while a poll reads", () => {
+	const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+	vi.stubGlobal("fetch", fetchMock);
+	polled([]);
+	refreshButton().focus();
+
+	fireEvent.click(refreshButton(), { detail: 1 });
+	fireEvent.click(refreshButton(), { detail: 2 });
+	expect(fetchMock.mock.calls).toEqual([["/api/projects/1/poll", jsonPost]]);
+
+	pollBrings({ reading: true });
+	expect(refreshButton()).toHaveAttribute("aria-disabled", "true");
+	expect(refreshButton()).toHaveFocus();
+	fireEvent.click(refreshButton());
+	expect(fetchMock).toHaveBeenCalledOnce();
+
+	pollBrings({ reading: false });
+	expect(refreshButton()).not.toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(refreshButton());
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test("Refresh in the top bar shows why its poll failed until a poll succeeds", async () => {
+	stubFetch(502, { error: "connection refused" });
+	polled([]);
+
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("connection refused");
+	expect(error).toHaveRole("alert");
+	pollBrings({ status: "failed" });
+	expect(error).toBeVisible();
+
+	pollBrings({ status: "ok" });
+	expect(error).not.toBeInTheDocument();
+});
+
+test("a Refresh error that came after a good poll goes at the next good poll", async () => {
+	stubFetch(409, { error: "the project is being removed" });
+	polled([]);
+
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("the project is being removed");
+	pollBrings({ reading: true });
+	expect(error).toBeVisible();
+
+	pollBrings({ reading: false });
+	expect(error).not.toBeInTheDocument();
+});
+
+test("the error of a Refresh does not show at another project", async () => {
+	stubFetch(502, { error: "connection refused" });
+	polled([]);
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("connection refused");
+
+	const projects = [widgets, gadgets];
+	act(() => useFarm.setState({ farm: { ...farm(), projects } }));
+	fireEvent.click(screen.getByRole("tab", { name: "Gadgets" }));
+
+	expect(error).not.toBeInTheDocument();
+});
 
 test("the rest bed's sign counts the farmhands that are free across every farm", () => {
 	const agent = { workItem: 7, waitingOnDev: false, planted: true };
@@ -934,6 +1002,7 @@ test.each([
 		runs: {},
 		worktrees: {},
 		removalBlockers: [],
+		reading: false,
 	};
 	act(() =>
 		useFarm.setState({

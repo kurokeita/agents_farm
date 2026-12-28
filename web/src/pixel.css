@@ -329,6 +329,13 @@ textarea.pixel-input {
 	background: var(--warn);
 }
 
+.top-bar > .form-error {
+	order: 1;
+	max-height: 25vh;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
 .form-warning {
 	background: #ffc266;
 }

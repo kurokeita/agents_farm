@@ -86,6 +86,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		runs: {},
 		worktrees: { [number]: { tearingDown: false, waiting: false } },
 		removalBlockers: [],
+		reading: false,
 	});
 	history.replaceState(null, "", path);
 	useFarm.setState({

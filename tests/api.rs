@@ -5875,6 +5875,188 @@ async fn refresh_rereads_one_azure_devops_work_item() {
     assert_eq!(poll["workItems"].as_array().unwrap().len(), 9);
 }
 
+struct Board {
+    host: Host,
+    fake: &'static str,
+    /// In the arguments of one call of each poll.
+    read: &'static str,
+    good: Value,
+    renamed: Value,
+    _folders: [tempfile::TempDir; 2],
+}
+
+impl Board {
+    async fn both(poll_interval_ms: u64) -> [Board; 2] {
+        let data = tempfile::tempdir().unwrap();
+        let good = poll_scenario(&RECORDED_ISSUES, 0);
+        let host = Host::start_polling(data.path(), good.clone(), poll_interval_ms);
+        let clone = add_this_repo(&host).await;
+        let renamed = issues_with(&[(38, json!({"title": "Renamed"}))]);
+        let github = Board {
+            host,
+            fake: "gh",
+            read: "operationName=Issues",
+            good,
+            renamed: poll_scenario(&renamed, 0),
+            _folders: [data, clone],
+        };
+
+        let planted = format!("{IN_SPRINT}{PLANTED}");
+        let scenario = |recorded: &Value| azure_scenario(recorded, &[IN_SPRINT, &planted]);
+        let good = scenario(&recorded_azure());
+        let farm = AzureFarm::start(good.clone(), poll_interval_ms).await;
+        let azure = Board {
+            host: farm.host,
+            fake: "az",
+            read: "workItemTypes",
+            good,
+            renamed: scenario(&azure_with(3, json!({"System.Title": "Renamed"}))),
+            _folders: [farm.data, farm.clone],
+        };
+        for board in [&github, &azure] {
+            poll_until(&board.host, |p| p["status"] == "ok").await;
+        }
+        [github, azure]
+    }
+
+    async fn refresh(&self) -> (u16, Value) {
+        refresh_project(&self.host).await
+    }
+
+    async fn poll(&self) -> Value {
+        poll_until(&self.host, |_| true).await
+    }
+
+    /// Since the fake was held.
+    fn polls(&self) -> usize {
+        self.host.held_calls().matches(self.read).count()
+    }
+}
+
+async fn refresh_project(host: &Host) -> (u16, Value) {
+    let path = "/api/projects/1/poll";
+    send(reqwest::Method::POST, host, path, &json!({})).await
+}
+
+fn has_renamed(poll: &Value) -> bool {
+    let items = poll["workItems"].as_array().unwrap();
+    items.iter().any(|w| w["title"] == "Renamed")
+}
+
+#[tokio::test]
+async fn refresh_of_a_project_polls_at_once_and_restarts_its_timer() {
+    let refreshed = async |board: &Board| {
+        let plots = board.poll().await["plots"].clone();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        board.host.let_go();
+        board.host.hold(board.fake);
+        board.host.script(&board.renamed);
+
+        assert_eq!(board.refresh().await, (200, json!({})));
+
+        let poll = board.poll().await;
+        assert!(has_renamed(&poll), "the answer comes after the poll");
+        assert_eq!((&poll["plots"], &poll["reading"]), (&plots, &json!(false)));
+        // The timer from before the press would have ended by now.
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        assert_eq!(board.polls(), 1);
+        wait_for(|| board.polls() == 2).await;
+    };
+    let [github, azure] = Board::both(5_000).await;
+    tokio::join!(refreshed(&github), refreshed(&azure));
+}
+
+#[tokio::test]
+async fn refresh_of_a_project_during_a_poll_starts_no_second_one() {
+    for board in Board::both(60_000).await {
+        board.host.hold(board.fake);
+        let second = async {
+            wait_for(|| board.polls() == 1).await;
+            assert_eq!(board.poll().await["reading"], true);
+            let let_go = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                board.host.let_go();
+            };
+            tokio::join!(board.refresh(), let_go).0
+        };
+
+        let (first, second) = tokio::join!(board.refresh(), second);
+
+        assert_eq!([first, second], [(200, json!({})), (200, json!({}))]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(board.polls(), 1);
+        assert_eq!(board.poll().await["reading"], false);
+    }
+}
+
+#[tokio::test]
+async fn refresh_of_a_project_during_a_timed_poll_waits_for_that_one() {
+    for board in Board::both(1_000).await {
+        // Right after a poll, since a fake that is just starting cannot be replaced.
+        poll_until(&board.host, |p| p["reading"] == true).await;
+        poll_until(&board.host, |p| p["reading"] == false).await;
+        board.host.hold(board.fake);
+        wait_for(|| board.polls() == 1).await;
+        assert_eq!(board.poll().await["reading"], true);
+
+        let let_go = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(board.polls(), 1);
+            board.host.let_go();
+        };
+        let (answer, ()) = tokio::join!(board.refresh(), let_go);
+
+        assert_eq!(answer, (200, json!({})));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_refresh_of_a_project_answers_the_error_and_raises_the_notice_of_a_poll() {
+    for board in Board::both(60_000).await {
+        let mut failing = board.good.clone();
+        failing[board.fake][0]["exit"] = 1.into();
+        failing[board.fake][0]["stderr"] = "connection refused\n".into();
+        board.host.script(&failing);
+
+        let refused = json!({"error": "connection refused"});
+        assert_eq!(board.refresh().await, (502, refused));
+
+        let snapshot = snapshot_until(&board.host, |_| true).await;
+        assert_eq!(snapshot["farm"]["polls"]["1"]["status"], "failed");
+        assert_eq!(snapshot["inbox"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["inbox"][0]["reason"], "poll failed");
+        assert_eq!(snapshot["inbox"][0]["body"], "connection refused");
+
+        board.host.script(&board.good);
+        assert_eq!(board.refresh().await, (200, json!({})));
+        let snapshot = snapshot_until(&board.host, |_| true).await;
+        assert_eq!(snapshot["farm"]["polls"]["1"]["status"], "ok");
+        assert_eq!(snapshot["inbox"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn refresh_of_a_project_works_with_tracker_writes_off_and_writes_nothing() {
+    for board in Board::both(60_000).await {
+        let env_file = board.host.fakes.path().join(".env");
+        std::fs::write(env_file, "AGENTS_FARM_TRACKER_WRITES=off\n").unwrap();
+        board.host.script(&board.renamed);
+
+        assert_eq!(board.refresh().await, (200, json!({})));
+
+        assert!(has_renamed(&board.poll().await));
+        assert!(board.host.calls(board.fake).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn refresh_of_an_unknown_project_answers_404() {
+    let data = tempfile::tempdir().unwrap();
+    let host = Host::start(data.path());
+    let refused = json!({"error": "no such project"});
+    assert_eq!(refresh_project(&host).await, (404, refused));
+}
+
 const SEED: i64 = 1;
 const SEED_BRANCH: &str = "feat/1-water-the-seedlings-on-a-timer";
 
@@ -9241,16 +9423,18 @@ impl TriageFarm {
 }
 
 impl Host {
-    /// From here on each `gh` call adds a line to the file `held` and waits for the file `go`.
-    fn hold_gh(&self) {
+    /// From here on each call of `fake` adds a line to the file `held` and waits for the file `go`.
+    fn hold(&self, fake: &str) {
         let fakes = self.fakes.path();
-        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("fakes/gh");
+        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fakes")
+            .join(fake);
         let script = format!(
             "#!/bin/sh\ncd '{}'\necho \"$*\" >> held\nwhile ! test -f go; do sleep 0.02; done\nexec '{}' \"$@\"\n",
             fakes.display(),
             real.display()
         );
-        self.replace("gh", &script);
+        self.replace(fake, &script);
     }
 
     /// The next call of `fake` with `write` in it goes through and never ends.
@@ -9278,7 +9462,7 @@ impl Host {
         std::fs::read_to_string(self.fakes.path().join("held")).unwrap_or_default()
     }
 
-    fn let_gh_go(&self) {
+    fn let_go(&self) {
         std::fs::write(self.fakes.path().join("go"), "").unwrap();
     }
 }
@@ -9344,10 +9528,10 @@ async fn a_removal_is_refused_while_a_move_or_a_run_start_is_on_its_way() {
     let blocks = async |reasons: &[String]| {
         let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
         farm.removal_is_blocked_by(&reasons).await;
-        farm.host.let_gh_go();
+        farm.host.let_go();
     };
 
-    farm.host.hold_gh();
+    farm.host.hold("gh");
     let ((status, body), ()) = tokio::join!(farm.move_to("send-back"), blocks(&moving));
     assert_eq!(status, 200, "{body}");
     std::fs::remove_file(farm.host.fakes.path().join("go")).unwrap();
@@ -9466,7 +9650,7 @@ async fn a_removed_project_leaves_another_alone_and_comes_back_as_a_new_one() {
 #[tokio::test]
 async fn a_poll_and_an_edit_that_outlast_the_removal_bring_nothing_back() {
     let farm = TriageFarm::claimed(json!({})).await;
-    farm.host.hold_gh();
+    farm.host.hold("gh");
     wait_for(|| farm.host.held_calls().contains("operationName=Issues")).await;
 
     let removal = async {
@@ -9474,7 +9658,7 @@ async fn a_poll_and_an_edit_that_outlast_the_removal_bring_nothing_back() {
         let (status, body) = remove(&farm.host, 1).await;
         assert_eq!(status, 200, "{body}");
         farm.host.script(&json!({}));
-        farm.host.let_gh_go();
+        farm.host.let_go();
     };
     let ((status, body), ()) = tokio::join!(farm.save_settings(json!({})), removal);
 
@@ -9532,6 +9716,7 @@ async fn a_project_takes_no_command_once_its_removal_has_begun() {
             farm.move_to("ready-for-agent"),
             farm.delete_transcripts(),
             remove(&farm.host, 1),
+            refresh_project(&farm.host),
         )
     };
 
@@ -9539,10 +9724,10 @@ async fn a_project_takes_no_command_once_its_removal_has_begun() {
 
     assert_eq!(status, 200, "{body}");
     let refused = (409, json!({"error": "This project is being removed"}));
-    let (planted, moved, deleted, removed) = answers;
+    let (planted, moved, deleted, removed, polled) = answers;
     assert_eq!(
-        [planted, moved, deleted, removed],
-        [(); 4].map(|()| refused.clone())
+        [planted, moved, deleted, removed, polled],
+        [(); 5].map(|()| refused.clone())
     );
 }
 
