@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 
-use super::{git, remove_worktree, stage_in, worktree_of};
+use super::{git, is_worktree, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
@@ -112,8 +112,10 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     if begun.cut.is_some() {
         let _ = timeout(state.grace, end_leftover_git(&worktree)).await;
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
-        // folder was there when the start stored its cut, so this one holds no work.
+        // folder was there when the start stored its cut, so this one holds no work. One that git
+        // still knows is left to git: without its `.git` file, git would keep the record for good.
         if worktree.exists()
+            && !is_worktree(&worktree).await
             && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
         {
             eprintln!("could not delete {}: {e}", worktree.display());

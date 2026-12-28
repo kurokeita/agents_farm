@@ -10909,6 +10909,9 @@ async fn a_cut_off_plant_that_cannot_start_leaves_nothing_behind_or_says_what() 
     }
 }
 
+/// As a big checkout does: files come in while others go.
+const WRITES: &str = "all=$(seq 1000); while :; do for i in $all; do : > busy$i; done; done";
+
 impl TriageFarm {
     /// The factory is gone, and the git that cuts the worktree of run 2 lives on in `checkout`, a
     /// shell command. With the process ids of that git and of what it started.
@@ -10943,10 +10946,8 @@ impl TriageFarm {
 
 #[tokio::test]
 async fn a_plant_whose_checkout_outlives_the_factory_is_taken_back_and_starts_afresh() {
-    // As a big checkout does: files come in while others go.
-    let writes = "while :; do for i in $(seq 300); do : > busy$i; done; done";
     for (command, stage) in [("work", "verify"), ("triage", "triage")] {
-        let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, writes).await;
+        let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, WRITES).await;
         let gits = Sleepers(pids);
         assert!(gits.0.iter().all(is_alive));
 
@@ -10958,6 +10959,40 @@ async fn a_plant_whose_checkout_outlives_the_factory_is_taken_back_and_starts_af
         assert!(!gits.0.iter().any(is_alive));
         assert_eq!(farm.worktrees(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_checkout_that_cannot_be_ended_leaves_no_branch_that_blocks_the_next_plant() {
+    let (farm, pids) = TriageFarm::cut_off_in_its_checkout("work", WRITES).await;
+    let gits = Sleepers(pids);
+    // No Plant starts before a good poll, so `ps` is broken in time.
+    let farm = farm.restarted(json!({}));
+    farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
+    // Under load git can win against the writer, so its removal meets a file that it cannot delete.
+    let stuck = farm.worktree().join("stuck");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *'worktree remove'*) mkdir '{0}' && : > '{0}/file' && chmod 555 '{0}';; esac\nPATH=${{PATH#*:}}\nexec git \"$@\"\n",
+        stuck.display()
+    );
+    farm.host.replace("git", &script);
+    farm.host.script(&in_line("work", &[], &START_WRITES));
+
+    farm.until_not_started("not a git worktree").await;
+
+    assert!(gits.0.iter().all(is_alive));
+    assert_eq!(farm.worktrees(), 0);
+    assert!(!farm.has_branch(BRANCH));
+
+    std::fs::remove_file(farm.host.fakes.path().join("git")).unwrap();
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&stuck, writable).unwrap();
+    // Without its filter that git fails, and deletes the folder.
+    drop(Sleepers(gits.0[2..].to_vec()));
+    wait_for(|| !gits.0.iter().any(is_alive)).await;
+    assert!(!farm.worktree().exists());
+    let (status, body) = farm.work().await;
+    assert_eq!(status, 200, "{body}");
+    farm.until_run_is_at("running", "verify").await;
 }
 
 #[tokio::test]
