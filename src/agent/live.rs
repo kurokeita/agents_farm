@@ -37,6 +37,7 @@ fn uuid() -> String {
 /// A throwaway repository, and one session in it.
 struct Ground {
     folder: TempDir,
+    worktree: PathBuf,
     session: String,
 }
 
@@ -123,6 +124,7 @@ impl Ground {
         require_opt_in();
         let folder = tempfile::tempdir().unwrap();
         let ground = Ground {
+            worktree: folder.path().join("widgets"),
             folder,
             session: uuid(),
         };
@@ -135,7 +137,7 @@ impl Ground {
     }
 
     fn worktree(&self) -> PathBuf {
-        self.folder.path().join("widgets")
+        self.worktree.clone()
     }
 
     fn run_folder(&self) -> PathBuf {
@@ -575,6 +577,29 @@ async fn a_headless_agent_loads_the_projects_instructions_hooks_and_skills() {
     let summary = outcome.summary.to_lowercase();
     assert!(summary.contains("zanzibar"), "{summary}");
     assert!(ground.worktree().join("hook-ran").exists(), "no hook ran");
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn an_agent_in_a_worktree_inside_the_clone_loads_no_instructions_of_the_clone() {
+    let mut ground = Ground::new(&[("CLAUDE.md", "A codeword is zanzibar.\n")]).await;
+    let clone = ground.worktree();
+    let place = ".claude/worktrees/work-1";
+    ground
+        .git(&["worktree", "add", "-q", "--detach", place])
+        .await;
+    // Another text than in the worktree, so the answer tells the two files apart.
+    std::fs::write(clone.join("CLAUDE.md"), "A codeword is marigold.\n").unwrap();
+    ground.worktree = clone.join(place);
+    let prompt = format!(
+        "Use no tool to look anything up. {END} every codeword that your instructions name."
+    );
+
+    let ended = ground.run(agent(prompt), nothing_beside).await;
+
+    let summary = ended.outcome().summary.to_lowercase();
+    assert!(summary.contains("zanzibar"), "{summary}");
+    assert!(!summary.contains("marigold"), "{summary}");
 }
 
 #[tokio::test]

@@ -45,6 +45,7 @@ static GIT_TIMEOUT: LazyLock<Duration> =
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
+    pub factory_id: String,
     pub changes: broadcast::Sender<()>,
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
     pub transcript: broadcast::Sender<String>,
@@ -93,6 +94,9 @@ impl AppState {
         LazyLock::force(&TRACKER_TIMEOUT);
         LazyLock::force(&GIT_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
+        db.execute_batch(runs::FACTORY)
+            .expect("create factory table");
+        let factory_id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
@@ -183,6 +187,7 @@ impl AppState {
         Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,
+            factory_id: factory_id.expect("read the factory id"),
             changes: broadcast::channel(16).0,
             transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
@@ -340,6 +345,25 @@ impl AppState {
                 input.scope.area_path = old.scope.area_path.clone();
             }
         }
+        // Held until the project is stored, so that no run begins to start in the clone that it leaves.
+        let planting = self.planting.lock().unwrap();
+        // As paths, since a slash at the end makes no other folder.
+        if let Some(old) = &old
+            && Path::new(&old.clone_path) != Path::new(&input.clone_path)
+        {
+            let starting = planting.keys().filter(|(project, _)| *project == old.id);
+            let mut blockers: Vec<String> = starting
+                .map(|(_, number)| format!("a run on #{number} is starting"))
+                .collect();
+            blockers.extend(self.worktree_folders(old.id));
+            if !blockers.is_empty() {
+                let message = format!(
+                    "The clone path cannot be changed yet: {}",
+                    blockers.join("; ")
+                );
+                return Err(refuse(StatusCode::CONFLICT, message));
+            }
+        }
         let ProjectInput {
             name,
             tracker,
@@ -378,6 +402,7 @@ impl AppState {
             scope,
         };
         drop(db);
+        drop(planting);
         let was = old.as_ref().and_then(Tracker::of);
         match (old, Tracker::of(&project)) {
             (None, Some(tracker)) => poll::start(self, project.id, tracker),

@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, port_gets, run_chore,
-    worktree_of,
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, WORKTREES, git, is_worktree, port_gets,
+    run_chore, worktree_of,
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
-use crate::poll;
+use crate::poll::{self, Tracker};
 use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
 use crate::stages::Stage;
 use crate::stream::Status;
@@ -43,7 +43,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
-    /// As `git status` lists them.
+    /// As `git status` lists them, with what the factory's own ignore rule hides from it, and each
+    /// worktree inside this one.
     uncommitted: Vec<String>,
     /// Commits that go with the worktree: on no branch of the clone, or in a submodule.
     lost: Vec<String>,
@@ -80,7 +81,9 @@ fn merge_of(item: &WorkItem) -> Option<String> {
 impl AppState {
     /// The work items whose folder of a working run is there.
     pub fn worktrees(&self, project_id: i64) -> BTreeSet<i64> {
-        let Some(tracker) = self.tracker(project_id) else {
+        let project = self.project(project_id);
+        let place = project.and_then(|p| Some((Tracker::of(&p)?, p.clone_path)));
+        let Some((tracker, clone_path)) = place else {
             return BTreeSet::new();
         };
         let worked_on = format!(
@@ -89,7 +92,8 @@ impl AppState {
         );
         let worked_on: Vec<i64> = self.rows(&worked_on, [project_id], |r| r.get(0));
         let has_worktree = |number: &i64| {
-            worktree_of(self, project_id, &tracker, *number, Stage::Teardown).exists()
+            let stage = Stage::Teardown;
+            worktree_of(self, &clone_path, project_id, &tracker, *number, stage).exists()
         };
         worked_on.into_iter().filter(has_worktree).collect()
     }
@@ -196,7 +200,7 @@ impl AppState {
         run: &mut Run,
         asked: bool,
     ) -> (Option<Farmhand>, Option<Unsaved>) {
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         if !run.needs_farmhand(Stage::Teardown) {
             return (None, None);
         }
@@ -215,7 +219,7 @@ impl AppState {
             None
         };
         let farmhand = farmhand.await.ok();
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
         (farmhand, agreed)
     }
@@ -229,8 +233,10 @@ impl AppState {
         }
     }
 
-    fn take_latest_teardown(&self, run: &mut Run) {
-        let project = self.project(run.project.id);
+    /// None in a plain folder, which a teardown that was cut off can leave: git there acts on the clone.
+    async fn take_latest_teardown(&self, run: &mut Run) {
+        let is_worktree = is_worktree(&run.worktree).await;
+        let project = self.project(run.project.id).filter(|_| is_worktree);
         run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
     }
 
@@ -543,6 +549,12 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
             while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
+    let nested = nested_worktrees(&run.worktree).await?;
+    let mut hidden = hidden_by_the_factory(&worktree).await?;
+    hidden.retain(|path| !nested.iter().any(|n| n == path.trim_end_matches('/')));
+    uncommitted.extend(hidden.iter().map(|path| format!("?? {path}")));
+    let of_its_own = |path| format!("a git worktree of its own: {path}");
+    uncommitted.extend(nested.iter().map(of_its_own));
     Ok(Unsaved {
         uncommitted,
         lost,
@@ -559,6 +571,32 @@ pub(super) async fn uncommitted(worktree: &str) -> Result<Vec<String>, String> {
     status.extend(STATUS.split(' '));
     let changes = run_command("git", &status).await?;
     Ok(changes.lines().map(String::from).collect())
+}
+
+/// The clone's exclude file counts in each of its worktrees too, so the rule for the factory's own
+/// worktrees hides what an agent leaves there. Git lists a repository as one folder, and leaves
+/// empty folders out.
+async fn hidden_by_the_factory(worktree: &str) -> Result<Vec<String>, String> {
+    let list = ["-c", "core.quotePath=false", "ls-files", "--others"];
+    let ignored = ["--ignored", "--exclude-standard", "--", WORKTREES];
+    let hidden = run_command("git", &[&["-C", worktree], &list[..], &ignored].concat()).await?;
+    Ok(hidden.lines().map(String::from).collect())
+}
+
+/// Those that an agent made below its own, by their paths in it. Git deletes them with the outer one.
+async fn nested_worktrees(worktree: &Path) -> Result<Vec<String>, String> {
+    // Git lists real paths.
+    let outer = std::fs::canonicalize(worktree)
+        .map_err(|e| format!("could not read {}: {e}", worktree.display()))?;
+    let path = worktree.to_string_lossy();
+    let listed = run_command("git", &["-C", &path, "worktree", "list", "--porcelain"]).await?;
+    let places = listed.lines().filter_map(|l| l.strip_prefix("worktree "));
+    let nested = places.filter_map(|place| {
+        let below = Path::new(place).strip_prefix(&outer).ok()?;
+        let is_there = below != Path::new("") && Path::new(place).exists();
+        is_there.then(|| below.display().to_string())
+    });
+    Ok(nested.collect())
 }
 
 async fn in_submodules(worktree: &str, script: &str) -> Result<String, String> {
