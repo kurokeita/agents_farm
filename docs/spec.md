@@ -1580,7 +1580,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - An existing draft pull request stays the run's pull request. Draft PR pushes to it and opens no second one.
 - **Worktree gone** (deleted by hand, or torn down): the host cuts a new worktree on the existing branch, the local one or else the remote one, and runs the project's setup again.
 - **Another folder at its path**, one that git does not know as a worktree or that no stored run accounts for: the run start is refused and names the folder. The host removes nothing there, since it may hold work.
-- Git refuses to check out one branch in two worktrees, and the host never overrides that. When the branch is checked out elsewhere, the run start fails with git's own message, which names the other folder. A test holds this against real git.
+- Git refuses to check out one branch in two worktrees, and the host never overrides that. When the work item has an earlier working run and its branch is checked out elsewhere, the run start fails with git's own message, which names the other folder. A test holds this against real git. A first run makes a new branch, so git refuses any branch name that the clone already has, checked out or not. That message names the branch and no folder.
 - With no such branch, the host cuts a fresh branch from main, as for a first run.
 - There is no "start clean" choice in the factory. The dev who wants one tears the worktree down first.
 - A rework run uses the same branch and worktree. See Rework.
