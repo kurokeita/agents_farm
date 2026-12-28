@@ -278,6 +278,8 @@ test("working directories are picked inside the clone, the first one as the defa
 	const fetchMock = stubFetch(200, { project: widgets, warning: null });
 	showProjects("/projects/1", widgets);
 	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const group = screen.getByRole("group", { name: /^Working directories/ });
+	expect(group).toHaveAccessibleDescription(/\.claude\/settings\.json/);
 	const add = screen.getByRole("button", { name: "Add working directory" });
 	for (const place of [1, 2, 3]) {
 		fireEvent.click(add);

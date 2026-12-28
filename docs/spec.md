@@ -724,7 +724,7 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
 
-  **Unverified:** that a headless agent loads user and project instruction files, hooks and skills; this is from the documentation and was not tested.
+  **Unverified:** that a headless agent loads user and project instruction files, hooks and skills; this is from the documentation and was not tested. The project's hooks load only for an agent that starts in the folder that holds them in its `.claude/settings.json`. See Agent runner.
 - The factory does not use the flag that skips those files, because that flag also drops skills and needs an API key.
 - See Projects for the environment variables that switch such a hook off.
 
@@ -834,7 +834,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - A set effort goes in as `--effort`. The host leaves the flag out while no effort is set.
 - The host removes `CLAUDECODE` from the agent's environment, because the factory may itself be started from a Claude session.
 - The host does not read `capabilities`: nothing it sends depends on one.
-- A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
+- A headless agent loads the user's instruction files, hooks and skills, and the project's instruction files and skills. It loads the project's hooks, permission rules and enabled plugins only from the `.claude/settings.json` of its start directory. See Commands and consent.
+- An agent that starts below the root of the worktree therefore runs without the hooks, permission rules and enabled plugins of the root's `.claude/settings.json`. To keep them, the dev starts the run in `.` and ticks the other directories. The whole worktree is then a working directory too, so no edit in it falls outside.
 - The host sets each variable of the project's environment variable list on every agent's process. See Projects.
 - The host sets `WORKTREE_PORT` to the worktree's port on every agent's process of a working run. It wins over a variable of that name in the project's list.
 - There is no CLI version pin and no CLI version check.
@@ -843,7 +844,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 **Unverified:** that an agent that starts in a subfolder loads the `CLAUDE.md` and the skills of that folder and of every parent up to the root of the repository.
 
-**Unverified:** that `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with the variable above.
+**Unverified:** that `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with the variable above. It does not load the hooks or permission rules of that directory.
+
+**Unverified:** that the CLI reads the shared `.claude/settings.json` only from the directory it starts in, and not from a parent as it does with `CLAUDE.md` and skills.
+
+**Unverified:** what the `auto` mode does with an edit outside the working directories, which are the start directory, the added ones and the run's folder. The documentation says only that an edit inside them is approved, and that the setting `permissions.blockWritesOutsideWorkingDirectories` refuses every edit outside them. If such an edit is denied, an agent that starts in a subfolder cannot change a file at the root of its worktree.
 
 **Unverified:** that with the sandbox on, git commands can fail with an `index.lock` error when `claude` runs in a subfolder of a worktree. If that holds for the dev's settings, a committing agent that starts in a subfolder fails.
 
@@ -2353,6 +2358,7 @@ One dialog adds a project and edits one. It holds these fields:
 - The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.
 - A setup script and a teardown script each have an arguments field, which is typed.
 - The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
+- The working directories say below them that an agent that starts below the root does not load the root's `.claude/settings.json`, and how to keep it. See Agent runner.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
 
@@ -2495,7 +2501,9 @@ The tracker research lists four more untested items that no rule in this spec re
 | The CLI prunes its sessions after 30 days by default. | Run lifecycle |
 | An agent in a worktree inside the clone does not also load the `CLAUDE.md` of the clone. | Backend |
 | An agent that starts in a subfolder loads the `CLAUDE.md` and the skills of that folder and of every parent up to the root of the repository. | Agent runner |
-| `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. | Agent runner |
+| `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. It does not load the hooks or permission rules of that directory. | Agent runner |
+| The CLI reads the shared `.claude/settings.json`, with its hooks, permission rules and enabled plugins, only from the directory it starts in, and not from a parent. | Agent runner, Commands and consent |
+| What the `auto` mode does with an edit outside the start directory, the added directories and the run's folder. | Agent runner |
 | With the sandbox on, git commands can fail with an `index.lock` error when `claude` runs in a subfolder of a worktree. | Agent runner |
 
 ### Processes and git

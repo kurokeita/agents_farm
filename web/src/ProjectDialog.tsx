@@ -169,12 +169,14 @@ function Rows<T>(props: {
 	noun: string;
 	rows: T[];
 	blank: T;
+	hint?: string;
 	onChange: (rows: T[]) => void;
 	children: (row: T, place: number, onRow: (row: T) => void) => ReactNode;
 }) {
 	const { noun, rows, onChange } = props;
+	const hint = useId();
 	return (
-		<fieldset className="field">
+		<fieldset className="field" aria-describedby={props.hint && hint}>
 			<legend>{props.legend}</legend>
 			{rows.map((row, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: the rows hold no state, and the focus stays in place
@@ -199,6 +201,7 @@ function Rows<T>(props: {
 			>
 				Add {noun}
 			</Button>
+			{props.hint && <small id={hint}>{props.hint}</small>}
 		</fieldset>
 	);
 }
@@ -494,6 +497,9 @@ function ProjectForm({
 				noun="working directory"
 				rows={workingDirectories}
 				blank=""
+				hint={
+					'Agents that start below the root do not load the root\'s .claude/settings.json (hooks, permission rules, plugins). To keep those, start in "." and add the other directories.'
+				}
 				onChange={(rows) => {
 					setWorkingDirectories(rows);
 					if (!defaultDirectory || !rows.includes(defaultDirectory))

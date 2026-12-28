@@ -614,7 +614,15 @@ async fn an_agent_in_a_worktree_inside_the_clone_loads_no_instructions_of_the_cl
 #[ignore = "live"]
 async fn an_agent_in_a_subfolder_loads_its_skills_and_those_of_an_added_directory() {
     let skill = |name| format!("---\nname: {name}\ndescription: Garden work.\n---\n\nDo it.\n");
+    let hook = |of| {
+        let command = format!("touch \"$(git rev-parse --show-toplevel)/{of}-hook-ran\"");
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}})
+            .to_string()
+    };
     let mut ground = Ground::new(&[
+        (".claude/settings.json", &hook("root")),
+        ("apps/web/.claude/settings.json", &hook("start")),
+        ("apps/api/.claude/settings.json", &hook("added")),
         ("CLAUDE.md", "A codeword is zanzibar.\n"),
         ("apps/web/CLAUDE.md", "A codeword is marigold.\n"),
         ("apps/api/CLAUDE.md", "A codeword is juniper.\n"),
@@ -644,6 +652,13 @@ async fn an_agent_in_a_subfolder_loads_its_skills_and_those_of_an_added_director
 
     let ended = ground.run(agent, nothing_beside).await;
 
+    for of in ["start", "root", "added"] {
+        let ran = ground.worktree().join(format!("{of}-hook-ran")).exists();
+        let answer = if ran { "runs" } else { "does not run" };
+        finding(&format!(
+            "the hook of the {of} directory {answer} for an agent in a subfolder"
+        ));
+    }
     let seen = recording::seen(&ended.log);
     let loaded = seen
         .iter()
@@ -656,6 +671,45 @@ async fn an_agent_in_a_subfolder_loads_its_skills_and_those_of_an_added_director
     for codeword in ["zanzibar", "marigold", "juniper"] {
         assert!(summary.contains(codeword), "{summary}");
     }
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn whether_an_agent_in_a_subfolder_can_edit_a_file_at_the_root_of_its_worktree() {
+    let mut ground = Ground::new(&[("apps/web/README.md", "# Web\n")]).await;
+    let place = ".claude/worktrees/work-1";
+    ground
+        .git(&["worktree", "add", "-q", "--detach", place])
+        .await;
+    ground.worktree = ground.worktree().join(place);
+    let file = ground.worktree().join("README.md");
+    let prompt = format!(
+        "Read {} with the Read tool. Then replace the word greeting in it by farewell, with one \
+         call of the Edit tool. Try each just once, and use no other tool, also after a refusal. \
+         Then say ok.",
+        file.display()
+    );
+    let agent = Agent {
+        stage: Stage::Implement,
+        start_directory: "apps/web",
+        ..agent(prompt)
+    };
+
+    let ended = ground.run(agent, nothing_beside).await;
+
+    let calls = ended.live.calls();
+    let edit = calls.iter().find(|(_, name, _)| name == "Edit");
+    let (edit, ..) = edit.unwrap_or_else(|| panic!("the agent did not try the edit: {calls:?}"));
+    let events = ended.live.events.lock().unwrap();
+    let answer = events.iter().find_map(|event| match event {
+        Event::ToolResult { id, content, .. } if id == edit => Some(content),
+        _ => None,
+    });
+    let edited = std::fs::read_to_string(file).unwrap().contains("farewell");
+    let outcome = if edited { "can" } else { "cannot" };
+    finding(&format!(
+        "an agent in a subfolder {outcome} edit a file at the root of its worktree: {answer:?}"
+    ));
 }
 
 #[tokio::test]
