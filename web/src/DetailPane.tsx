@@ -686,13 +686,17 @@ export function DetailPane({
 		return () => openTranscript(undefined);
 	}, [agent]);
 	// The dialog gives the focus back to what opened it, but that inbox entry may be gone.
-	useEffect(
-		() => () => {
-			if (document.activeElement === document.body)
-				document.querySelector<HTMLElement>(".pane.pinned")?.focus();
-		},
-		[],
-	);
+	// So may the whole pinned inbox, in a window that has become narrow.
+	useEffect(() => {
+		const find = (selector: string) =>
+			document.querySelector<HTMLElement>(selector);
+		const wasPinned = find(".pane.pinned") !== null;
+		return () => {
+			if (document.activeElement !== document.body) return;
+			const button = wasPinned ? find(".toolbar [aria-expanded]") : null;
+			(find(".pane.pinned") ?? button)?.focus();
+		};
+	}, []);
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>

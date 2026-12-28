@@ -400,6 +400,22 @@ test("the keyboard still reaches a pinned inbox after its work item closes", asy
 	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
 });
 
+test("the toolbar gets the focus when a pane opened from a pinned inbox closes in a narrow window", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	show([farewell]);
+	const open = screen.getByRole("button", { name: /^Open #7/ });
+	act(() => open.focus());
+	fireEvent.click(open);
+	const pane = await screen.findByRole("dialog", { name: "Add a farewell" });
+	await waitFor(() => expect(pane).toContainElement(focused()));
+	resize("narrow");
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus();
+});
+
 test("a pinned inbox that was closed stays closed through a narrow window, unless it was opened there", () => {
 	localStorage.setItem("inboxPinned", "true");
 	const resize = stubWindow();
