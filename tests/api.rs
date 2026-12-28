@@ -11019,8 +11019,9 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
     }
 }
 
-#[tokio::test]
-async fn a_cut_off_checkout_that_git_has_forgotten_is_deleted_and_starts_afresh() {
+/// With a file in the folder of the cut-off start. As a git that is killed while it deletes: it drops
+/// the record first.
+async fn forgotten_by_git() -> (TriageFarm, std::path::PathBuf) {
     let (farm, pids) = TriageFarm::cut_off_in_its_checkout("work", "exec sleep 60").await;
     let gits = Sleepers(pids);
     for pid in &gits.0 {
@@ -11028,11 +11029,30 @@ async fn a_cut_off_checkout_that_git_has_forgotten_is_deleted_and_starts_afresh(
         let _ = Command::new("kill").args(kill).status();
     }
     wait_for(|| !gits.0.iter().any(is_alive)).await;
-    // As a git that is killed while it deletes: it drops the record first.
     let left = farm.worktree().join("left");
     std::fs::write(&left, "").unwrap();
     std::fs::remove_dir_all(farm.clone.path().join(".git/worktrees")).unwrap();
     assert_eq!(farm.worktrees(), 0);
+    (farm, left)
+}
+
+#[tokio::test]
+async fn a_cut_off_checkout_stays_when_the_host_cannot_see_whether_its_git_is_alive() {
+    let (farm, left) = forgotten_by_git().await;
+    // No Plant starts before a good poll, so `ps` is broken in time.
+    let farm = farm.restarted(json!({}));
+    farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
+    farm.host.script(&in_line("work", &[], &START_WRITES));
+
+    farm.until_not_started("not a git worktree").await;
+
+    assert!(left.exists());
+    assert!(!farm.has_branch(BRANCH));
+}
+
+#[tokio::test]
+async fn a_cut_off_checkout_that_git_has_forgotten_is_deleted_and_starts_afresh() {
+    let (farm, left) = forgotten_by_git().await;
 
     let farm = farm.restarted(in_line("work", &[], &START_WRITES));
 

@@ -70,8 +70,9 @@ pub(super) async fn take_back(
 }
 
 /// The `git worktree add` of a factory that ended can live on. It writes into the folder, and when it
-/// fails it deletes that folder, also one that a new start cut.
-async fn end_leftover_git(worktree: &Path) {
+/// fails it deletes that folder, also one that a new start cut. `false` when nobody can tell whether
+/// one is alive.
+async fn end_leftover_git(worktree: &Path) -> bool {
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let folder = format!("/{name} ");
     let cuts_it = |command: &str| {
@@ -80,11 +81,13 @@ async fn end_leftover_git(worktree: &Path) {
     };
     loop {
         let list = ["-A", "-ww", "-o", "pid=", "-o", "args="];
-        let table = run_command("ps", &list).await.unwrap_or_default();
+        let Ok(table) = run_command("ps", &list).await else {
+            return false;
+        };
         let mut processes = table.lines().filter_map(|l| l.trim().split_once(' '));
         let git = processes.find(|(_, command)| cuts_it(command.trim_start()));
         let Some(pid) = git.and_then(|(pid, _)| pid.parse().ok()) else {
-            return;
+            return true;
         };
         kill_tree(pid, &start_time(pid).await).await;
         sleep(Duration::from_millis(50)).await;
@@ -110,11 +113,12 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
     if begun.cut.is_some() {
-        let _ = timeout(state.grace, end_leftover_git(&worktree)).await;
+        let none_left = timeout(state.grace, end_leftover_git(&worktree)).await;
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
         // folder was there when the start stored its cut, so this one holds no work. One that git
         // still knows is left to git: without its `.git` file, git would keep the record for good.
-        if worktree.exists()
+        if none_left == Ok(true)
+            && worktree.exists()
             && !is_worktree(&worktree).await
             && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
         {
