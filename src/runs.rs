@@ -1158,6 +1158,13 @@ pub fn new_uuid(db: &Connection) -> rusqlite::Result<String> {
 /// Relative to the clone. The dev's own worktrees and those of another factory can be there too.
 const WORKTREES: &str = ".claude/worktrees";
 
+/// By the real path of the clone, as git records it. With another name git does not know a worktree
+/// whose folder is gone.
+fn worktrees_in(clone_path: &str) -> PathBuf {
+    let real = std::fs::canonicalize(clone_path);
+    real.unwrap_or_else(|_| clone_path.into()).join(WORKTREES)
+}
+
 /// Names the repo too: a run outlives a change of its project's Tracker URL.
 fn worktree_of(
     state: &AppState,
@@ -1174,7 +1181,7 @@ fn worktree_of(
         "work"
     };
     let name = format!("{kind}-{}-{project}-{tracker}-{number}", state.factory_id);
-    Path::new(clone_path).join(WORKTREES).join(name)
+    worktrees_in(clone_path).join(name)
 }
 
 impl AppState {
@@ -1184,7 +1191,7 @@ impl AppState {
         let Some(clone_path) = self.project(project).map(|p| p.clone_path) else {
             return vec![];
         };
-        let folders = std::fs::read_dir(Path::new(&clone_path).join(WORKTREES));
+        let folders = std::fs::read_dir(worktrees_in(&clone_path));
         let of_project = format!("{}-{project}-", self.factory_id);
         let mut found: Vec<String> = folders
             .into_iter()

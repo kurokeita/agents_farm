@@ -7238,6 +7238,20 @@ async fn a_worktree_deleted_by_hand_is_cut_again_on_the_branch_that_is_left() {
 }
 
 #[tokio::test]
+async fn a_clone_path_through_a_symlink_takes_a_worktree_deleted_with_its_folder() {
+    let farm = TriageFarm::stopped().await;
+    let link = farm.fake_file("clone");
+    std::os::unix::fs::symlink(farm.clone.path(), &link).unwrap();
+    std::fs::remove_dir_all(farm.clone.path().join(".claude/worktrees")).unwrap();
+    let (status, body) = farm.save_settings(json!({"clonePath": link})).await;
+    assert_eq!(status, 200, "{body}");
+
+    farm.work_again().await;
+
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+}
+
+#[tokio::test]
 async fn a_folder_that_is_no_worktree_of_an_earlier_run_is_refused_and_left_alone() {
     let farm = TriageFarm::stopped().await;
     std::fs::remove_dir_all(farm.worktree()).unwrap();
@@ -10302,6 +10316,25 @@ async fn an_un_plant_takes_back_what_a_cut_off_start_left_on_its_own_tracker_or_
 }
 
 #[tokio::test]
+async fn a_cut_off_start_is_taken_back_in_the_clone_where_it_was_made() {
+    let farm = TriageFarm::hangs_after_the_claim("work").await;
+    let farm = farm.restarted(in_line("work", &["kurokeita"], &START_WRITES));
+    farm.until_agents_started(1).await;
+    let other = clone_with_origin(Some(OUR_URL));
+    let commit = ["commit", "-q", "--allow-empty", "-m", "only here"];
+    git(other.path(), &commit);
+    git(other.path(), &["branch", BRANCH]);
+    std::fs::remove_dir_all(farm.clone.path().join(".claude/worktrees")).unwrap();
+    let (status, body) = edit_project(&farm.host, 1, other.path(), OUR_URL).await;
+    assert_eq!(status, 200, "{body}");
+
+    farm.stop_run(2).await;
+
+    git(other.path(), &["rev-parse", "--verify", BRANCH]);
+    assert!(!farm.has_branch(BRANCH), "the start made it");
+}
+
+#[tokio::test]
 async fn a_cut_off_plant_that_cannot_start_leaves_nothing_behind_or_says_what() {
     for (assignee, writes, why) in [
         (
@@ -12787,6 +12820,7 @@ fn worktree_in(clone: &Path, data: &Path, kind: &str, item: &str) -> std::path::
     let id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
     let id: String = id.unwrap();
     let name = format!("{kind}-{id}-1-{item}");
+    let clone = clone.canonicalize().unwrap();
     clone.join(".claude/worktrees").join(name)
 }
 

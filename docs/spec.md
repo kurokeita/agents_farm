@@ -1764,7 +1764,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 ### Factory worktrees
 
-- Factory worktrees live in the project's clone, at `<clone>/.claude/worktrees/<name>`. The place is the same for every project, and there is no setting for it.
+- Factory worktrees live in the project's clone, at `<clone>/.claude/worktrees/<name>`. The place is the same for every project, and there is no setting for it. When the clone path goes through a symlink, `<clone>` is its real path, since git records a worktree under that one.
 - A triage run's name is `triage-<factory id>-<project id>-<owner>_<repo>-<work item number>`, a detached checkout of the remote's default branch. The name for a working run and its rework runs is `work-<factory id>-<project id>-<owner>_<repo>-<work item number>`, on the run's own branch.
 - The dev's own worktrees and those of another factory can be in the same folder. The host lists, reuses, counts and tears down only the folders whose name carries its own factory id. So two factories can share a clone, also when both hold the project under the same project id. See Run lifecycle for a copied data folder.
 - Before the host cuts a worktree, it makes git ignore `.claude/worktrees/`, so `git status` in the clone shows no factory worktree. The rule goes into the clone's local exclude file, `info/exclude`, so no tracked file changes and nothing is committed. Git names the file, which for a clone that is itself a linked worktree is in the main repository.
