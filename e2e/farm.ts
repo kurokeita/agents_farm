@@ -129,6 +129,16 @@ export async function startFarm(
 			inClone("remote", "set-url", "origin", at("remote"));
 			inClone("push", "-q", "origin", "main");
 		},
+		/** A second project on the same tracker, for a repository of its own. */
+		async addWebProject() {
+			const clonePath = at("web");
+			git("clone", "-q", at("clone"), clonePath);
+			const setOrigin = ["-C", clonePath, "remote", "set-url", "origin"];
+			git(...setOrigin, "https://github.com/acme/web.git");
+			const project = { name: "Web", tracker: "github", trackerUrl, clonePath };
+			expect(await post("", project)).toBe(200);
+			git(...setOrigin, at("remote"));
+		},
 		async close() {
 			await stop(host.child);
 			rmSync(folder, { recursive: true, force: true });

@@ -231,6 +231,53 @@ const drafted = {
 	},
 };
 
+test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
+	page,
+}) => {
+	const access = "repo view acme/web --json nameWithOwner";
+	farm = await startFarm((at) => ({
+		gh: [
+			...ghCalls([ready]),
+			{ args: access.split(" "), stdout: "{}" },
+			{ args: unready.split(" ") },
+		],
+		claude: { ...triage, asks: false, until: at("never") },
+	}));
+	await farm.addProject();
+	await farm.addWebProject();
+	const web = await page.context().newPage();
+	await web.goto(`${farm.host.base}/projects/2`);
+	await expect(toolbarButton(web, "Seed bag · 1")).toBeVisible();
+	await page.goto(`${farm.host.base}/projects/1`);
+
+	await toolbarButton(page, "Seed bag · 1").press("Enter");
+	const plant = page.getByRole("button", { name: "Plant and start work #7" });
+	await plant.press("Enter");
+	await page.getByRole("button", { name: "Start run" }).press("Enter");
+
+	await expect(toolbarButton(web, "Seed bag · 0")).toBeVisible();
+	await expect(web.getByRole("button", { name: /#7/ })).toBeHidden();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	const tearDown = pane.getByRole("button", { name: "Tear down" });
+	await pane.getByRole("tab", { name: "Transcript" }).press("Enter");
+	await pane.getByRole("button", { name: "Stop" }).press("Enter");
+	await expect(tearDown).toBeEnabled({ timeout: 15_000 });
+	await expect(toolbarButton(web, "Seed bag · 0")).toBeVisible();
+	await tearDown.press("Enter");
+	const confirm = page
+		.getByRole("dialog", { name: "Tear down the worktree" })
+		.getByRole("button", { name: "Tear down" });
+	await expect(confirm).toBeEnabled();
+	await confirm.press("Enter");
+
+	await expect(toolbarButton(web, "Seed bag · 1")).toBeVisible();
+	await toolbarButton(web, "Seed bag · 1").press("Enter");
+	await expect(
+		web.getByRole("button", { name: "Plant and start work #7" }),
+	).toBeVisible();
+});
+
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
 	page,
 }) => {

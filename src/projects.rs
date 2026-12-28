@@ -261,9 +261,10 @@ impl AppState {
 
     pub fn snapshot(&self) -> String {
         let polls = self.polls.lock().unwrap().clone();
+        let holds = self.holds();
         let polls: BTreeMap<i64, PollResult> = polls
             .into_iter()
-            .map(|(id, poll)| (id, poll.with_runs(self, id)))
+            .map(|(id, poll)| (id, poll.with_runs(self, &holds, id)))
             .collect();
         json!({
             "farm": {
@@ -286,7 +287,7 @@ impl AppState {
         self.list().into_iter().find(|p| p.id == id)
     }
 
-    fn list(&self) -> Vec<Project> {
+    pub fn list(&self) -> Vec<Project> {
         self.rows(
             "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope
              FROM projects ORDER BY id",
@@ -306,10 +307,16 @@ impl AppState {
         )
     }
 
-    /// Two projects on one tracker could each run an agent on the same work item.
-    fn check_tracker_is_free(&self, id: Option<i64>, input: &ProjectInput) -> Result<(), Failure> {
+    /// Projects of two repositories can read one scope: a run holds its work item. See `holds`.
+    fn check_tracker_is_free(
+        &self,
+        id: Option<i64>,
+        input: &ProjectInput,
+        repo_url: &str,
+    ) -> Result<(), Failure> {
         let reads_it = |p: &Project| {
             Some(p.id) != id
+                && p.repo_url.eq_ignore_ascii_case(repo_url)
                 && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
                 && p.scope.overlaps(&input.scope)
         };
@@ -333,7 +340,7 @@ impl AppState {
     ) -> Result<Project, Failure> {
         let _saving = self.saving.lock().unwrap();
         // Again, since another save can have ended during this one's auth check.
-        self.check_tracker_is_free(id, &input)?;
+        self.check_tracker_is_free(id, &input, &repo_url)?;
         let old = id.and_then(|id| self.project(id));
         // Both trackers ignore case in these names, so the stored spelling stays.
         if let Some(old) = &old
@@ -623,7 +630,7 @@ impl Settings {
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: i64,
-    name: String,
+    pub name: String,
     pub tracker: String,
     pub tracker_url: String,
     pub clone_path: String,
@@ -876,7 +883,6 @@ async fn save(
     };
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
-    state.check_tracker_is_free(id, &input)?;
     let origin = origin_url(&input.clone_path).await?;
     let folders = input.settings.check_working_directories(&input.clone_path);
     folders.map_err(bad_request)?;
@@ -884,13 +890,15 @@ async fn save(
     let (repo_url, warning) = match &tracker {
         Tracker::GitHub(repo) => {
             let origin_repo = github_origin(&origin)?;
-            let warning = auth_check(&repo.path(), &origin_repo).await;
-            (format!("https://github.com/{origin_repo}"), warning)
+            let repo_url = format!("https://github.com/{origin_repo}");
+            state.check_tracker_is_free(id, &input, &repo_url)?;
+            (repo_url, auth_check(&repo.path(), &origin_repo).await)
         }
         Tracker::AzureDevOps(board) => {
             let repo = azure::Repo::of(&origin).ok_or_else(|| {
                 bad_request("the clone's origin is not a repo on Azure DevOps, but the tracker is")
             })?;
+            state.check_tracker_is_free(id, &input, &repo.url())?;
             (repo.url(), azure::auth_check(board, &repo).await)
         }
     };
@@ -922,6 +930,50 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_scope_is_free_for_another_repository_or_another_area() {
+        let db = Connection::open_in_memory().unwrap();
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
+        let board = "https://dev.azure.com/acme/farm";
+        let api = format!("{board}/_git/api");
+        let insert =
+            "INSERT INTO projects (name, tracker, tracker_url, clone_path, repo_url, scope)
+             VALUES ('Api', 'azure_devops', ?1, '/api', ?2, ?3)";
+        let scope = json!({"areaPath": "Farm\\Barn"}).to_string();
+        let db = state.db.lock().unwrap();
+        db.execute(insert, [board, &api, &scope]).unwrap();
+        drop(db);
+        for (id, url, area, repo, is_free) in [
+            (None, board, "Farm\\Barn", "api", false),
+            (None, board, "farm", "API", false),
+            (
+                None,
+                "https://dev.azure.com/Acme/Farm",
+                "Farm",
+                "api",
+                false,
+            ),
+            (Some(2), board, "Farm\\Barn\\Loft", "api", false),
+            (None, board, "Farm\\Barn", "web", true),
+            (Some(2), board, "Farm", "web", true),
+            (None, board, "Farm\\Shed", "api", true),
+            (
+                None,
+                "https://dev.azure.com/acme/other",
+                "Farm",
+                "api",
+                true,
+            ),
+            (Some(1), board, "Farm\\Barn", "api", true),
+        ] {
+            let input = json!({"name": "New", "tracker": "azure_devops", "trackerUrl": url,
+                "clonePath": "/new", "areaPath": area});
+            let input = serde_json::from_value(input).unwrap();
+            let checked = state.check_tracker_is_free(id, &input, &format!("{board}/_git/{repo}"));
+            assert_eq!(checked.is_ok(), is_free, "{id:?} {url} {area} {repo}");
+        }
+    }
 
     #[tokio::test]
     async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {

@@ -461,6 +461,8 @@ pub async fn start(
     if rows.is_empty() && instructions.trim().is_empty() {
         return Err(bad_request("Pick a row or write an instruction"));
     }
+    // First, since a held work item is not on this board and has nothing left to fix.
+    state.holds().check(project_id, number)?;
     let left = state.left_to_fix(project_id, number).await?;
     for picked in &mut rows {
         picked.subject = left.subject_of(&picked.row).ok_or_else(|| {

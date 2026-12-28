@@ -47,6 +47,7 @@ impl AppState {
     /// Keeps runs and other moves off the work item until its entry in `moving` goes.
     fn reserve_move(&self, project_id: i64, number: i64) -> Result<(), Failure> {
         let planting = self.planting.lock().unwrap();
+        let holds = self.holds();
         let mut moving = self.moving.lock().unwrap();
         self.check_not_removing(project_id)?;
         let key = (project_id, number);
@@ -54,7 +55,9 @@ impl AppState {
             let message = format!("#{number} has an unfinished run");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        if moving.contains_key(&key) {
+        holds.check(project_id, number)?;
+        let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(project_id, *p);
+        if moving.keys().any(is_same) {
             let message = format!("#{number} is being moved already");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
