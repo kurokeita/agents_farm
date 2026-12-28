@@ -150,14 +150,14 @@ test.each([
 		{ state: "drafted" },
 		"Publish",
 		"Publish #7?",
-		/Reviewers are notified, and that cannot be taken back/,
+		/is published, except those that belong to another project of this factory\. Reviewers are notified, and that cannot be taken back/,
 		"publish",
 	],
 	[
 		{ state: "ready-for-merge" },
 		"Un-publish",
 		"Un-publish #7?",
-		/back to a draft/,
+		/back to a draft, except those that belong to another project of this factory/,
 		"unpublish",
 	],
 	[
