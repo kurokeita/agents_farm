@@ -36,11 +36,11 @@ window.addEventListener(
 
 function RefreshProject({ project, poll }: { project: number; poll?: Poll }) {
 	const [error, setError] = useState<string>();
-	const status = poll?.status;
-	const [lastStatus, setLastStatus] = useState(status);
-	if (status !== lastStatus) {
-		setLastStatus(status);
-		if (status === "ok") setError(undefined);
+	const endedWell = poll?.status === "ok" && !poll.reading;
+	const [lastEndedWell, setLastEndedWell] = useState(endedWell);
+	if (endedWell !== lastEndedWell) {
+		setLastEndedWell(endedWell);
+		if (endedWell) setError(undefined);
 	}
 	async function press() {
 		setError(undefined);

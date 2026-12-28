@@ -913,6 +913,19 @@ test("Refresh in the top bar shows why its poll failed until a poll succeeds", a
 	expect(error).not.toBeInTheDocument();
 });
 
+test("a Refresh error that came after a good poll goes at the next good poll", async () => {
+	stubFetch(409, { error: "the project is being removed" });
+	polled([]);
+
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("the project is being removed");
+	pollBrings({ reading: true });
+	expect(error).toBeVisible();
+
+	pollBrings({ reading: false });
+	expect(error).not.toBeInTheDocument();
+});
+
 test("the error of a Refresh does not show at another project", async () => {
 	stubFetch(502, { error: "connection refused" });
 	polled([]);
