@@ -1588,8 +1588,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Teardown
 
 - Teardown is due when every pull request that the project counts for a work item with a factory worktree is merged. See Holding for which ones count and Backend for how the host detects it.
-- It is not due yet while the project leaves out a linked pull request only because another project had no good poll yet, since the pull request can still count. See Holding. The host raises no Notice about that merge meanwhile, and looks again at each later poll of the project.
-- A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
+- Even then it is not due yet while the project leaves out a linked pull request, open or closed, only because another project had no good poll yet, since that pull request can still count. A new Tracker URL or scope of the other project starts this wait again. See Holding. While every pull request that the project counts is merged and the teardown waits for this, the work item gets no teardown Notice, also when it is Done. The host looks again at each later poll of the project.
+- A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below. When the project counts that pull request, the Notice does not wait for the poll of another project.
 - A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge does not end new work, except after a start beside an open pull request. See below.
 - For that, the start of a working run stores every linked pull request that is merged by then, also one that only another project counts. It does so only while the project counts no open pull request of the work item. When the host cannot read which of the closed ones are merged, which can happen on Azure DevOps, it stores them all.
 - A merge is new only when it has a pull request that is not stored as merged yet. So a stored one stays old when a link is removed, or when the project counts more or fewer pull requests than before because another project was added, changed or removed. A pull request that was only closed when the later run began, and is merged after it, counts for that run, unless that read failed.
@@ -1953,7 +1953,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - The poll reads the linked pull requests of every work item.
 - On Azure DevOps a poll also reads every work item that has a factory worktree, even one that left the project's area or iteration. Otherwise a work item that is Done could leave the poll before its merge is seen.
-- When every pull request that the project counts for a work item with a factory worktree is merged, the host raises a teardown-due event. It waits with that while the count can still change with the first good poll of another project. See Teardown.
+- When every pull request that the project counts for a work item with a factory worktree is merged, the host raises a teardown-due event. It waits with that while the count can still change with the first good poll of another project, after a start or after a new Tracker URL or scope of that project. See Teardown.
 - A failed read of a merge is logged and tried again on the next poll. It does not fail the poll.
 - The host raises the event once and records it in the SQLite file, so a restart does not raise it again.
 - See Run lifecycle for what the event leads to.

@@ -365,12 +365,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         if let (Some(item), Some(merge)) = (item, merge)
             && (known.is_none() || cut_off)
         {
-            // A later poll looks again. A Notice now could be as wrong as a teardown.
-            if holds.is_own_a_guess(id, number) {
-                continue;
-            }
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
+                // All that count are merged, so no Notice below fits. A later poll looks again.
+                if holds.is_own_a_guess(id, number) {
+                    continue;
+                }
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }

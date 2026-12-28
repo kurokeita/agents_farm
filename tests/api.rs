@@ -14921,7 +14921,11 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         }
         scenario
     };
-    for (state, listed, is_kept) in [("Committed", &[][..], true), ("Done", &[SEED], false)] {
+    for (state, own, listed, is_kept) in [
+        ("Committed", "completed", &[][..], true),
+        ("Done", "completed", &[SEED], false),
+        ("Done", "abandoned", &[], true),
+    ] {
         let push = format!("git push -q -u origin {SEED_BRANCH}");
         let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
         let started = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
@@ -14930,14 +14934,14 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         runs.until_run_is("finished").await;
         let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
         let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
-        let shown = json!({"pullRequestId": 1, "status": "completed", "isDraft": false,
+        let shown = json!({"pullRequestId": 1, "status": own, "isDraft": false,
             "lastMergeSourceCommit": {"commitId": git(&worktree, &["rev-parse", "HEAD"])}});
         let show = [az_call(
             &["repos", "pr", "show", "--id", "1"],
             Value::Null,
             &shown,
         )];
-        // Its own one is merged, and the one of Web is open.
+        // Its own one is closed, and the one of Web is open.
         let reviewed = |title: &str| {
             let mut seed = azure_seed(state, "", "me");
             seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
@@ -14969,11 +14973,15 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         assert!(worktree.exists(), "{state}");
         let snapshot =
             snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "failed").await;
-        let inbox = snapshot["inbox"].as_array().unwrap();
-        assert!(
-            inbox.iter().all(|n| n["reason"] != "teardown due"),
-            "{snapshot}"
-        );
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        let is_told = inbox.any(|n| n["reason"] == "teardown due");
+        assert_eq!(is_told, own == "abandoned", "{own}: {}", snapshot["inbox"]);
+        let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
+        let stored = db.query_row("SELECT COUNT(*) FROM merges", [], |r| r.get(0));
+        assert_eq!(stored, Ok(0), "{own}");
+        if is_told {
+            continue;
+        }
 
         host.script(&with_web(reviewed("polled"), Some(listed)));
         snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
