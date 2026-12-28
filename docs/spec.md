@@ -373,8 +373,10 @@ Links:
 - `az repos pr create --work-items N` links at creation. `az repos pr work-item add --id P --work-items N` links later.
 - The link is stored on the work item as an `ArtifactLink` relation with the name `Pull Request` and the URI `vstfs:///Git/PullRequestId/{projectId}%2f{repositoryId}%2f{pullRequestId}`. The separators arrive encoded.
 - The factory finds a work item's pull requests by reading its relations, keeping each `ArtifactLink` whose URL contains `/Git/PullRequestId/`, and taking the last URL segment as the pull request id.
-- The link names the repo of the pull request only by its id. So the host reads the id of a project's own repo with `az repos show`, field `id`, and stores it with the project. It does so before a poll, once, and only while a project of another repo has the same Tracker URL. A failed read is logged, does not fail the poll, and is tried again before the next one. See Holding.
-- A save that gives the project another repo drops the stored id. A repo that was deleted and made again under the same name keeps the old id in the factory, so its pull requests belong to no project.
+- The link names the repo of the pull request only by its id. So the host stores the id of a project's own repo with the project: the field `id` of `az repos show`, a call that the auth check of each save makes anyway. See Holding.
+- A stored project can lack the id, because that call failed or because an older version saved it. The host then reads the id only while a project of another repo has the same Tracker URL. It does so before the project's own poll, and before a save that puts another project on that Tracker URL is stored.
+- A failed read is logged and fails neither the poll nor the save. The next poll tries again. The save makes these reads during its auth check and side by side, so they take no longer than one `az` call may. See Backend.
+- A save that gives the project another repo drops the stored id. A repo that was deleted and made again under the same name keeps the old id in the factory until the project is saved again, so its pull requests belong to no project.
 - **Unverified:** that the `id` of `az repos show` is the repository id in the link. The live case is `a_pull_request_link_names_its_repo_by_the_id_that_the_repo_has`.
 - `az repos pr work-item list --id P` reads the reverse direction.
 - `az repos pr list --source-branch <branch> --status all` finds pull requests by branch with no link.

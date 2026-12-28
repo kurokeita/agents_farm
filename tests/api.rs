@@ -14663,6 +14663,85 @@ async fn a_linked_azure_devops_pull_request_holds_its_work_item_for_the_project_
 }
 
 #[tokio::test]
+async fn an_azure_devops_project_holds_from_the_moment_another_one_joins_its_tracker() {
+    let args = ["repos", "pr", "update", "--id", "1", "--draft", "false"];
+    let publishes = [az_call(&args, Value::Null, &json!({}))];
+    for (pull_request, is_from_an_older_version) in [
+        ((2, Some(true)), true),
+        ((2, None), true),
+        ((2, Some(true)), false),
+    ] {
+        let scenario = azure_linked(&[pull_request], &publishes);
+        let farm = AzureFarm::start(scenario, 600_000).await;
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        if is_from_an_older_version {
+            let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite"));
+            let forget = "UPDATE projects SET repo_id = NULL";
+            db.unwrap().execute(forget, []).unwrap();
+        }
+
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = azure_body(web.path(), &json!({"name": "Web"}));
+        let added = send(reqwest::Method::POST, &farm.host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+
+        let is_read = |s: &Value| s["farm"]["polls"]["2"]["status"] == "ok";
+        let snapshot = snapshot_until(&farm.host, is_read).await;
+        assert_eq!(item(&snapshot["farm"]["polls"]["2"], 1), None);
+        for (command, body) in [
+            ("move", json!({"action": "publish"})),
+            ("work", run_settings()),
+        ] {
+            let path = format!("/api/projects/2/work-items/{SEED}/{command}");
+            let answer = send(reqwest::Method::POST, &farm.host, &path, &body).await;
+            assert_eq!(answer.0, 409, "{command}: {}", answer.1);
+            let error = answer.1["error"].as_str().unwrap();
+            assert!(error.contains("project Widgets holds #1"), "{error}");
+        }
+        assert_eq!(farm.host.calls("az").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_save_neither_fails_nor_hangs_on_the_repository_of_another_project() {
+    for never_answers in [false, true] {
+        let mut scenario = azure_linked(&[], &[]);
+        let data = tempfile::tempdir().unwrap();
+        let clone = clone_with_origin(Some(AZURE_ORIGIN));
+        let interval = ("AGENTS_FARM_POLL_INTERVAL_MS", 600_000);
+        let env = [TRACKER_TIMEOUT, interval];
+        let host = Host::start_with_env(data.path(), scenario.clone(), &env);
+        let farm = AzureFarm { host, clone, data };
+        assert_eq!(farm.save(reqwest::Method::POST, "", json!({})).await.0, 200);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+        let db = rusqlite::Connection::open(farm.data.path().join("agents_farm.sqlite"));
+        let forget = "UPDATE projects SET repo_id = NULL";
+        db.unwrap().execute(forget, []).unwrap();
+        if never_answers {
+            farm.host.hang_after("az", "--repository agents-farm");
+        } else {
+            let calls = scenario["az"].as_array_mut().unwrap();
+            let is_of_widgets = |c: &Value| c["args"][1] == "show" && c["args"][5] == "agents-farm";
+            calls.retain(|call| !is_of_widgets(call));
+            farm.host.script(&scenario);
+        }
+
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = azure_body(web.path(), &json!({"name": "Web"}));
+        let started = std::time::Instant::now();
+        let (status, body) = send(reqwest::Method::POST, &farm.host, "/api/projects", &body).await;
+
+        assert_eq!((status, &body["warning"]), (200, &Value::Null), "{body}");
+        let waited = started.elapsed();
+        if never_answers {
+            assert!(waited >= Duration::from_millis(TRACKER_TIMEOUT.1));
+        }
+        // The call that never answers would take 60 s.
+        assert!(waited < Duration::from_secs(30), "{waited:?}");
+    }
+}
+
+#[tokio::test]
 async fn each_azure_devops_project_counts_only_the_pull_requests_of_its_own_repository() {
     let update = |id: &str, draft: &str| {
         let args = ["repos", "pr", "update", "--id", id, "--draft", draft];
@@ -14701,8 +14780,8 @@ async fn each_azure_devops_project_counts_only_the_pull_requests_of_its_own_repo
     };
     snapshot_until(host, |s| states(s) == ["drafted", "ready-for-merge"]).await;
     polls(6).await;
-    // The auth check of the new project, and then each project once.
-    assert_eq!(count("repos show"), 3);
+    // The auth check of the new project. That of the first one has read its repository too.
+    assert_eq!(count("repos show"), 1);
 
     let switch = runs.fake_file(".env");
     let web_move = format!("/api/projects/2/work-items/{SEED}/move");

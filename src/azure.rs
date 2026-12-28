@@ -1014,10 +1014,12 @@ impl Board {
     }
 }
 
-/// Two read calls, one against the tracker scope and one against the repo, as a warning to show.
-pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
+/// Two read calls, one against the tracker scope and one against the repo, as a warning to show. Also
+/// the id of the repo, as in `Repo::id`.
+pub async fn auth_check(board: &Board, repo: &Repo) -> (Option<String>, Option<String>) {
     let scope = board.in_scope(&[]);
     let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.show());
+    let repo_id = (repo_read.as_ref().ok()).and_then(|shown| shown["id"].as_str().map(Into::into));
     let tracker = tracker
         .err()
         .map(|e| format!("Auth check failed for the tracker scope: {e}"));
@@ -1025,7 +1027,8 @@ pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
         .err()
         .map(|e| format!("Auth check failed for the repo {}: {e}", repo.name));
     let failures: Vec<String> = tracker.into_iter().chain(repo_read).collect();
-    (!failures.is_empty()).then(|| failures.join(" "))
+    let warning = (!failures.is_empty()).then(|| failures.join(" "));
+    (warning, repo_id)
 }
 
 /// What a poll knows besides the work items themselves.

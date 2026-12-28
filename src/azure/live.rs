@@ -132,8 +132,8 @@ async fn the_auth_check_passes_and_names_a_missing_repo() {
         project: board.project.clone(),
         name: name.into(),
     };
-    assert_eq!(auth_check(&board, &repo(&board.project)).await, None);
-    let warning = auth_check(&board, &repo(MARK)).await.unwrap();
+    assert_eq!(auth_check(&board, &repo(&board.project)).await.0, None);
+    let warning = auth_check(&board, &repo(MARK)).await.0.unwrap();
     assert!(warning.starts_with("Auth check failed for the repo"));
 }
 

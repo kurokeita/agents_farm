@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::azure::{self, Board, Scope};
@@ -311,20 +312,44 @@ impl AppState {
         )
     }
 
-    /// Runs before each poll. The link of an Azure DevOps pull request names its repository only by
-    /// id, so a project has to know its own once one of another repository reads the same tracker.
+    /// Runs before each poll, for a project whose saves did not learn it. The link of an Azure DevOps
+    /// pull request names its repository only by id, so a project has to know its own once one of
+    /// another repository reads the same tracker.
     pub async fn learn_repository(&self, id: i64) {
         let projects = self.list();
-        let unknown = projects.iter().find(|p| p.id == id && p.repo_id.is_none());
-        let repo = unknown.and_then(|p| Some((p, azure::Repo::of(&p.repo_url)?)));
-        let Some((project, repo)) = repo else { return };
-        let of_another = |p: &Project| {
-            p.tracker_url.eq_ignore_ascii_case(&project.tracker_url)
-                && !p.repo_url.eq_ignore_ascii_case(&project.repo_url)
-        };
-        if !projects.iter().any(of_another) {
+        let Some(project) = projects.iter().find(|p| p.id == id) else {
             return;
+        };
+        let (tracker_url, repo_url) = (&project.tracker_url, &project.repo_url);
+        if (projects.iter()).any(|p| p.shares_tracker_from_another_repo(tracker_url, repo_url)) {
+            self.ask_repository(project).await;
         }
+    }
+
+    /// Before a save puts a project on this tracker, so that the others hold their work items from its
+    /// first moment on. Side by side, so it takes no longer than one call may.
+    async fn learn_repositories_beside(
+        self: &Arc<Self>,
+        id: Option<i64>,
+        tracker_url: &str,
+        repo_url: &str,
+    ) {
+        let mut calls = JoinSet::new();
+        for project in self.list() {
+            if Some(project.id) != id
+                && project.shares_tracker_from_another_repo(tracker_url, repo_url)
+            {
+                let state = self.clone();
+                calls.spawn(async move { state.ask_repository(&project).await });
+            }
+        }
+        calls.join_all().await;
+    }
+
+    async fn ask_repository(&self, project: &Project) {
+        let id = project.id;
+        let repo = azure::Repo::of(&project.repo_url).filter(|_| project.repo_id.is_none());
+        let Some(repo) = repo else { return };
         let learned = repo.id().await.and_then(|repo_id| {
             // A save during the call can have given the project another repository.
             let store = "UPDATE projects SET repo_id = ?1 WHERE id = ?2 AND repo_url = ?3";
@@ -368,6 +393,7 @@ impl AppState {
         id: Option<i64>,
         mut input: ProjectInput,
         repo_url: String,
+        repo_id: Option<String>,
     ) -> Result<Project, Failure> {
         let _saving = self.saving.lock().unwrap();
         // Again, since another save can have ended during this one's auth check.
@@ -411,10 +437,8 @@ impl AppState {
             scope,
         } = input;
         let same_repo = |p: &&Project| p.repo_url.eq_ignore_ascii_case(&repo_url);
-        let repo_id = old
-            .as_ref()
-            .filter(same_repo)
-            .and_then(|p| p.repo_id.clone());
+        let known = old.as_ref().filter(same_repo);
+        let repo_id = repo_id.or_else(|| known?.repo_id.clone());
         let db = self.db.lock().unwrap();
         // With the lock held, since this would bring back a project that is gone.
         id.map_or(Ok(()), |id| self.check_not_removing(id))?;
@@ -679,9 +703,16 @@ pub struct Project {
     pub settings: Settings,
     #[serde(flatten)]
     pub scope: Scope,
-    /// Of an Azure DevOps repository. `None` until `learn_repository`.
+    /// Of an Azure DevOps repository. `None` until a save or a poll could read it.
     #[serde(skip)]
     pub repo_id: Option<String>,
+}
+
+impl Project {
+    fn shares_tracker_from_another_repo(&self, tracker_url: &str, repo_url: &str) -> bool {
+        self.tracker_url.eq_ignore_ascii_case(tracker_url)
+            && !self.repo_url.eq_ignore_ascii_case(repo_url)
+    }
 }
 
 #[derive(Deserialize)]
@@ -930,22 +961,28 @@ async fn save(
     let folders = input.settings.check_working_directories(&input.clone_path);
     folders.map_err(bad_request)?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
-    let (repo_url, warning) = match &tracker {
+    let (repo_url, repo_id, warning) = match &tracker {
         Tracker::GitHub(repo) => {
             let origin_repo = github_origin(&origin)?;
             let repo_url = format!("https://github.com/{origin_repo}");
             state.check_tracker_is_free(id, &input, &repo_url)?;
-            (repo_url, auth_check(&repo.path(), &origin_repo).await)
+            let warning = auth_check(&repo.path(), &origin_repo).await;
+            (repo_url, None, warning)
         }
         Tracker::AzureDevOps(board) => {
             let repo = azure::Repo::of(&origin).ok_or_else(|| {
                 bad_request("the clone's origin is not a repo on Azure DevOps, but the tracker is")
             })?;
-            state.check_tracker_is_free(id, &input, &repo.url())?;
-            (repo.url(), azure::auth_check(board, &repo).await)
+            let repo_url = repo.url();
+            state.check_tracker_is_free(id, &input, &repo_url)?;
+            let ((warning, repo_id), ()) = tokio::join!(
+                azure::auth_check(board, &repo),
+                state.learn_repositories_beside(id, &input.tracker_url, &repo_url)
+            );
+            (repo_url, repo_id, warning)
         }
     };
-    let project = state.save(id, input, repo_url)?;
+    let project = state.save(id, input, repo_url, repo_id)?;
     let _ = state.changes.send(());
     Ok(Json(json!({"project": project, "warning": warning})))
 }
