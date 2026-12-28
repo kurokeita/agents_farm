@@ -14038,7 +14038,7 @@ async fn a_plant_that_waited_from_before_the_rule_does_not_start_beside_another_
 }
 
 #[tokio::test]
-async fn a_removed_project_lets_go_of_its_work_item_at_once() {
+async fn a_removal_settles_the_plots_of_the_other_projects() {
     let board = OneBoard::start(&TriageFarm::held_scenario(
         json!({"verify": {"until": "/never"}}),
     ))
@@ -14047,12 +14047,15 @@ async fn a_removed_project_lets_go_of_its_work_item_at_once() {
     board.start_run(1, "work").await;
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);
     board.until(2, |p| item(p, TRIAGED).is_none()).await;
+    // This ends the hold, since a removal is refused while there is one. No poll has seen it yet.
     std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let poll = board.until(2, |p| item(p, TRIAGED).is_some()).await;
+    assert_eq!(poll["plots"], json!([null]));
 
     let (status, body) = remove(&farm.host, 1).await;
 
     assert_eq!(status, 200, "{body}");
-    let poll = board.until(2, |p| item(p, TRIAGED).is_some()).await;
+    let poll = board.until(2, |_| true).await;
     assert_eq!(poll["plots"], json!([TRIAGED]));
 }
 
@@ -14227,20 +14230,24 @@ async fn a_project_alone_on_its_tracker_makes_no_call_for_the_rule_of_the_others
     let claude = working(json!({"verify": {"until": "/never"}}));
     let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], claude);
     let farm = TriageFarm::start_polling(&scenario, 600_000).await;
+    // Nothing waits, but every call is logged, reads too.
     farm.host.let_go();
-    farm.host.hold("gh");
+    for fake in ["gh", "az", "curl"] {
+        farm.host.hold(fake);
+    }
 
     assert_eq!(farm.work().await.0, 200);
     assert_eq!(farm.command("stop", &json!({})).await.0, 200);
     assert_eq!(farm.tear_down().await.0, 200);
-    wait_for(|| !farm.worktree().exists()).await;
+    poll_until(&farm.host, |poll| poll["worktrees"] == json!({})).await;
 
-    let calls = farm.host.held_calls();
-    let calls: Vec<&str> = calls
-        .split_whitespace()
-        .filter(|word| word.starts_with("operationName=") || word.ends_with("-assignee"))
-        .collect();
-    let read = "operationName=OneIssue";
-    let (claim, release) = ("--add-assignee", "--remove-assignee");
-    assert_eq!(calls, [read, read, claim, release, read, read]);
+    let calls = farm.host.held_calls().replace(ISSUES_QUERY, "…");
+    let calls: Vec<&str> = calls.lines().collect();
+    let read = format!(
+        "api graphql -F number={TRIAGED} -f owner=kurokeita -f name=agents_farm \
+         -f operationName=OneIssue -f query=…"
+    );
+    let [claim, release] = [CLAIM, RELEASE]
+        .map(|change| format!("issue edit {TRIAGED} --repo kurokeita/agents_farm {change}"));
+    assert_eq!(calls, [&read, &read, &claim, &release, &read, &read]);
 }
