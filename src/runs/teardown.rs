@@ -43,7 +43,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
-    /// As `git status` lists them.
+    /// As `git status` lists them, and each worktree inside this one.
     uncommitted: Vec<String>,
     /// Commits that go with the worktree: on no branch of the clone, or in a submodule.
     lost: Vec<String>,
@@ -548,6 +548,7 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
             while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
+    uncommitted.extend(nested_worktrees(&run.worktree).await?);
     Ok(Unsaved {
         uncommitted,
         lost,
@@ -564,6 +565,23 @@ pub(super) async fn uncommitted(worktree: &str) -> Result<Vec<String>, String> {
     status.extend(STATUS.split(' '));
     let changes = run_command("git", &status).await?;
     Ok(changes.lines().map(String::from).collect())
+}
+
+/// Those that an agent made below its own. The factory's ignore rule hides them from `git status`,
+/// and git deletes them with the outer one.
+async fn nested_worktrees(worktree: &Path) -> Result<Vec<String>, String> {
+    // Git lists real paths.
+    let outer = std::fs::canonicalize(worktree)
+        .map_err(|e| format!("could not read {}: {e}", worktree.display()))?;
+    let path = worktree.to_string_lossy();
+    let listed = run_command("git", &["-C", &path, "worktree", "list", "--porcelain"]).await?;
+    let places = listed.lines().filter_map(|l| l.strip_prefix("worktree "));
+    let nested = places.filter_map(|place| {
+        let below = Path::new(place).strip_prefix(&outer).ok()?;
+        let is_there = below != Path::new("") && Path::new(place).exists();
+        is_there.then(|| format!("a git worktree of its own: {}", below.display()))
+    });
+    Ok(nested.collect())
 }
 
 async fn in_submodules(worktree: &str, script: &str) -> Result<String, String> {

@@ -8525,6 +8525,33 @@ async fn a_merge_with_uncommitted_work_waits_for_the_devs_click() {
 }
 
 #[tokio::test]
+async fn a_worktree_that_an_agent_made_in_its_own_waits_for_the_devs_click() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let add = ["worktree", "add", "-q", "-b"];
+    for name in ["try", "gone"] {
+        let place = format!(".claude/worktrees/{name}");
+        git(&farm.worktree(), &[&add[..], &[name, &place]].concat());
+    }
+    let nested = farm.worktree().join(".claude/worktrees");
+    std::fs::write(nested.join("try/notes.md"), "mine").unwrap();
+    std::fs::remove_dir_all(nested.join("gone")).unwrap();
+
+    let held = "a git worktree of its own: .claude/worktrees/try";
+    let unsaved = json!({"uncommitted": [held], "lost": [], "commits": []});
+    assert_eq!(farm.unsaved().await, (200, unsaved));
+
+    farm.squash_merge(json!({}));
+
+    let notice = farm.teardown_notice().await;
+    assert!(notice["body"].as_str().unwrap().contains(held), "{notice}");
+    assert!(nested.join("try/notes.md").exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    farm.inbox_of(0).await;
+    assert!(!farm.worktree().exists());
+}
+
+#[tokio::test]
 async fn a_merge_that_misses_a_commit_waits_for_the_dev_and_the_branch_outlives_the_teardown() {
     let farm = TriageFarm::drafted(json!({})).await;
     let pushed = farm.head_commit();
