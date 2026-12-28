@@ -13,6 +13,7 @@ import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { MoveMenu } from "./MoveMenu";
+import { Related } from "./Related";
 import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
@@ -485,6 +486,7 @@ function PaneTabs({
 				<Tabs.Tab value="threads">Threads</Tabs.Tab>
 			</Tabs.List>
 			<Tabs.Panel value="overview">
+				{item && <Related key={refreshes} project={project} number={number} />}
 				{item?.body.trim() ? (
 					<ItemContent
 						body={item.body}

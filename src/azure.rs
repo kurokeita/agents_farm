@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::de::DeserializeOwned;
@@ -15,8 +16,8 @@ use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
     Action, Category, ClosedPullRequest, Comment, Discussion, Facts, Format, ItemComment,
-    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive,
-    derive_shown, is_hidden,
+    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
+    WorkItem, derive, derive_shown, is_hidden,
 };
 
 #[cfg(test)]
@@ -26,6 +27,8 @@ mod live;
 const PAGE: usize = 5_000;
 /// The most ids that `workItemsBatch` takes.
 const BATCH: usize = 200;
+/// How many related work items of one kind the Overview tab lists.
+const RELATED: usize = 100;
 /// Low, since a server cap under it would end the list early.
 const PULL_REQUESTS: usize = 100;
 /// How often an update starts over because someone else changed the work item.
@@ -534,6 +537,58 @@ impl Board {
         }
     }
 
+    /// See `Tracker::related`.
+    pub async fn related(&self, item: &WorkItem) -> Result<Vec<Related>, String> {
+        let Place { links, states, .. } = place(item)?;
+        let mut kinds: BTreeMap<_, Vec<&Link>> = BTreeMap::new();
+        for link in links {
+            let known = LINK_TYPES.iter().position(|rel| *rel == link.rel);
+            let order = known.unwrap_or(LINK_TYPES.len());
+            kinds.entry((order, &link.kind)).or_default().push(link);
+        }
+        let first = kinds.values().flat_map(|links| links.iter().take(RELATED));
+        let ids: BTreeSet<i64> = first.filter(|l| l.is_here).map(|l| l.number).collect();
+        let ids: Vec<i64> = ids.into_iter().collect();
+        let mut titles = BTreeMap::new();
+        for ids in ids.chunks(BATCH) {
+            let body = json!({"ids": ids, "fields": TITLE_FIELDS, "errorPolicy": "omit"});
+            // Names no project, since a link can lead to any one of the organization.
+            let mut args = vec!["devops", "invoke", "--area", "wit"];
+            args.extend(["--resource", "workItemsBatch", "--api-version", "7.1"]);
+            let batch: List<Option<Titled>> = az(&self.organization, &args, Some(body)).await?;
+            let read = batch.value.into_iter().flatten();
+            titles.extend(read.map(|titled| (titled.id, titled.fields)));
+        }
+        let related = |link: &Link| {
+            let title = titles.get(&link.number).filter(|_| link.is_here);
+            RelatedItem {
+                number: link.number,
+                url: title.map_or(link.url.clone(), |t| self.url_in(&t.project, link.number)),
+                title: title.map(|t| t.title.clone()),
+                kind: title.map(|t| t.kind.clone()),
+                state: title.map(|t| t.state.clone()),
+                closed: title.is_some_and(|t| t.is_closed(states)),
+            }
+        };
+        let kinds = kinds.into_iter();
+        Ok(kinds
+            .map(|((_, kind), links)| Related {
+                kind: kind.clone(),
+                unread: links.len().saturating_sub(RELATED),
+                items: links.into_iter().take(RELATED).map(related).collect(),
+            })
+            .collect())
+    }
+
+    /// Spelled as the poll does for its own project, so the page knows a work item that it shows.
+    fn url_in(&self, project: &str, number: i64) -> String {
+        let mut board = self.clone();
+        if !project.eq_ignore_ascii_case(&self.project) {
+            board.project = project.into();
+        }
+        board.url_of(number)
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
@@ -559,7 +614,7 @@ impl Board {
         let (mine, drafts) = tokio::try_join!(self.ids(&of_me), self.open_pull_requests(&items))?;
         let evidence = Evidence {
             drafts,
-            states: states(kinds.value),
+            states: Arc::new(states(kinds.value)),
             mine: mine.into_iter().collect(),
         };
         let items = items.into_iter();
@@ -598,6 +653,8 @@ impl Board {
 
     fn facts(&self, item: Item, evidence: &Evidence) -> Facts {
         let pull_requests = item.pull_requests();
+        let links = item.relations.iter();
+        let links = links.filter_map(|r| r.link(&self.organization)).collect();
         let labels = item.fields.tags();
         let Item {
             id,
@@ -679,6 +736,8 @@ impl Board {
                 category,
                 first_in_progress: first(Category::InProgress),
                 first_proposed: first(Category::Proposed),
+                links,
+                states: evidence.states.clone(),
             }),
             kind: fields.kind,
         }
@@ -973,13 +1032,15 @@ pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
 
 /// What a poll knows besides the work items themselves.
 struct Evidence {
-    states: BTreeMap<String, Vec<KindState>>,
+    states: Arc<States>,
     mine: BTreeSet<i64>,
     drafts: BTreeMap<i64, bool>,
 }
 
 /// By kind, in the order of the process.
-fn states(kinds: Vec<Kind>) -> BTreeMap<String, Vec<KindState>> {
+pub type States = BTreeMap<String, Vec<KindState>>;
+
+fn states(kinds: Vec<Kind>) -> States {
     kinds.into_iter().map(|k| (k.name, k.states)).collect()
 }
 
@@ -1005,8 +1066,8 @@ struct Kind {
     states: Vec<KindState>,
 }
 
-#[derive(Deserialize)]
-struct KindState {
+#[derive(Deserialize, PartialEq, Debug)]
+pub struct KindState {
     name: String,
     category: Category,
 }
@@ -1049,6 +1110,91 @@ impl Item {
 struct Relation {
     rel: String,
     url: String,
+    #[serde(default)]
+    attributes: Value,
+}
+
+impl Relation {
+    /// `None` leads to something else than a work item.
+    fn link(&self, organization: &str) -> Option<Link> {
+        if ["ArtifactLink", "AttachedFile", "Hyperlink"].contains(&&*self.rel) {
+            return None;
+        }
+        let (at, path) = organization_and_path(&self.url)?;
+        let name = self.attributes["name"].as_str();
+        Some(Link {
+            rel: self.rel.clone(),
+            kind: name.unwrap_or(&self.rel).into(),
+            number: path.last()?.parse().ok()?,
+            is_here: at.eq_ignore_ascii_case(organization),
+            url: self
+                .url
+                .replace("/_apis/wit/workItems/", "/_workitems/edit/"),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Link {
+    rel: String,
+    /// The tracker's name for `rel`.
+    kind: String,
+    number: i64,
+    /// Of its page, with the id of its project.
+    url: String,
+    /// In the organization of the board. The numbers of another one mean other work items.
+    is_here: bool,
+}
+
+/// The order of the kinds in the Overview tab. Any other comes after them.
+const LINK_TYPES: [&str; 7] = [
+    "System.LinkTypes.Hierarchy-Reverse",
+    "System.LinkTypes.Hierarchy-Forward",
+    "System.LinkTypes.Related",
+    "System.LinkTypes.Dependency-Reverse",
+    "System.LinkTypes.Dependency-Forward",
+    "System.LinkTypes.Duplicate-Forward",
+    "System.LinkTypes.Duplicate-Reverse",
+];
+
+const TITLE_FIELDS: [&str; 5] = [
+    "System.TeamProject",
+    "System.WorkItemType",
+    "System.Title",
+    "System.State",
+    "Microsoft.VSTS.Common.ClosedDate",
+];
+
+#[derive(Deserialize)]
+struct Titled {
+    id: i64,
+    fields: Title,
+}
+
+#[derive(Deserialize)]
+struct Title {
+    #[serde(rename = "System.TeamProject")]
+    project: String,
+    #[serde(rename = "System.WorkItemType")]
+    kind: String,
+    #[serde(rename = "System.Title")]
+    title: String,
+    #[serde(rename = "System.State")]
+    state: String,
+    #[serde(rename = "Microsoft.VSTS.Common.ClosedDate")]
+    closed: Option<String>,
+}
+
+impl Title {
+    /// `states` are those of the board's project. For a kind or state of another process only the date
+    /// tells, and a removed work item has none, so it counts as open.
+    fn is_closed(&self, states: &States) -> bool {
+        let mut states = states.get(&self.kind).into_iter().flatten();
+        match states.find(|s| s.name == self.state) {
+            Some(state) => matches!(state.category, Category::Completed | Category::Removed),
+            None => self.closed.is_some(),
+        }
+    }
 }
 
 const DESCRIPTION: &str = "System.Description";
@@ -1263,7 +1409,7 @@ mod tests {
             {"name": "Task", "states": [{"name": "Idea", "category": "Completed"}]},
         ]);
         let evidence = Evidence {
-            states: states(serde_json::from_value(kinds).unwrap()),
+            states: Arc::new(states(serde_json::from_value(kinds).unwrap())),
             mine: (assignee == Some("me")).then_some(7).into_iter().collect(),
             drafts: BTreeMap::from([(1, true), (2, false)]),
         };

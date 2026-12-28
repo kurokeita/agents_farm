@@ -69,8 +69,8 @@ const loggedOut: InboxEntry = {
 	actions: [],
 };
 
-const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-	Response.json({}),
+const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+	Response.json(url.endsWith("/related") ? [] : {}),
 );
 
 beforeEach(() => {

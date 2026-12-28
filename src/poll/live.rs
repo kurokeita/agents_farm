@@ -10,10 +10,12 @@ use crate::live::{
     replace_fixture, require_opt_in, skipped, undone,
 };
 use crate::projects::{auth_check, run_command};
+use crate::work_items::RelatedItem;
 
 const URL: &str = "https://github.com/kurokeita/agents_farm";
 /// The tests lean on the issues up to this one.
 const LAST_ISSUE: i64 = 45;
+const TRACKING_ISSUE: i64 = 35;
 
 fn repo() -> Repo {
     require_opt_in();
@@ -57,6 +59,18 @@ async fn the_standing_draft_has_an_unresolved_review_thread() {
         threads.iter().any(is_whole),
         "{link} has no unresolved thread on a file"
     );
+}
+
+#[tokio::test]
+#[ignore = "live"]
+async fn the_tracking_issue_lists_its_sub_issues() {
+    let related = repo().related(TRACKING_ISSUE).await.unwrap();
+
+    let sub_issues = related.iter().find(|r| r.kind == "Sub-issues");
+    let sub_issues = sub_issues.expect("the tracking issue has sub-issues");
+    assert!(sub_issues.items.iter().any(|item| item.closed));
+    let is_ours = |item: &RelatedItem| item.url == format!("{URL}/issues/{}", item.number);
+    assert!(sub_issues.items.iter().all(is_ours));
 }
 
 #[tokio::test]
