@@ -1191,7 +1191,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
 - Start in and the added directories are there for every kind of run, but only in a project with working directories. See Agent runner for what an agent makes of them.
-- The host refuses a start that names a directory outside the project's list, or that adds the start directory too.
+- The host refuses a start that names a directory outside the project's list, that adds the start directory too, or that names no start directory in a project with a list.
 - Every later stage, Resume, Retry stage, a waiting start and a restart use the directories that the run was started with. A change of the project's list counts from the next run.
 - Nothing else about the pipeline is switchable.
 

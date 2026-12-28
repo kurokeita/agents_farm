@@ -4243,6 +4243,7 @@ async fn a_run_start_refuses_directories_that_the_project_does_not_offer() {
         (json!("scripts"), json!([]), "scripts is not"),
         (json!("apps/web"), json!(["../x"]), "../x is not"),
         (Value::Null, json!(["scripts"]), "scripts is not"),
+        (Value::Null, json!([]), "Choose where the agents start"),
         (json!("apps/web"), json!(["apps/web"]), "start in apps/web"),
     ] {
         let mut settings = run_settings();

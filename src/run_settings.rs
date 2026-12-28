@@ -144,6 +144,9 @@ impl RunSettings {
             )));
         }
         match &self.start_directory {
+            None if !offered.is_empty() => Err(bad_request(
+                "Choose where the agents start, because this project has working directories",
+            )),
             Some(start) if self.added_directories.contains(start) => Err(bad_request(format!(
                 "The agents start in {start}, so it cannot be added too"
             ))),
