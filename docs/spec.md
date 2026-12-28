@@ -91,6 +91,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 - The tracker scope and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
 - A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run.
 - The clone path is the exception. The save refuses another one while the project has a factory worktree in the present clone, or a run on its way to cut one. The error names the work items, and nothing is saved. The dev tears the worktrees down first.
+- A run stores no clone path of its own: it always uses the project's present one. So the dev can move a clone together with its worktrees: move the folder, run `git worktree repair` in it with the path of each worktree, and save the new clone path. The factory then finds the worktrees in the new place.
 
 ### The auth check at setup
 
@@ -1464,6 +1465,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A run that had already started takes its place at once. A waiting Plant does so after a good poll of its project, since a start before the network is up would fail and end it. The Plants keep their order: they wait until each project that has one was polled once, and only those of a project whose poll failed come later. The dev can un-plant all that time.
 - **A Plant that was cut off in the middle of its start,** whether it had to wait for a farmhand or got one at once: the host stores every Plant as waiting before its first write, so the restart finds it in the waiting line. When its turn comes, the host first takes back what that start left, and then starts it afresh. It takes back the worktree, the branch if the start made it, the claim, the removed ready tags and the Azure DevOps state, on the tracker that the run was planted on. An un-plant takes back the same. When the tracker refuses, the "not started" Notice says so, and an un-plant answers with the error and leaves the run waiting.
 - **A limit of that:** a `gh` or `az` call can outlive a factory that was killed. When its write reaches the tracker only after the host took the start back, that write stays.
+- **A clone path that changed since the cut-off start:** the host takes the worktree and the branch back in the clone where the start made them, since a branch of that name in another clone can hold work. When the dev moved that clone, both stay in it. A new working run then refuses to start and names the folder, and the dev removes it by hand.
 - **A clicked Tear down that waited for a farmhand:** the restart drops it and deletes nothing. The teardown Notice says that it was dropped and offers Tear down.
 - **A merge first seen after a restart:** the clean teardown still runs unasked. So does an unasked teardown that waited for a farmhand at the restart.
 - What the factory stores to make this possible is in Backend.

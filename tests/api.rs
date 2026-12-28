@@ -12970,6 +12970,26 @@ async fn a_changed_clone_path_is_refused_while_the_project_has_a_worktree() {
 }
 
 #[tokio::test]
+async fn a_worktree_that_moved_with_its_clone_is_torn_down_there() {
+    let mut farm = TriageFarm::drafted(json!({})).await;
+    let moved = tempfile::tempdir().unwrap();
+    std::fs::rename(farm.clone.path(), moved.path()).unwrap();
+    farm.clone = moved;
+    let worktree = farm.worktree();
+    let repair = ["worktree", "repair", worktree.to_str().unwrap()];
+    git(farm.clone.path(), &repair);
+    let (status, body) = farm.save_settings(json!({})).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = farm.tear_down().await;
+
+    assert_eq!(status, 200, "{body}");
+    wait_for(|| !worktree.exists()).await;
+    wait_for(|| !farm.has_branch(BRANCH)).await;
+    farm.inbox_of(0).await;
+}
+
+#[tokio::test]
 async fn a_changed_clone_path_is_refused_while_a_run_is_about_to_cut_its_worktree() {
     let farm = TriageFarm::claimed(json!({"until": "/never"})).await;
     let [begun, go] = ["begun", "go"].map(|name| farm.fake_file(name));

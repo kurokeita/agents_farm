@@ -762,9 +762,9 @@ impl AppState {
         tx.execute("DELETE FROM runs WHERE id = ?1", [planting.run])?;
         tx.execute(
             "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
-                branch, settings, planted, clone_path, repo_url, run_settings, port, id,
+                branch, settings, planted, repo_url, run_settings, port, id,
                 seen_not_for_human, rework)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 project.id,
                 item.number,
@@ -774,7 +774,6 @@ impl AppState {
                 work.map(|(branch, _)| branch),
                 json!(project.settings).to_string(),
                 planting.planted,
-                project.clone_path,
                 project.repo_url,
                 json!(settings).to_string(),
                 work.map(|(_, port)| port),
@@ -922,10 +921,10 @@ impl AppState {
             Option<i64>,
             Option<String>,
         );
-        type Clone = (Option<String>, Option<String>);
-        let row: rusqlite::Result<(Row, OfTheRun, Clone)> = self.db.lock().unwrap().query_row(
+        type RepoUrl = Option<String>;
+        let row: rusqlite::Result<(Row, OfTheRun, RepoUrl)> = self.db.lock().unwrap().query_row(
             "SELECT project_id, tracker_url, work_item, claimed, stage, branch, settings,
-                run_settings, port, rework, clone_path, repo_url
+                run_settings, port, rework, repo_url
              FROM runs WHERE id = ?1",
             [id],
             |r| {
@@ -933,10 +932,10 @@ impl AppState {
                 let stage = stage_in(r, 4)?;
                 let (branch, settings, run_settings) = (r.get(5)?, r.get(6)?, r.get(7)?);
                 let of_the_run = (stage, branch, settings, run_settings, r.get(8)?, r.get(9)?);
-                Ok((row, of_the_run, (r.get(10)?, r.get(11)?)))
+                Ok((row, of_the_run, r.get(10)?))
             },
         );
-        let (row, of_the_run, (clone_path, repo_url)) = row.ok()?;
+        let (row, of_the_run, repo_url) = row.ok()?;
         let (stage, branch, settings, run_settings, port, rework) = of_the_run;
         let (project, tracker_url, number, claimed) = row;
         let agents = self.latest_agents(id, stage);
@@ -949,8 +948,7 @@ impl AppState {
         // It reads its one work item by number, so the present scope must not get in the way.
         project.scope = Scope::default();
         project.settings = Settings::stored(settings);
-        // A run from before these columns has neither.
-        project.clone_path = clone_path.unwrap_or(project.clone_path);
+        // A run from before this column has none.
         project.repo_url = repo_url.unwrap_or(project.repo_url);
         let tracker = Tracker::of(&project)?;
         let worktree = worktree_of(
