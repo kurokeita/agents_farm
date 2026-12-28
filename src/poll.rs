@@ -292,19 +292,19 @@ pub fn taken_by(state: &AppState, id: i64, number: i64) -> Option<String> {
 }
 
 /// The tracker of the latest poll with those work items of `numbers` that it lists, as the project
-/// counts them. `None` after a failed one.
+/// counts them, and the holds that it counts by. `None` after a failed one.
 pub fn latest(
     state: &AppState,
     id: i64,
     numbers: &BTreeSet<i64>,
-) -> Option<(Tracker, BTreeMap<i64, WorkItem>)> {
+) -> Option<(Tracker, BTreeMap<i64, WorkItem>, Holds)> {
     let polls = state.polls.lock().unwrap();
     let poll = polls.get(&id).filter(|p| p.status == Status::Ok)?;
     let items = poll.work_items.as_ref()?.iter();
     let wanted = items.filter(|item| numbers.contains(&item.number));
     let holds = state.holds(&polls);
     let items = wanted.map(|item| (item.number, holds.own(id, item.clone())));
-    Some((poll.tracker.clone(), items.collect()))
+    Some((poll.tracker.clone(), items.collect(), holds))
 }
 
 /// The work items on a plot, with an unfinished run or with a worktree, which an Azure DevOps poll
