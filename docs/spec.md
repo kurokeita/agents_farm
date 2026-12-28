@@ -638,7 +638,7 @@ Several projects can read one tracker, each for its own repo. A hold keeps two o
 **When a project takes notice of a pull request:**
 
 - Each project goes by its own last poll. A run start and a move read the work item again first, so they refuse one whose pull request no poll has seen yet. For a waiting Plant that ends in a "not started" Notice. A refused move also takes the work item off the farm at once, and a refused run start leaves it there until the next poll.
-- A project lists a work item when its last good poll had it. Until the first good poll after a start, or after a new Tracker URL or scope, the factory takes it that the project lists every work item.
+- A project lists a work item when its last good poll had it. Until the first good poll after a start, or after a new Tracker URL or scope, the factory takes it that the project lists every work item. No unasked teardown starts on that guess. See Teardown.
 - So with two area paths on one Tracker URL, a work item of one area with a pull request in the other project's repo is hidden after a start until the other project's first good poll. It can come back on another plot.
 - An Azure DevOps project that does not know the id of its own repo yet hides no work item because of a pull request. See Trackers.
 - While that id stays unknown because `az repos show` keeps failing, the factory keeps working and refuses no run start, Publish or Un-publish for that reason. Until the id is known, the pull requests of that project's repo count in every project on the Tracker URL that lists the work item. So another project can publish them, or start a run on a work item that the project holds only by a pull request, and a merge of one of them counts for that other project's teardown.
@@ -1588,6 +1588,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Teardown
 
 - Teardown is due when every pull request that the project counts for a work item with a factory worktree is merged. See Holding for which ones count and Backend for how the host detects it.
+- It is not due yet while the project leaves out a linked pull request only because another project had no good poll yet, since the pull request can still count. See Holding. The host raises no Notice about that merge meanwhile, and looks again at each later poll of the project.
 - A pull request that was closed or abandoned without a merge leaves teardown not due, even beside a merged one. Once the work item is Done, that raises the Notice below.
 - A merge counts for the worktree of the run that came before it. A later run on the same work item starts with none, so an old merge does not end new work, except after a start beside an open pull request. See below.
 - For that, the start of a working run stores every linked pull request that is merged by then, also one that only another project counts. It does so only while the project counts no open pull request of the work item. When the host cannot read which of the closed ones are merged, which can happen on Azure DevOps, it stores them all.
@@ -1952,7 +1953,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - The poll reads the linked pull requests of every work item.
 - On Azure DevOps a poll also reads every work item that has a factory worktree, even one that left the project's area or iteration. Otherwise a work item that is Done could leave the poll before its merge is seen.
-- When every pull request that the project counts for a work item with a factory worktree is merged, the host raises a teardown-due event.
+- When every pull request that the project counts for a work item with a factory worktree is merged, the host raises a teardown-due event. It waits with that while the count can still change with the first good poll of another project. See Teardown.
 - A failed read of a merge is logged and tried again on the next poll. It does not fail the poll.
 - The host raises the event once and records it in the SQLite file, so a restart does not raise it again.
 - See Run lifecycle for what the event leads to.

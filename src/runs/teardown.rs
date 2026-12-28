@@ -329,7 +329,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     for number in noticed.difference(&worktrees) {
         state.close_teardown(id, *number);
     }
-    let Some((tracker, mut items)) = poll::latest(state, id, &worktrees) else {
+    let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
     };
     for number in worktrees {
@@ -365,6 +365,10 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         if let (Some(item), Some(merge)) = (item, merge)
             && (known.is_none() || cut_off)
         {
+            // A later poll looks again. A Notice now could be as wrong as a teardown.
+            if holds.is_own_a_guess(id, number) {
+                continue;
+            }
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 if state.claim_worktree(&run).is_err() {

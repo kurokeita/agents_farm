@@ -14907,6 +14907,90 @@ async fn each_azure_devops_project_counts_only_the_pull_requests_of_its_own_repo
 }
 
 #[tokio::test]
+async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was_polled() {
+    let cellar = "([System.AreaPath] UNDER 'agents-farm\\Cellar' \
+        AND [System.IterationPath] = @CurrentIteration)";
+    // `None` is a poll that fails.
+    let with_web = |mut scenario: Value, listed: Option<&[i64]>| {
+        let of_me = format!("{cellar} AND [System.AssignedTo] = @Me");
+        let calls = scenario["az"].as_array_mut().unwrap();
+        if let Some(found) = listed {
+            calls.push(wiql(cellar, 0, 1, found));
+            calls.push(wiql(cellar, 0, 5_000, found));
+            calls.push(wiql(&of_me, 0, 5_000, found));
+        }
+        scenario
+    };
+    for (state, listed, is_kept) in [("Committed", &[][..], true), ("Done", &[SEED], false)] {
+        let push = format!("git push -q -u origin {SEED_BRANCH}");
+        let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
+        let started = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
+        let mut runs = AzureRuns::start(started).await;
+        assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+        runs.until_run_is("finished").await;
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let shown = json!({"pullRequestId": 1, "status": "completed", "isDraft": false,
+            "lastMergeSourceCommit": {"commitId": git(&worktree, &["rev-parse", "HEAD"])}});
+        let show = [az_call(
+            &["repos", "pr", "show", "--id", "1"],
+            Value::Null,
+            &shown,
+        )];
+        // Its own one is merged, and the one of Web is open.
+        let reviewed = |title: &str| {
+            let mut seed = azure_seed(state, "", "me");
+            seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
+            azure_linked_to(seed, &[(2, None), (3, Some(false))], &show)
+        };
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
+        let body = azure_body(web.path(), &body);
+        let host = &runs.farm.host;
+        host.script(&with_web(reviewed("before"), Some(&[])));
+        let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+
+        runs.farm.host.child.kill().unwrap();
+        runs.farm.host.child.wait().unwrap();
+        runs.farm.host = Host::start_with(data, with_web(reviewed("restarted"), None));
+
+        // The second title comes a poll later, so the host is through with the first poll.
+        let host = &runs.farm.host;
+        let until_title = async |title: &str| {
+            let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
+            poll_until(host, is_shown).await
+        };
+        until_title("restarted").await;
+        host.script(&with_web(reviewed("one more"), None));
+        let poll = until_title("one more").await;
+        assert_eq!(poll["worktrees"]["1"]["tearingDown"], false, "{poll}");
+        assert!(worktree.exists(), "{state}");
+        let snapshot =
+            snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "failed").await;
+        let inbox = snapshot["inbox"].as_array().unwrap();
+        assert!(
+            inbox.iter().all(|n| n["reason"] != "teardown due"),
+            "{snapshot}"
+        );
+
+        host.script(&with_web(reviewed("polled"), Some(listed)));
+        snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+        if is_kept {
+            until_title("polled").await;
+            host.script(&with_web(reviewed("polled again"), Some(listed)));
+            let poll = until_title("polled again").await;
+            assert_eq!(poll["worktrees"]["1"]["tearingDown"], false, "{poll}");
+            assert_eq!(item(&poll, 1).unwrap()["state"], "ready-for-merge");
+            assert!(worktree.exists());
+        } else {
+            wait_for(|| !worktree.exists()).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_project_alone_on_its_tracker_makes_no_call_for_the_rule_of_the_others() {
     let claude = working(json!({"verify": {"until": "/never"}}));
     let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], claude);
