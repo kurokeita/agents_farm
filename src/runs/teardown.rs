@@ -218,9 +218,6 @@ impl AppState {
         if !run.needs_farmhand(Stage::Teardown) {
             return (None, None);
         }
-        if asked {
-            self.mark_teardown(run.id, true);
-        }
         let mut farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
         if let Ok(farmhand) = farmhand.try_recv() {
@@ -238,7 +235,7 @@ impl AppState {
         (farmhand, agreed)
     }
 
-    /// For a click that may have to wait for a farmhand: a restart finds the mark, but not the line.
+    /// For a click: a restart finds the mark, but neither the line nor a plain teardown under way.
     pub(super) fn mark_teardown(&self, run: i64, asked: bool) {
         let mark = "UPDATE runs SET teardown_asked = ?1 WHERE id = ?2";
         let marked = self.db.lock().unwrap().execute(mark, params![asked, run]);
@@ -722,6 +719,7 @@ pub async fn start(
 ) -> Result<Json<Value>, Failure> {
     let mut run = run_with_worktree(&state, project_id, number)?;
     state.claim_worktree(&run)?;
+    state.mark_teardown(run.id, true);
     tokio::spawn(async move {
         let (farmhand, agreed) = state.farmhand_for_teardown(&mut run, true).await;
         let started = match nothing_new_since(&run, agreed).await {
