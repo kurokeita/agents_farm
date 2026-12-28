@@ -8,6 +8,7 @@
 		"node": ">=24"
 	},
 	"scripts": {
+		"bootstrap": "pnpm install && cargo fetch --locked",
 		"dev": "vite",
 		"dev:backend": "node scripts/dev-backend.mjs",
 		"dev:all": "node scripts/dev-all.mjs",

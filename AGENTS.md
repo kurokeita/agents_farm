@@ -6,7 +6,7 @@ The locked v1 spec is `docs/spec.md`. Build tickets hang off tracking issue #35.
 
 ## Build, run and test
 
-Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.json` and one `Cargo.toml` at the root. The frontend uses pnpm, never npm. Run `pnpm install` once.
+Rust backend in `src/`, TypeScript and React frontend in `web/`, one `package.json` and one `Cargo.toml` at the root. The frontend uses pnpm, never npm. Run `pnpm bootstrap` once.
 
 - **Gate:** `./gate.sh`. It runs the format check (`cargo fmt --check`, `biome ci`), lint with warnings as errors (`cargo clippy -D warnings`, `biome ci`), the type check (`tsc` over `web/src`, `e2e` and the configs), backend tests, frontend tests, the frontend build, the release build and the Playwright suite. CI runs the same script on every pull request, on macOS and Linux. Run the gate before you finish.
 - **Release:** `pnpm build`, then `cargo build --release`. The binary at `target/release/agents_farm` embeds `web/dist` and serves the page, the API and the event stream (`/api/events`) on one port. The release build fails if `web/dist` is missing.
