@@ -134,9 +134,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	);
 	const inboxPinned = pinRemembered && !narrow;
 	const [pinnedClosed, setPinnedClosed] = useState(false);
-	// The window can cross the width with the inbox open over the farm, or closed beside it.
-	if (inboxPinned && panel === "inbox") setPanel(null);
-	if (narrow && pinnedClosed) setPinnedClosed(false);
+	// Pinned just now, or in a window that has become wide enough, it moves beside the farm.
+	if (inboxPinned && panel === "inbox") {
+		setPanel(null);
+		setPinnedClosed(false);
+	}
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
 	const tabTitlePrefix = useFarm((s) => s.tabTitlePrefix);

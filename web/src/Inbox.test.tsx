@@ -400,6 +400,24 @@ test("the keyboard still reaches a pinned inbox after its work item closes", asy
 	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
 });
 
+test("a pinned inbox that was closed stays closed through a narrow window, unless it was opened there", () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	show([farewell]);
+	const toolbar = screen.getByRole("button", { name: "Inbox (1)" });
+	fireEvent.click(toolbar);
+	resize("narrow");
+	resize("wide");
+	expect(screen.queryByRole("complementary")).toBeNull();
+
+	resize("narrow");
+	fireEvent.click(toolbar);
+	expect(screen.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+	resize("wide");
+	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("a pinned inbox waits for the first snapshot before it says that it is empty", () => {
 	show([]);
 	fireEvent.click(within(openInbox(0)).getByRole("button", { name: "Pin" }));
