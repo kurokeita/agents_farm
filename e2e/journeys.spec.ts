@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
@@ -140,6 +140,51 @@ test("the dev plants a seed for triage and reads its live transcript", async ({
 	writeFileSync(farm.at("go"), "");
 	await expect(log).toContainText("Tagged and briefed.");
 	await expect(pane.getByText("FINISHED at triage")).toBeVisible();
+});
+
+test("the dev plants a seed that starts in another working directory with one added", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({
+		gh: ghCalls([issue]),
+		claude: { ...triage, asks: false },
+	}));
+	const workingDirectories = ["apps/api", "apps/web", "docs"];
+	for (const folder of workingDirectories) {
+		mkdirSync(farm.at(`clone/${folder}`), { recursive: true });
+		writeFileSync(farm.at(`clone/${folder}/README.md`), "");
+	}
+	farm.inClone("add", ".");
+	farm.inClone("commit", "-q", "-m", "apps");
+	await farm.addProject({ workingDirectories });
+	await page.goto(farm.host.base);
+
+	await toolbarButton(page, "Seed bag · 1").press("Enter");
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	const settings = page.getByRole("dialog", { name: "Triage #7" });
+	const start = settings.getByRole("combobox", { name: "Start in" });
+	await expect(start).toHaveText("apps/api");
+	await start.click();
+	await page.getByRole("option", { name: "apps/web" }).click();
+	await expect(start).toHaveText("apps/web");
+	await expect(
+		settings.getByRole("checkbox", { name: "Add apps/web" }),
+	).toBeHidden();
+	await settings.getByRole("checkbox", { name: "Add docs" }).click();
+	await settings.getByRole("button", { name: "Start run" }).click();
+	await expect(settings).toBeHidden();
+
+	const calls = () => readFileSync(farm.at("calls.jsonl"), "utf8");
+	await expect(() => expect(calls()).toContain('"claude":')).toPass();
+	const line = calls()
+		.split("\n")
+		.find((call) => call.includes('"claude":'));
+	const { claude: args, cwd } = JSON.parse(line as string);
+	expect(cwd).toMatch(/\/\.claude\/worktrees\/triage-[^/]+\/apps\/web$/);
+	const added = args.filter(
+		(_: string, i: number) => args[i - 1] === "--add-dir",
+	);
+	expect(added).toEqual([cwd.replace(/apps\/web$/, "docs")]);
 });
 
 test("the dev answers an agent's question in the inbox, by keyboard, and the run ends", async ({

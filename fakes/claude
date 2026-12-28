@@ -44,6 +44,7 @@ record({
 	cwd: process.cwd(),
 	nested: process.env.CLAUDECODE ?? null,
 	port: process.env.WORKTREE_PORT ?? null,
+	loadsAdded: process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD ?? null,
 	pid: process.pid,
 });
 

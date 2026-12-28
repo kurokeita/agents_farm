@@ -260,12 +260,111 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
+			workingDirectories: [],
+			defaultWorkingDirectory: null,
 			browserSkill: "",
 			worktreeSetup: { kind: "script", name: "", arguments: "" },
 			worktreeTeardown: { kind: "script", name: "", arguments: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
+});
+
+const isDefault = (place: number) =>
+	screen.getByRole("radio", {
+		name: `Working directory ${place} is the default`,
+	});
+
+test("working directories are picked inside the clone, the first one as the default", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	showProjects("/projects/1", widgets);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const group = screen.getByRole("group", { name: /^Working directories/ });
+	expect(group).toHaveAccessibleDescription(/\.claude\/settings\.json/);
+	const add = screen.getByRole("button", { name: "Add working directory" });
+	for (const place of [1, 2, 3]) {
+		fireEvent.click(add);
+		expect(isDefault(place)).toBeDisabled();
+	}
+
+	browse("Working directory 1");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	expect(screen.queryByRole("button", { name: "style.md" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 1")).toHaveValue("docs"),
+	);
+	browse("Working directory 2");
+	await screen.findByRole("button", { name: "docs" });
+	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("."),
+	);
+	expect(isDefault(1)).toBeChecked();
+	fireEvent.click(isDefault(2));
+	expect(isDefault(1)).not.toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1").body).toMatchObject({
+		workingDirectories: ["docs", "."],
+		defaultWorkingDirectory: ".",
+	});
+});
+
+test("the default follows its row to another folder, and goes to the first one left", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", {
+		...widgets,
+		workingDirectories: ["apps/api", "apps/web"],
+		defaultWorkingDirectory: "apps/web",
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(isDefault(2)).toBeChecked();
+
+	browse("Working directory 2");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("docs"),
+	);
+	expect(isDefault(2)).toBeChecked();
+
+	fireEvent.click(
+		screen.getByRole("button", { name: "Remove working directory 2" }),
+	);
+	expect(isDefault(1)).toBeChecked();
+});
+
+test("a corrected duplicate of the default leaves the default where it is", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", {
+		...widgets,
+		workingDirectories: ["docs", "apps/web"],
+		defaultWorkingDirectory: "docs",
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+
+	browse("Working directory 2");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("docs"),
+	);
+	expect.soft(isDefault(1)).toBeChecked();
+	expect.soft(isDefault(2)).not.toBeChecked();
+
+	browse("Working directory 2");
+	await screen.findByRole("button", { name: "docs" });
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("."),
+	);
+	expect(isDefault(1)).toBeChecked();
 });
 
 test("a project's browser skill is optional, and the dialog says what it must do", async () => {
@@ -1113,9 +1212,71 @@ test("the run settings start from the factory's defaults and send what the dev c
 				judging: { model: "haiku", effort: null },
 				doing: { model: "opus", effort: "max" },
 				instructionFiles: ["docs/style.md"],
+				startDirectory: null,
+				addedDirectories: [],
 			},
 		),
 	);
+});
+
+const monorepo: Project = {
+	...widgets,
+	workingDirectories: [".", "apps/api", "apps/web"],
+	defaultWorkingDirectory: "apps/api",
+};
+
+test.each([
+	["needs-info", "Plant for triage #4", "triage"],
+	["ready-for-agent", "Plant and start work #4", "work"],
+] as const)(
+	"a run of a %s seed starts in a working directory and can add the others",
+	async (state, plant, command) => {
+		const fetchMock = stubFetch(200, { run: 1 });
+		const bag = openSeedBag(workItem(4, state));
+		act(() => useFarm.setState({ farm: { ...farm(), projects: [monorepo] } }));
+		fireEvent.click(bag.getByRole("button", { name: plant }));
+		const added = () =>
+			screen
+				.getAllByRole("checkbox", { name: /^Add / })
+				.map((tick) => [
+					tick.parentElement?.textContent?.replace("✔", ""),
+					tick.getAttribute("aria-checked"),
+				]);
+		expect(
+			screen.getByRole("combobox", { name: "Start in" }),
+		).toHaveTextContent("apps/api");
+		expect(added()).toEqual([
+			["Add .", "false"],
+			["Add apps/web", "false"],
+		]);
+
+		fireEvent.click(screen.getByRole("checkbox", { name: "Add apps/web" }));
+		fireEvent.click(screen.getByRole("checkbox", { name: "Add ." }));
+		await choose("Start in", "apps/web");
+		expect(added()).toEqual([
+			["Add .", "true"],
+			["Add apps/api", "false"],
+		]);
+		startRun();
+
+		await waitFor(() =>
+			expect(
+				sentTo(fetchMock, `/api/projects/1/work-items/4/${command}`).body,
+			).toMatchObject({
+				startDirectory: "apps/web",
+				addedDirectories: ["."],
+			}),
+		);
+	},
+);
+
+test("a project without working directories offers none for a run", () => {
+	const bag = openSeedBag(workItem(4, "ready-for-agent"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant and start work #4" }));
+	expect(screen.getByRole("combobox", { name: "Reviewers" })).toBeVisible();
+	expect(
+		screen.queryByRole("group", { name: "Working directories" }),
+	).toBeNull();
 });
 
 test.each([true, false])(

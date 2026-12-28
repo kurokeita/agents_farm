@@ -20,6 +20,10 @@ export type Project = {
 	environmentVariables: { name: string; value: string }[];
 	/** Relative to the clone. */
 	instructionFiles: string[];
+	/** Relative to the clone, whose root is `.`. */
+	workingDirectories: string[];
+	/** One of them. Null only when there are none. */
+	defaultWorkingDirectory: string | null;
 	/** Null leaves browser checks off in every run. */
 	browserSkill: string | null;
 	/** Null gives a run a plain worktree. */
@@ -46,7 +50,12 @@ export type RunDefaults = {
 	doing: Group;
 };
 
-export type RunSettings = RunDefaults & { instructionFiles: string[] };
+export type RunSettings = RunDefaults & {
+	instructionFiles: string[];
+	/** Null is the root of the worktree. */
+	startDirectory: string | null;
+	addedDirectories: string[];
+};
 
 export type Stage =
 	| "triage"

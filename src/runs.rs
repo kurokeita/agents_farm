@@ -26,7 +26,7 @@ use crate::inbox::{self, Asker, NOW, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, refuse, run_command,
+    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, folder_in, refuse, run_command,
     run_git_remote,
 };
 use crate::review::{Finding, Review, are_judged};
@@ -270,6 +270,30 @@ impl Run {
         let entry = self.entry(self.stage, EntryKind::Skill);
         self.stage.skill().or(entry.map(|e| e.name.as_str()))
     }
+
+    /// Where its agents start, and the folders that they load besides. A setup and a teardown are work
+    /// on the whole worktree, so they start at its root.
+    fn directories(&self) -> Result<(PathBuf, Vec<PathBuf>), String> {
+        if self.stage.is_chore() {
+            return Ok((self.worktree.clone(), vec![]));
+        }
+        let find = |folder: &String| {
+            folder_in(&self.worktree, folder).map_err(|e| {
+                format!("{e}, the worktree of this run. Put it right and retry the stage, or stop the run and start a new one with other folders.")
+            })
+        };
+        let RunSettings {
+            start_directory,
+            added_directories,
+            ..
+        } = &self.settings;
+        let start = start_directory.as_ref().map(find).transpose()?;
+        let added = added_directories
+            .iter()
+            .map(find)
+            .collect::<Result<_, _>>()?;
+        Ok((start.unwrap_or_else(|| self.worktree.clone()), added))
+    }
 }
 
 #[derive(Clone)]
@@ -341,6 +365,7 @@ impl AppState {
         let mut planting = self.planting.lock().unwrap();
         // With the lock held, since a save can give the project another clone until the run is in there.
         let project = project_to_plant(self, of.0, &start.settings)?;
+        start.settings.check_directories(&project.settings)?;
         self.check_not_removing(project.id)?;
         if let Some(chore) = self.chores.lock().unwrap().get(&of) {
             return Err(chore.in_the_way());
@@ -1667,8 +1692,11 @@ fn stage_prompt(state: &AppState, run: &Run, place: usize) -> String {
         tracker: &run.tracker,
         number: run.number,
     };
-    let instructions =
-        stages::instructions(&run.settings.instruction_files, &run.project.clone_path);
+    let instructions = stages::instructions(
+        &run.settings.instruction_files,
+        &run.worktree,
+        &run.project.clone_path,
+    );
     let Some(branch) = &run.branch else {
         return stages::triage_prompt(&subject) + &instructions;
     };
@@ -2350,23 +2378,32 @@ async fn run_agent(
         let log = tokio::fs::File::create(&files.log)
             .await
             .map_err(|e| format!("could not create the stream log: {e}"))?;
+        // The next agent needs what this one would have read, such as the dev's note.
+        let keep_prompt = || {
+            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
+            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
+            kept.map_err(|e| format!("could not store the prompt: {e}"))
+        };
         // Before the spawn, whose error for it reads as if the program were missing.
         // In a plain folder there, git would act on the clone.
-        if !is_worktree(&run.worktree).await {
-            return Err(format!(
+        let directories = if is_worktree(&run.worktree).await {
+            run.directories()
+        } else {
+            Err(format!(
                 "The worktree folder of this run is gone: {}. Put it back and retry the stage, or stop the run and start a new one.",
                 run.worktree.display()
-            ));
+            ))
+        };
+        if directories.is_err() {
+            keep_prompt()?;
         }
+        let (start_directory, added_directories) = directories?;
         let silent = tokio::select! {
             silent = silent_port(state, run) => silent,
             () = &mut halt => return Ok(Outcome::interrupted()),
         };
         if let Some(port) = silent {
-            // The next agent needs what this one would have read, such as the dev's note.
-            let keep = "UPDATE agents SET unread_prompt = ?1 WHERE id = ?2";
-            let kept = state.db.lock().unwrap().execute(keep, params![prompt, agent]);
-            kept.map_err(|e| format!("could not store the prompt: {e}"))?;
+            keep_prompt()?;
             let summary = format!(
                 "Nothing answers on port {port}, where the worktree setup starts the app, so no agent started. Run setup again in the run's bar, then retry the stage."
             );
@@ -2401,7 +2438,8 @@ async fn run_agent(
             None => agent::spawn(&Spawn {
                 stage: run.stage,
                 group: run.settings.group_of(run.stage),
-                worktree: &run.worktree,
+                start_directory: &start_directory,
+                added_directories: &added_directories,
                 run_folder: &files.folder,
                 session_id,
                 resume,

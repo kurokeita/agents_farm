@@ -621,8 +621,7 @@ function StartWork({
 				<RunSettingsDialog
 					number={number}
 					command="work"
-					instructionFiles={project.instructionFiles}
-					hasBrowserSkill={project.browserSkill !== null}
+					project={project}
 					onClose={() => setAsking(false)}
 					onStart={start}
 				/>

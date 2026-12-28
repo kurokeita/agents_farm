@@ -129,6 +129,7 @@ Settled when the first GitHub project shipped:
 | Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. It is one word, and a `/` before it is dropped. The factory stores only the name: no secret, and no path to one. | None |
 | Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
+| Working directories | For a repository with several apps or packages. A list of folders in the project's clone, as paths relative to the clone, where `.` is the clone's root. One of them is the default. The run settings dialog offers them at every start of a run. The first folder added is the default, and when the default goes, the first one left takes its place. The save refuses a folder that does not exist or lies outside the clone, also through `..` or a symlink, a folder in `.git`, and the same folder twice. See Pipeline. | Empty: a run starts in the root of its worktree |
 | Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
 
 - A run of a project with no browser skill cannot have browser checks on. See Pipeline.
@@ -724,7 +725,7 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
 
-  **Unverified:** that a headless agent loads user and project instruction files, hooks and skills; this is from the documentation and was not tested.
+  **Unverified:** that a headless agent loads user and project instruction files, hooks and skills; this is from the documentation and was not tested. The project's hooks load only for an agent that starts in the folder that holds them in its `.claude/settings.json`. See Agent runner.
 - The factory does not use the flag that skips those files, because that flag also drops skills and needs an API key.
 - See Projects for the environment variables that switch such a hook off.
 
@@ -801,11 +802,12 @@ The Rust host is the pipeline state machine. It starts one fresh Claude process 
 
 - Each stage of a run gets a new `claude -p` process with its own session. This process is the agent.
 - The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event.
-- The agent's working directory is the run's worktree.
+- The agent's working directory is the run's start directory in the run's worktree, or the root of the worktree when the project has no working directories. This holds for every stage, also for a read-only agent.
+- When the start directory or an added one is not in the worktree, no agent starts and the run pauses with a Notice that names it. A folder that a symlink leads out of the worktree counts as missing. Retry stage looks again.
 - Nothing carries over between stages except the worktree, the outcome file and queued feedback.
 - Every stage therefore starts with a clean context, every agent streams live and can ask questions, and a failed stage can be redone on its own.
 - The host needs no Node or Python sidecar. It writes its own small Claude-only stream-json client. See Overview for the build-from-scratch decision.
-- The agent of a setup or teardown skill is spawned the same way. See Run lifecycle.
+- The agent of a setup or teardown skill is spawned the same way, but always in the root of the worktree and with no added directory. A setup or teardown script runs there too. See Run lifecycle.
 
 ### Spawn command
 
@@ -829,15 +831,27 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
 - After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome. Any other agent gets `--add-dir` with its run's folder, where it writes its outcome.
+- Every agent, a read-only one too, gets one more `--add-dir` for each added directory of the run, as its path in the worktree. With at least one, the host sets `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` for the agent, so that the `CLAUDE.md` and the rules of those directories load too, not only their skills.
 - A set effort goes in as `--effort`. The host leaves the flag out while no effort is set.
 - The host removes `CLAUDECODE` from the agent's environment, because the factory may itself be started from a Claude session.
 - The host does not read `capabilities`: nothing it sends depends on one.
-- A headless agent loads the user's and the project's instruction files, hooks and skills. See Commands and consent.
+- A headless agent loads the user's instruction files, hooks and skills, and the project's instruction files and skills. It loads the project's hooks, permission rules and enabled plugins only from the `.claude/settings.json` of its start directory. See Commands and consent.
+- An agent that starts below the root of the worktree therefore runs without the hooks, permission rules and enabled plugins of the root's `.claude/settings.json`. To keep them, the dev starts the run in `.` and ticks the other directories. The whole worktree is then a working directory too, so no edit in it falls outside.
 - The host sets each variable of the project's environment variable list on every agent's process. See Projects.
 - The host sets `WORKTREE_PORT` to the worktree's port on every agent's process of a working run. It wins over a variable of that name in the project's list.
 - There is no CLI version pin and no CLI version check.
 
 **Unverified:** the control requests, the control responses and the `stdio` value of `--permission-prompt-tool` have no public specification, so they can change between CLI versions.
+
+**Unverified:** that an agent that starts in a subfolder loads the `CLAUDE.md` and the skills of that folder and of every parent up to the root of the repository.
+
+**Unverified:** that `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with the variable above. It does not load the hooks or permission rules of that directory.
+
+**Unverified:** that the CLI reads the shared `.claude/settings.json` only from the directory it starts in, and not from a parent as it does with `CLAUDE.md` and skills.
+
+**Unverified:** what the `auto` mode does with an edit outside the working directories, which are the start directory, the added ones and the run's folder. The documentation says only that an edit inside them is approved, and that the setting `permissions.blockWritesOutsideWorkingDirectories` refuses every edit outside them. If such an edit is denied, an agent that starts in a subfolder cannot change a file at the root of its worktree.
+
+**Unverified:** that with the sandbox on, git commands can fail with an `index.lock` error when `claude` runs in a subfolder of a worktree. If that holds for the dev's settings, a committing agent that starts in a subfolder fails.
 
 ### Model tier and effort
 
@@ -1110,8 +1124,8 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - An inline slash skill streams its tool calls and text live in headless stream-json mode and receives its arguments. This was tested once on CLI 2.1.351 with a project skill.
 - A plugin-namespaced skill runs headless with arguments. This was tested on CLI 2.1.354 with `mattpocock-skills:triage`.
 - **Unverified:** whether the triage and implement skills, which turn off model invocation, can be started any other way than a slash command.
-- See Projects for the quality gate commands.
-- Every stage of a run is told to read the run's ticked instruction files first.
+- See Projects for the quality gate commands. The prompt says to run them in the root of the worktree, since an agent can start in a subfolder.
+- Every stage of a run is told to read the run's ticked instruction files first. The prompt names the root of the worktree, to which their paths are relative.
 - **Unverified:** that a stage prompt reliably makes an agent read the ticked files.
 - Every stage prompt also carries the fixed approval line and the deny rules. See Commands and consent.
 - The host checks that every skill a stage names is loaded. See Agent runner.
@@ -1168,12 +1182,17 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Doing group model tier | fable, opus, sonnet, haiku | sonnet |
 | Doing group effort | low, medium, high, xhigh, max, or unset | unset, so the CLI decides |
 | Instruction files | a tick per file in the project's list | none ticked |
+| Start in | one of the project's working directories | the project's default |
+| Added directories | a tick per other working directory of the project | none ticked |
 
 - The judging group is Triage, Verify, Review and Judge.
 - The doing group is Implement, Simplify, Fix, both browser checks, Draft PR, Summary and the Push stage of a rework run.
 - Each group has one tier and one effort. There is no per-stage row.
 - The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
+- Start in and the added directories are there for every kind of run, but only in a project with working directories. See Agent runner for what an agent makes of them.
+- The host refuses a start that names a directory outside the project's list, that adds the start directory too, or that names no start directory in a project with a list.
+- Every later stage, Resume, Retry stage, a waiting start and a restart use the directories that the run was started with. A change of the project's list counts from the next run.
 - Nothing else about the pipeline is switchable.
 
 ### The browser skill
@@ -1279,7 +1298,7 @@ A rework run is a new, short run on a work item that already has a pull request.
 - The dialog reads its rows when it opens. A poll changes neither the rows nor what the dev typed. A refused start keeps the dialog open with the reason and everything typed, and reads the rows again.
 - One dialog-wide instructions box covers anything not tied to a row.
 - The Fix action is enabled when at least one row is ticked or the dialog-wide box is not empty. Free-text instructions alone can start a rework run.
-- The dialog shows the same run settings as Plant, with the project's instruction files all unticked. See Pipeline for the settings.
+- The dialog shows the same run settings as Plant, with the project's instruction files all unticked and its default working directory chosen. See Pipeline for the settings.
 - The run settings are filled from the factory-wide defaults in the Farmhands pane, except the reviewer count.
 - The reviewer count is filled with 1. The 1 is fixed in the code, not a setting. The dev can raise it for this run.
 
@@ -1646,6 +1665,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A stage ends failed: an error result, a missing or invalid outcome file, or an outcome file that says failed | failed | the outcome's summary | Retry stage, Stop | the run is retried or stopped |
 | A stage ends blocked, including a browser stage that finds nothing answering on the run's port or ends with a criterion that still fails | blocked | the outcome's summary, after the criteria that still fail | Retry stage, Stop | the run is retried or stopped |
 | A stage's agent did not load a skill the stage's prompt names | missing skill | the name of the missing skill | Retry stage, Stop | the run is retried or stopped |
+| A working directory that the run was started with is not in its worktree | failed | the name of the directory, and the worktree | Retry stage, Stop | the run is retried or stopped |
 | A waiting Plant cannot start when its turn comes | not started | why, such as that the work item was closed, and what the tracker kept of the start | Dismiss | the dev dismisses it |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
@@ -1742,7 +1762,7 @@ The SQLite file holds:
 - Each project's saved filters for its seed bag and its warehouse. See Farm view.
 - Each farm's plot list: the position and the work item of every plot, empty plots included, so a plot keeps its place across a restart.
 - Each run, with its run settings: reviewer count, browser checks, model tiers and efforts.
-- The instruction files ticked when the run started.
+- The instruction files ticked when the run started, its start directory and its added directories.
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
@@ -2259,7 +2279,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 ### Run settings dialog
 
 - The dialog shows the run's reviewer count, browser checks on or off, and the model and effort for the judging group and for the doing group, as two rows. It also lists the project's instruction files. See Pipeline.
-- For a triage run the dialog shows only what triage uses: the judging group's model and effort, and the instruction files.
+- For a project with working directories it also has the group "Working directories": a Start in choice, and a tick for each other directory to add. The directory chosen in Start in has no tick.
+- For a triage run the dialog shows only what triage uses: the judging group's model and effort, the working directories and the instruction files.
 - For a New or Ready-for-human seed the choice between triage and work sits at the top of the same dialog. Start work there reveals the other settings.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
 - The Fix dialog ends with the same settings. See Rework for how it fills them.
@@ -2335,6 +2356,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Quality gate commands | every project |
 | Branch name template | every project |
 | Instruction files, with add and remove | every project |
+| Working directories, with add and remove, and a radio button per row for the default | every project |
 | Browser skill | every project |
 | Environment variables, with add and remove | every project |
 | Worktree setup, with a script or skill selector | every project |
@@ -2344,9 +2366,10 @@ One dialog adds a project and edits one. It holds these fields:
 | Team | Azure DevOps projects with the team's current iteration |
 
 - The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
-- The dev picks every path (the clone path, each instruction file, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`.
+- The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.
 - A setup script and a teardown script each have an arguments field, which is typed.
 - The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
+- The working directories say below them that an agent that starts below the root does not load the root's `.claude/settings.json`, and how to keep it. See Agent runner.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
 
@@ -2385,7 +2408,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 | Backend, unit | Unit tests | Pure logic only: local state derivation, waiting-line order, the stream parser, plot placement |
 | Frontend, component | A simulated DOM, fed fake snapshots and events | The seed bag, detail pane, inbox and dialogs, and the keyboard and focus rules |
 | Farm scene | Logic only | Which plot, which crop stage, which farmhand goes where |
-| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, answer a Question, see the draft, fix a finding and a thread on it and post an edited reply |
+| Browser suite | The released binary with the fakes, in Chromium and Firefox | A few whole journeys: add a project, Plant, Plant in another working directory, answer a Question, see the draft, fix a finding and a thread on it and post an edited reply |
 
 - Most tests are backend tests through the API.
 - The farm scene gets no pixel or screenshot comparison.
@@ -2488,6 +2511,11 @@ The tracker research lists four more untested items that no rule in this spec re
 | A stage prompt reliably makes an agent read the ticked instruction files. | Pipeline |
 | The CLI prunes its sessions after 30 days by default. | Run lifecycle |
 | An agent in a worktree inside the clone does not also load the `CLAUDE.md` of the clone. | Backend |
+| An agent that starts in a subfolder loads the `CLAUDE.md` and the skills of that folder and of every parent up to the root of the repository. | Agent runner |
+| `--add-dir` loads the skills, commands and subagents of the added directory, and its `CLAUDE.md` and rules only with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. It does not load the hooks or permission rules of that directory. | Agent runner |
+| The CLI reads the shared `.claude/settings.json`, with its hooks, permission rules and enabled plugins, only from the directory it starts in, and not from a parent. | Agent runner, Commands and consent |
+| What the `auto` mode does with an edit outside the start directory, the added directories and the run's folder. | Agent runner |
+| With the sandbox on, git commands can fail with an `index.lock` error when `claude` runs in a subfolder of a worktree. | Agent runner |
 
 ### Processes and git
 

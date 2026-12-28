@@ -495,6 +495,10 @@ pub struct Settings {
     pub environment_variables: Vec<Variable>,
     /// Relative to the clone.
     pub instruction_files: Vec<String>,
+    /// Relative to the clone, whose root is `.`.
+    pub working_directories: Vec<String>,
+    /// One of them. `None` only when there are none.
+    pub default_working_directory: Option<String>,
     /// Without its slash. `None` leaves browser checks off in every run.
     pub browser_skill: Option<String>,
     pub worktree_setup: Option<WorktreeEntry>,
@@ -509,6 +513,8 @@ impl Default for Settings {
             branch_name_template: branch::DEFAULT_TEMPLATE.into(),
             environment_variables: vec![],
             instruction_files: vec![],
+            working_directories: vec![],
+            default_working_directory: None,
             browser_skill: None,
             worktree_setup: None,
             worktree_teardown: None,
@@ -524,6 +530,25 @@ fn check_in_clone(what: &str, file: &str) -> Result<(), String> {
     Err(format!(
         "The {what} {file:?} must be a path inside the clone"
     ))
+}
+
+/// The real path of a folder of a clone or a worktree. `.` is `root` itself.
+pub fn folder_in(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    let find =
+        || Ok::<_, std::io::Error>((root.canonicalize()?, root.join(folder).canonicalize()?));
+    let refused = |why: &str| format!("The folder {folder} {why} {}", root.display());
+    let (real_root, real) = find().map_err(|_| refused("does not exist in"))?;
+    let inside = real.strip_prefix(real_root);
+    let inside = inside.map_err(|_| refused("leads out of"))?;
+    // In any case, since the file system may ignore it.
+    let is_gits = |part: Component| part.as_os_str().eq_ignore_ascii_case(".git");
+    if inside.components().any(is_gits) {
+        return Err(refused("belongs to git itself in"));
+    }
+    if !real.is_dir() {
+        return Err(refused("is not a folder in"));
+    }
+    Ok(real)
 }
 
 impl Settings {
@@ -569,6 +594,28 @@ impl Settings {
         self.instruction_files
             .retain(|file| !file.is_empty() && seen.insert(file.clone()));
         Ok(self)
+    }
+
+    /// Apart from `checked`, since it looks for the folders in a clone that has to be one.
+    fn check_working_directories(&mut self, clone_path: &str) -> Result<(), String> {
+        let folders = &mut self.working_directories;
+        folders.retain(|folder| !folder.is_empty());
+        let mut seen = BTreeSet::new();
+        for folder in folders.iter() {
+            if folder != "." {
+                check_in_clone("working directory", folder)?;
+            }
+            if !seen.insert(folder_in(Path::new(clone_path), folder)?) {
+                return Err(format!(
+                    "The working directory {folder} is in the list twice"
+                ));
+            }
+        }
+        let default = self.default_working_directory.take();
+        self.default_working_directory = default
+            .filter(|default| folders.contains(default))
+            .or_else(|| folders.first().cloned());
+        Ok(())
     }
 }
 
@@ -831,6 +878,8 @@ async fn save(
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
     state.check_tracker_is_free(id, &input)?;
     let origin = origin_url(&input.clone_path).await?;
+    let folders = input.settings.check_working_directories(&input.clone_path);
+    folders.map_err(bad_request)?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
     let (repo_url, warning) = match &tracker {
         Tracker::GitHub(repo) => {
