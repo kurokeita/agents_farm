@@ -1,11 +1,12 @@
 //! Takes back what a run start did before it failed or before a factory restart cut it off.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::{git, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
@@ -86,6 +87,7 @@ async fn end_leftover_git(worktree: &Path) {
             return;
         };
         kill_tree(pid, &start_time(pid).await).await;
+        sleep(Duration::from_millis(50)).await;
     }
 }
 
