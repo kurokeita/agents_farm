@@ -71,7 +71,7 @@ impl AppState {
 /// Runs after each poll. `begun` is from before it, so what it read is newer than their start.
 pub async fn stop_edited(state: &Arc<AppState>, id: i64, begun: Vec<Begun>) {
     let numbers = begun.iter().map(|b| b.number).collect();
-    let Some((tracker, items)) = poll::latest(state, id, &numbers) else {
+    let Some((tracker, items, _)) = poll::latest(state, id, &numbers) else {
         return;
     };
     for Begun {
