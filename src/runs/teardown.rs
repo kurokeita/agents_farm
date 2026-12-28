@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, port_gets, run_chore,
-    worktree_of,
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, WORKTREES, git, is_worktree, port_gets,
+    run_chore, worktree_of,
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
@@ -43,7 +43,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
-    /// As `git status` lists them, and each worktree inside this one.
+    /// As `git status` lists them, with what the factory's own ignore rule hides from it, and each
+    /// worktree inside this one.
     uncommitted: Vec<String>,
     /// Commits that go with the worktree: on no branch of the clone, or in a submodule.
     lost: Vec<String>,
@@ -548,7 +549,12 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
             while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
-    uncommitted.extend(nested_worktrees(&run.worktree).await?);
+    let nested = nested_worktrees(&run.worktree).await?;
+    let mut hidden = hidden_by_the_factory(&worktree).await?;
+    hidden.retain(|path| !nested.iter().any(|n| n == path.trim_end_matches('/')));
+    uncommitted.extend(hidden.iter().map(|path| format!("?? {path}")));
+    let of_its_own = |path| format!("a git worktree of its own: {path}");
+    uncommitted.extend(nested.iter().map(of_its_own));
     Ok(Unsaved {
         uncommitted,
         lost,
@@ -567,8 +573,17 @@ pub(super) async fn uncommitted(worktree: &str) -> Result<Vec<String>, String> {
     Ok(changes.lines().map(String::from).collect())
 }
 
-/// Those that an agent made below its own. The factory's ignore rule hides them from `git status`,
-/// and git deletes them with the outer one.
+/// The clone's exclude file counts in each of its worktrees too, so the rule for the factory's own
+/// worktrees hides what an agent leaves there. Git lists a repository as one folder, and leaves
+/// empty folders out.
+async fn hidden_by_the_factory(worktree: &str) -> Result<Vec<String>, String> {
+    let list = ["-c", "core.quotePath=false", "ls-files", "--others"];
+    let ignored = ["--ignored", "--exclude-standard", "--", WORKTREES];
+    let hidden = run_command("git", &[&["-C", worktree], &list[..], &ignored].concat()).await?;
+    Ok(hidden.lines().map(String::from).collect())
+}
+
+/// Those that an agent made below its own, by their paths in it. Git deletes them with the outer one.
 async fn nested_worktrees(worktree: &Path) -> Result<Vec<String>, String> {
     // Git lists real paths.
     let outer = std::fs::canonicalize(worktree)
@@ -579,7 +594,7 @@ async fn nested_worktrees(worktree: &Path) -> Result<Vec<String>, String> {
     let nested = places.filter_map(|place| {
         let below = Path::new(place).strip_prefix(&outer).ok()?;
         let is_there = below != Path::new("") && Path::new(place).exists();
-        is_there.then(|| format!("a git worktree of its own: {}", below.display()))
+        is_there.then(|| below.display().to_string())
     });
     Ok(nested.collect())
 }
