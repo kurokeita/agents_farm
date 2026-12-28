@@ -14465,6 +14465,31 @@ async fn a_pull_request_that_no_poll_has_seen_yet_refuses_a_start_and_a_move() {
 }
 
 #[tokio::test]
+async fn a_waiting_plant_does_not_start_once_a_pull_request_of_another_project_is_linked() {
+    let board = OneBoard::start(&claimed_with_items(json!({"until": "/never"}), 100..101)).await;
+    let farm = &board.farm;
+    assert_eq!(save_limit(&farm.host, json!(1)).await.0, 200);
+    assert_eq!(farm.plant_item(100).await.0, 200);
+    farm.until_agents_started(1).await;
+    board.start_run(2, "work").await;
+    let in_widgets = move_scenario(linked(&[(false, PULL_REQUEST)]), &[]);
+    farm.host.script(&beside(in_widgets, 100..101));
+
+    farm.stop_run(1).await;
+
+    let notice = farm.inbox_of(1).await.remove(0);
+    let about = ["reason", "project", "workItem"].map(|field| &notice[field]);
+    assert_eq!(about, [&json!("not started"), &json!(2), &json!(TRIAGED)]);
+    let body = notice["body"].as_str().unwrap();
+    let why = "project Widgets holds #41: a linked pull request ";
+    assert!(body.contains(why), "{body}");
+    let poll = board.until(2, |_| true).await;
+    assert_eq!(poll["runs"][TRIAGED.to_string()][0]["state"], "stopped");
+    assert_eq!(farm.host.calls("claude").len(), 1, "only the one of #100");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+}
+
+#[tokio::test]
 async fn a_project_that_gets_another_repository_lets_go_of_what_the_old_one_held() {
     let scenario = move_scenario(linked(&[(false, IN_WEB)]), &[]);
     let board = OneBoard::start(&scenario).await;
