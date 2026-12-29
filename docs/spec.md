@@ -385,7 +385,7 @@ Draft state and status:
 
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
-- Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
+- Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. The factory logs such a project once and does not ask about it again until it restarts. Any other error fails the poll.
 - The list says nothing about a merge. For a work item with a factory worktree and no open pull request, the host runs `az repos pr show --id P` for each linked pull request that the project counts, on every poll, until it has stored the merge. `completed` is merged, and `lastMergeSourceCommit.commitId` is the last commit of its branch. An abandoned one is not merged.
 - **Unverified:** that a completed pull request still has its `lastMergeSourceCommit` after its branch is deleted.
 

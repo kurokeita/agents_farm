@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::de::DeserializeOwned;
@@ -35,6 +35,8 @@ const PULL_REQUESTS: usize = 100;
 const ATTEMPTS: usize = 3;
 /// What a token is for: the id of Azure DevOps, the same in every organization.
 const AZURE_DEVOPS: &str = "499b84ac-1321-427f-aa17-267ca6975798";
+/// The linked projects, each with its organization, that answered `VS800075` since the start.
+static UNREADABLE: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 const URL_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -635,6 +637,10 @@ impl Board {
         let mut drafts = BTreeMap::new();
         let top = PULL_REQUESTS.to_string();
         for project in projects {
+            let asked = (self.organization.clone(), project.clone());
+            if UNREADABLE.lock().unwrap().contains(&asked) {
+                continue;
+            }
             let mut read = 0;
             loop {
                 let skip = read.to_string();
@@ -644,6 +650,7 @@ impl Board {
                     // The linked project was deleted, or the dev may not read it.
                     Err(e) if e.contains("VS800075") => {
                         eprintln!("left out the pull requests of a linked project: {e}");
+                        UNREADABLE.lock().unwrap().insert(asked);
                         break;
                     }
                     page => page?,
