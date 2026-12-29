@@ -95,7 +95,10 @@ export async function startFarm(
 
 	mkdirSync(at("bin"));
 	for (const fake of ["gh", "az", "claude"]) {
-		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
+		symlinkSync(
+			resolve("target/release", `fake_${fake}`),
+			join(at("bin"), fake),
+		);
 	}
 	writeFileSync(at("scenario.json"), JSON.stringify(scenario(at)));
 	const host = await startHost("target/release/agents_farm", at("data"), "0", {
