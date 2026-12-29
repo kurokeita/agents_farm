@@ -346,7 +346,7 @@ async fn az<T: DeserializeOwned>(
 fn cause(error: String) -> String {
     let said = error.split_once("\nTraceback (most recent call last)");
     let why = said.and_then(|(said, _)| said.lines().rfind(|line| line.starts_with("ERROR:")));
-    why.map_or(error.clone(), String::from)
+    why.map(String::from).unwrap_or(error)
 }
 
 fn readable(text: String, is_markdown: bool) -> (String, Format) {
