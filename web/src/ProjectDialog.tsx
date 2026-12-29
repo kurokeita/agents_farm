@@ -11,6 +11,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { SendButton } from "./CommandButton";
 import { Confirm, TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
@@ -168,12 +169,14 @@ function Rows<T>(props: {
 	noun: string;
 	rows: T[];
 	blank: T;
+	hint?: string;
 	onChange: (rows: T[]) => void;
 	children: (row: T, place: number, onRow: (row: T) => void) => ReactNode;
 }) {
 	const { noun, rows, onChange } = props;
+	const hint = useId();
 	return (
-		<fieldset className="field">
+		<fieldset className="field" aria-describedby={props.hint && hint}>
 			<legend>{props.legend}</legend>
 			{rows.map((row, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: the rows hold no state, and the focus stays in place
@@ -198,6 +201,7 @@ function Rows<T>(props: {
 			>
 				Add {noun}
 			</Button>
+			{props.hint && <small id={hint}>{props.hint}</small>}
 		</fieldset>
 	);
 }
@@ -309,6 +313,12 @@ function ProjectForm({
 	const [instructionFiles, setInstructionFiles] = useState(
 		project?.instructionFiles ?? [],
 	);
+	const [workingDirectories, setWorkingDirectories] = useState(
+		project?.workingDirectories ?? [],
+	);
+	const [defaultDirectory, setDefaultDirectory] = useState(
+		project?.defaultWorkingDirectory ?? null,
+	);
 	const [browserSkill, setBrowserSkill] = useState(project?.browserSkill ?? "");
 	const [worktreeSetup, setWorktreeSetup] = useState(
 		project?.worktreeSetup ?? noEntry("script"),
@@ -332,6 +342,8 @@ function ProjectForm({
 		branchNameTemplate,
 		environmentVariables: variables.filter((v) => (v.name + v.value).trim()),
 		instructionFiles,
+		workingDirectories: workingDirectories.filter(Boolean),
+		defaultWorkingDirectory: defaultDirectory,
 		browserSkill,
 		worktreeSetup,
 		worktreeTeardown,
@@ -339,8 +351,6 @@ function ProjectForm({
 	const typed = JSON.stringify(settings);
 	const [stored, setStored] = useState(typed);
 	const asking = leaving && (saving || error !== undefined || typed !== stored);
-	// No button opens the warning. Left empty, the focus returns to where it was in the dialog.
-	const noTrigger = useRef<HTMLButtonElement>(null);
 	useEffect(() => {
 		if (leaving && !asking) onClose();
 	}, [leaving, asking, onClose]);
@@ -480,6 +490,58 @@ function ProjectForm({
 					/>
 				)}
 			</Rows>
+			<Rows
+				legend="Working directories (paths relative to the clone)"
+				noun="working directory"
+				rows={workingDirectories}
+				blank=""
+				hint={
+					'Agents that start below the root do not load the root\'s .claude/settings.json (hooks, permission rules, plugins). To keep those, start in "." and add the other directories.'
+				}
+				onChange={(rows) => {
+					setWorkingDirectories(rows);
+					if (!defaultDirectory || !rows.includes(defaultDirectory))
+						setDefaultDirectory(rows.find(Boolean) ?? null);
+				}}
+			>
+				{(folder, place, onRow) => (
+					<>
+						<PathPicker
+							label={`Working directory ${place}`}
+							title="Choose working directory"
+							value={folder}
+							root={clonePath}
+							folder
+							onChange={(path) => {
+								onRow(path);
+								const others = workingDirectories.toSpliced(place - 1, 1);
+								if (
+									folder &&
+									folder === defaultDirectory &&
+									!others.includes(folder)
+								)
+									setDefaultDirectory(path);
+							}}
+						/>
+						<label className="tick">
+							<input
+								type="radio"
+								className="tick-box"
+								name="default-working-directory"
+								aria-label={`Working directory ${place} is the default`}
+								disabled={!folder}
+								checked={
+									folder !== "" &&
+									folder === defaultDirectory &&
+									workingDirectories.indexOf(folder) === place - 1
+								}
+								onChange={() => setDefaultDirectory(folder)}
+							/>
+							Default
+						</label>
+					</>
+				)}
+			</Rows>
 			<TextField
 				label="Browser skill (optional)"
 				value={browserSkill}
@@ -532,13 +594,13 @@ function ProjectForm({
 				>
 					Close
 				</Button>
-				<Button
+				<SendButton
 					type="submit"
 					className="pixel-button go"
 					disabled={saving || !clonePath}
 				>
 					Save
-				</Button>
+				</SendButton>
 			</div>
 			{asking && (
 				<Confirm
@@ -546,7 +608,6 @@ function ProjectForm({
 					description="The unsaved changes in the project dialog will be lost."
 					action="Leave"
 					checked={!saving}
-					trigger={noTrigger}
 					onClose={onStay}
 					onConfirm={onClose}
 				>

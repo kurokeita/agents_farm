@@ -1,6 +1,6 @@
-import { Button } from "@base-ui/react/button";
 import { Select } from "@base-ui/react/select";
 import { useId, useState } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { SelectField } from "./SelectField";
@@ -174,12 +174,12 @@ export function FilterBar(props: ReturnType<typeof useFilter>) {
 			{(filter.tags.length > 0 || filter.id !== "") && (
 				<div ref={passFocusOn} className="filtered">
 					Filtered: {shown.length} of {items.length} shown
-					<Button
+					<SendButton
 						className="pixel-button tiny"
 						onClick={() => change(NO_FILTER)}
 					>
 						Clear filters
-					</Button>
+					</SendButton>
 				</div>
 			)}
 			<FormError error={error} />

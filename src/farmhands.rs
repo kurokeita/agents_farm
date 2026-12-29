@@ -26,8 +26,7 @@ pub const TABLE: &str = "
 pub struct Request {
     /// The project and the work item.
     pub of: (i64, i64),
-    /// `None` for a Plant that is not stored.
-    pub run: Option<i64>,
+    pub run: i64,
     /// For the next agent of a run that has already started, which goes ahead of every other request.
     pub started: bool,
     /// From the seed bag, so the farmhand fetches the seed first.
@@ -153,7 +152,7 @@ impl AppState {
 
     pub fn leave_line(&self, run: i64) {
         let mut line = self.line.lock().unwrap();
-        line.waiting.retain(|w| w.request.run != Some(run));
+        line.waiting.retain(|w| w.request.run != run);
     }
 
     /// The work items of the project that wait for a farmhand.

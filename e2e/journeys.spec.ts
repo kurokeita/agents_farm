@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
@@ -75,6 +75,78 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	await expect(seedBag).toBeFocused();
 });
 
+test("the dev refreshes the project on a phone, by keyboard, ahead of its next poll", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }), 600_000);
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 740 });
+	await page.goto(farm.host.base);
+	await expect(toolbarButton(page, "Seed bag · 1")).toBeVisible();
+	const another = { ...issue, number: 8, title: "Add a greeting" };
+	const script = (gh: unknown) =>
+		writeFileSync(farm.at("scenario.json"), JSON.stringify({ gh }));
+	script(ghCalls([issue, another]));
+
+	const refresh = page.getByRole("button", { name: "Refresh project" });
+	await expect(refresh).toBeInViewport({ ratio: 1 });
+	await refresh.press("Enter");
+
+	await expect(toolbarButton(page, "Seed bag · 2")).toBeVisible();
+	await expect(refresh).toBeFocused();
+
+	script([]);
+	await refresh.press("Enter");
+	const error = page.locator(".top-bar").getByRole("alert");
+	await expect(error).toContainText("unscripted call");
+	const width = await page.evaluate(() => document.body.scrollWidth);
+	expect(width).toBe(360);
+	await expect(toolbarButton(page, "Inbox (1)")).toBeInViewport({ ratio: 1 });
+});
+
+test("a pinned inbox leaves a narrow window to the farm and is beside it again in a wide one", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	const resize = (width: number) =>
+		page.setViewportSize({ width, height: 740 });
+	await resize(1280);
+	await page.goto(farm.host.base);
+	const beside = page.getByRole("complementary", { name: "Inbox" });
+	const over = page.getByRole("dialog", { name: "Inbox" });
+	const inbox = toolbarButton(page, "Inbox (0)");
+	await inbox.click();
+	await over.getByRole("button", { name: "Pin" }).click();
+	await expect(beside).toBeVisible();
+
+	const farmAt = (x: number, width: number) =>
+		expect
+			.poll(() => page.getByRole("main").boundingBox())
+			.toMatchObject({ x, width });
+	await resize(749);
+	await farmAt(0, 749);
+	await resize(360);
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	expect(await pane.boundingBox()).toMatchObject({ x: 0, width: 360 });
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await farmAt(0, 360);
+	await inbox.click();
+	await expect(over.getByRole("button", { name: "Unpin" })).toBeVisible();
+
+	await resize(750);
+	await expect(beside).toBeVisible();
+	await farmAt(360, 390);
+	await beside.getByRole("button", { name: "Close the inbox" }).click();
+	await expect(beside).toBeHidden();
+	await expect(over).toBeHidden();
+	await inbox.click();
+	await expect(beside).toBeVisible();
+});
+
 test("the dev plants a seed for triage and reads its live transcript", async ({
 	page,
 }) => {
@@ -111,6 +183,51 @@ test("the dev plants a seed for triage and reads its live transcript", async ({
 	writeFileSync(farm.at("go"), "");
 	await expect(log).toContainText("Tagged and briefed.");
 	await expect(pane.getByText("FINISHED at triage")).toBeVisible();
+});
+
+test("the dev plants a seed that starts in another working directory with one added", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({
+		gh: ghCalls([issue]),
+		claude: { ...triage, asks: false },
+	}));
+	const workingDirectories = ["apps/api", "apps/web", "docs"];
+	for (const folder of workingDirectories) {
+		mkdirSync(farm.at(`clone/${folder}`), { recursive: true });
+		writeFileSync(farm.at(`clone/${folder}/README.md`), "");
+	}
+	farm.inClone("add", ".");
+	farm.inClone("commit", "-q", "-m", "apps");
+	await farm.addProject({ workingDirectories });
+	await page.goto(farm.host.base);
+
+	await toolbarButton(page, "Seed bag · 1").press("Enter");
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	const settings = page.getByRole("dialog", { name: "Triage #7" });
+	const start = settings.getByRole("combobox", { name: "Start in" });
+	await expect(start).toHaveText("apps/api");
+	await start.click();
+	await page.getByRole("option", { name: "apps/web" }).click();
+	await expect(start).toHaveText("apps/web");
+	await expect(
+		settings.getByRole("checkbox", { name: "Add apps/web" }),
+	).toBeHidden();
+	await settings.getByRole("checkbox", { name: "Add docs" }).click();
+	await settings.getByRole("button", { name: "Start run" }).click();
+	await expect(settings).toBeHidden();
+
+	const calls = () => readFileSync(farm.at("calls.jsonl"), "utf8");
+	await expect(() => expect(calls()).toContain('"claude":')).toPass();
+	const line = calls()
+		.split("\n")
+		.find((call) => call.includes('"claude":'));
+	const { claude: args, cwd } = JSON.parse(line as string);
+	expect(cwd).toMatch(/\/\.claude\/worktrees\/triage-[^/]+\/apps\/web$/);
+	const added = args.filter(
+		(_: string, i: number) => args[i - 1] === "--add-dir",
+	);
+	expect(added).toEqual([cwd.replace(/apps\/web$/, "docs")]);
 });
 
 test("the dev answers an agent's question in the inbox, by keyboard, and the run ends", async ({
@@ -156,6 +273,53 @@ const drafted = {
 		nodes: [{ isDraft: true, state: "OPEN", url: pullRequest, headRefOid: "" }],
 	},
 };
+
+test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
+	page,
+}) => {
+	const access = "repo view acme/web --json nameWithOwner";
+	farm = await startFarm((at) => ({
+		gh: [
+			...ghCalls([ready]),
+			{ args: access.split(" "), stdout: "{}" },
+			{ args: unready.split(" ") },
+		],
+		claude: { ...triage, asks: false, until: at("never") },
+	}));
+	await farm.addProject();
+	await farm.addWebProject();
+	const web = await page.context().newPage();
+	await web.goto(`${farm.host.base}/projects/2`);
+	await expect(toolbarButton(web, "Seed bag · 1")).toBeVisible();
+	await page.goto(`${farm.host.base}/projects/1`);
+
+	await toolbarButton(page, "Seed bag · 1").press("Enter");
+	const plant = page.getByRole("button", { name: "Plant and start work #7" });
+	await plant.press("Enter");
+	await page.getByRole("button", { name: "Start run" }).press("Enter");
+
+	await expect(toolbarButton(web, "Seed bag · 0")).toBeVisible();
+	await expect(web.getByRole("button", { name: /#7/ })).toBeHidden();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	const tearDown = pane.getByRole("button", { name: "Tear down" });
+	await pane.getByRole("tab", { name: "Transcript" }).press("Enter");
+	await pane.getByRole("button", { name: "Stop" }).press("Enter");
+	await expect(tearDown).toBeEnabled({ timeout: 15_000 });
+	await expect(toolbarButton(web, "Seed bag · 0")).toBeVisible();
+	await tearDown.press("Enter");
+	const confirm = page
+		.getByRole("dialog", { name: "Tear down the worktree" })
+		.getByRole("button", { name: "Tear down" });
+	await expect(confirm).toBeEnabled();
+	await confirm.press("Enter");
+
+	await expect(toolbarButton(web, "Seed bag · 1")).toBeVisible();
+	await toolbarButton(web, "Seed bag · 1").press("Enter");
+	await expect(
+		web.getByRole("button", { name: "Plant and start work #7" }),
+	).toBeVisible();
+});
 
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
 	page,

@@ -15,19 +15,20 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, git, is_worktree, port_gets, run_chore,
-    worktree_of,
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, WORKTREES, git, is_worktree, port_gets,
+    run_chore, worktree_of,
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
-use crate::poll;
-use crate::projects::{AppState, Failure, refuse, run_command};
+use crate::poll::{self, Tracker};
+use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
 use crate::stages::Stage;
 use crate::stream::Status;
 use crate::work_items::WorkItem;
 
-/// The merges that a teardown was due for, by the pull requests of the work item. A `past` one was
-/// there before the latest run began, so it says nothing about that run's worktree.
+/// The merged pull requests of a work item, as a teardown was due for them or a run start found them.
+/// Those of a `past` row were merged before the latest run began, so they say nothing about that
+/// run's worktree.
 pub const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS merges (
         project_id INTEGER NOT NULL,
@@ -43,7 +44,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
-    /// As `git status` lists them.
+    /// As `git status` lists them, with what the factory's own ignore rule hides from it, and each
+    /// worktree inside this one.
     uncommitted: Vec<String>,
     /// Commits that go with the worktree: on no branch of the clone, or in a submodule.
     lost: Vec<String>,
@@ -73,14 +75,16 @@ impl Unsaved {
 /// is open, and without any.
 fn merge_of(item: &WorkItem) -> Option<String> {
     let closed = item.closed_pull_requests();
-    let handles: BTreeSet<&str> = closed.iter().map(|pr| pr.handle.as_str()).collect();
+    let handles: BTreeSet<&str> = closed.map(|pr| pr.handle.as_str()).collect();
     (!item.has_open_pull_request() && !handles.is_empty()).then(|| json!(handles).to_string())
 }
 
 impl AppState {
     /// The work items whose folder of a working run is there.
     pub fn worktrees(&self, project_id: i64) -> BTreeSet<i64> {
-        let Some(tracker) = self.tracker(project_id) else {
+        let project = self.project(project_id);
+        let place = project.and_then(|p| Some((Tracker::of(&p)?, p.clone_path)));
+        let Some((tracker, clone_path)) = place else {
             return BTreeSet::new();
         };
         let worked_on = format!(
@@ -89,7 +93,8 @@ impl AppState {
         );
         let worked_on: Vec<i64> = self.rows(&worked_on, [project_id], |r| r.get(0));
         let has_worktree = |number: &i64| {
-            worktree_of(self, project_id, &tracker, *number, Stage::Teardown).exists()
+            let stage = Stage::Teardown;
+            worktree_of(self, &clone_path, project_id, &tracker, *number, stage).exists()
         };
         worked_on.into_iter().filter(has_worktree).collect()
     }
@@ -103,14 +108,18 @@ impl AppState {
         teardowns.map(|((_, number), _)| *number).collect()
     }
 
-    /// Whether the merge is a past one. `None` is a new merge.
+    /// Whether the merge is a past one. `None` is a new merge: one of its pull requests is in no stored
+    /// one. Each is looked up alone, since the ones that the project counts can change.
     fn known_merge(&self, project_id: i64, number: i64, merge: &str) -> Option<bool> {
         let known = format!(
-            "SELECT past FROM merges WHERE project_id = ?1 AND work_item = ?2
-                AND pull_requests = ?3 AND {OF_ITS_TRACKER}"
+            "SELECT (SELECT MAX(past) FROM merges, json_each(pull_requests) AS stored
+                WHERE project_id = ?1 AND work_item = ?2 AND {OF_ITS_TRACKER}
+                    AND stored.value = linked.value)
+             FROM json_each(?3) AS linked"
         );
         let known = self.rows(&known, params![project_id, number, merge], |r| r.get(0));
-        known.first().copied()
+        let known: Option<Vec<bool>> = known.into_iter().collect();
+        known.map(|past| !past.contains(&false))
     }
 
     fn store_merge(&self, run: &Run, merge: &str, past: bool) -> rusqlite::Result<()> {
@@ -123,22 +132,31 @@ impl AppState {
         Ok(())
     }
 
-    /// For a new run in the worktree: what was merged before it does not end its worktree.
+    /// For a new run in the worktree: what was merged before it does not end its worktree. `as_read` is
+    /// `item` with the pull requests of the other projects, which can count here later.
     pub(super) async fn leave_merges_behind(
         &self,
         run: &Run,
         item: &WorkItem,
+        as_read: &WorkItem,
     ) -> rusqlite::Result<()> {
         inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number)?;
-        let Some(merge) = merge_of(item) else {
-            return Ok(());
-        };
-        // One that was closed without a merge can still be merged for this run.
-        let heads = run.tracker.merges(item).await;
-        if heads.is_ok_and(|heads| heads.contains(&None)) {
+        if item.has_open_pull_request() {
             return Ok(());
         }
-        self.store_merge(run, &merge, true)
+        let closed = as_read.closed_pull_requests().map(|pr| pr.handle.as_str());
+        let merged: BTreeSet<&str> = match run.tracker.merges(as_read).await {
+            // One that was closed without a merge can still be merged for this run.
+            Ok(heads) => {
+                let merged = closed.zip(heads).filter(|(_, head)| head.is_some());
+                merged.map(|(handle, _)| handle).collect()
+            }
+            Err(_) => closed.collect(),
+        };
+        if merged.is_empty() {
+            return Ok(());
+        }
+        self.store_merge(run, &json!(merged).to_string(), true)
     }
 
     /// Whether a teardown came after the run's last setup, so the app's data may be gone.
@@ -196,12 +214,9 @@ impl AppState {
         run: &mut Run,
         asked: bool,
     ) -> (Option<Farmhand>, Option<Unsaved>) {
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         if !run.needs_farmhand(Stage::Teardown) {
             return (None, None);
-        }
-        if asked {
-            self.mark_teardown(run.id, true);
         }
         let mut farmhand = self.ask_for_farmhand(run.request(false));
         poll::refresh(self, run.project.id);
@@ -215,12 +230,12 @@ impl AppState {
             None
         };
         let farmhand = farmhand.await.ok();
-        self.take_latest_teardown(run);
+        self.take_latest_teardown(run).await;
         let farmhand = farmhand.filter(|_| run.needs_farmhand(Stage::Teardown));
         (farmhand, agreed)
     }
 
-    /// For a click that may have to wait for a farmhand: a restart finds the mark, but not the line.
+    /// For a click: a restart finds the mark, but neither the line nor a plain teardown under way.
     pub(super) fn mark_teardown(&self, run: i64, asked: bool) {
         let mark = "UPDATE runs SET teardown_asked = ?1 WHERE id = ?2";
         let marked = self.db.lock().unwrap().execute(mark, params![asked, run]);
@@ -229,8 +244,10 @@ impl AppState {
         }
     }
 
-    fn take_latest_teardown(&self, run: &mut Run) {
-        let project = self.project(run.project.id);
+    /// None in a plain folder, which a teardown that was cut off can leave: git there acts on the clone.
+    async fn take_latest_teardown(&self, run: &mut Run) {
+        let is_worktree = is_worktree(&run.worktree).await;
+        let project = self.project(run.project.id).filter(|_| is_worktree);
         run.project.settings.worktree_teardown = project.and_then(|p| p.settings.worktree_teardown);
     }
 
@@ -309,7 +326,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     for number in noticed.difference(&worktrees) {
         state.close_teardown(id, *number);
     }
-    let Some((tracker, mut items)) = poll::latest(state, id, &worktrees) else {
+    let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
     };
     for number in worktrees {
@@ -331,7 +348,8 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 .await
                 .map_err(not_read)
                 .ok()
-                .flatten(),
+                .flatten()
+                .map(|item| state.own(id, item)),
             listed => listed,
         };
         let merge = item.as_ref().and_then(merge_of);
@@ -346,6 +364,10 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         {
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
+                // All that count are merged, so no Notice below fits. A later poll looks again.
+                if holds.is_own_a_guess(id, number) {
+                    continue;
+                }
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }
@@ -507,18 +529,17 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
     let clone = &run.project.clone_path;
     let branch = format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default());
-    let on_remote = ["-C", clone, "ls-remote", "origin", "HEAD", &branch];
-    let on_remote = run_command("git", &on_remote).await?;
+    let on_remote = run_git_remote(clone, &["ls-remote", "origin", "HEAD", &branch]).await?;
     let (mut saved, refs): (Vec<&str>, Vec<&str>) =
         on_remote.lines().filter_map(|l| l.split_once('\t')).unzip();
     // The clone needs the commits to compare with, but no ref to them: two teardowns at once would
     // fight over it.
     let mut fetch = vec!["fetch", "--quiet", "--no-write-fetch-head", "--refmap="];
     fetch.push("origin");
-    git(clone, &[&fetch[..], &refs].concat()).await?;
+    run_git_remote(clone, &[&fetch[..], &refs].concat()).await?;
     for head in merged {
         // The remote may not have it any more. A commit that the clone lacks is just no help.
-        let _ = git(clone, &[&fetch[..], &[head]].concat()).await;
+        let _ = run_git_remote(clone, &[&fetch[..], &[head]].concat()).await;
         saved.push(head);
     }
     let log = ["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
@@ -544,6 +565,12 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
             while IFS= read -r line; do printf '%s: %s\\n' \"$displaypath\" \"$line\"; done"
     );
     uncommitted.extend(lines(in_submodules(&worktree, &in_submodule).await?));
+    let nested = nested_worktrees(&run.worktree).await?;
+    let mut hidden = hidden_by_the_factory(&worktree).await?;
+    hidden.retain(|path| !nested.iter().any(|n| n == path.trim_end_matches('/')));
+    uncommitted.extend(hidden.iter().map(|path| format!("?? {path}")));
+    let of_its_own = |path| format!("a git worktree of its own: {path}");
+    uncommitted.extend(nested.iter().map(of_its_own));
     Ok(Unsaved {
         uncommitted,
         lost,
@@ -560,6 +587,32 @@ pub(super) async fn uncommitted(worktree: &str) -> Result<Vec<String>, String> {
     status.extend(STATUS.split(' '));
     let changes = run_command("git", &status).await?;
     Ok(changes.lines().map(String::from).collect())
+}
+
+/// The clone's exclude file counts in each of its worktrees too, so the rule for the factory's own
+/// worktrees hides what an agent leaves there. Git lists a repository as one folder, and leaves
+/// empty folders out.
+async fn hidden_by_the_factory(worktree: &str) -> Result<Vec<String>, String> {
+    let list = ["-c", "core.quotePath=false", "ls-files", "--others"];
+    let ignored = ["--ignored", "--exclude-standard", "--", WORKTREES];
+    let hidden = run_command("git", &[&["-C", worktree], &list[..], &ignored].concat()).await?;
+    Ok(hidden.lines().map(String::from).collect())
+}
+
+/// Those that an agent made below its own, by their paths in it. Git deletes them with the outer one.
+async fn nested_worktrees(worktree: &Path) -> Result<Vec<String>, String> {
+    // Git lists real paths.
+    let outer = std::fs::canonicalize(worktree)
+        .map_err(|e| format!("could not read {}: {e}", worktree.display()))?;
+    let path = worktree.to_string_lossy();
+    let listed = run_command("git", &["-C", &path, "worktree", "list", "--porcelain"]).await?;
+    let places = listed.lines().filter_map(|l| l.strip_prefix("worktree "));
+    let nested = places.filter_map(|place| {
+        let below = Path::new(place).strip_prefix(&outer).ok()?;
+        let is_there = below != Path::new("") && Path::new(place).exists();
+        is_there.then(|| below.display().to_string())
+    });
+    Ok(nested.collect())
 }
 
 async fn in_submodules(worktree: &str, script: &str) -> Result<String, String> {
@@ -631,8 +684,7 @@ async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), Str
     ))
 }
 
-/// Neither `git` nor `gh` gives up on a remote that takes the connection and never answers.
-// shortcut: such a command is left to end by itself; kill it once they pile up.
+/// The dev waits for the check, so it gives up long before a `git` or `gh` call reaches its limit.
 async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
     timeout(CHECK_LIMIT, check).await.unwrap_or_else(|_| {
         let limit = CHECK_LIMIT.as_secs();
@@ -667,6 +719,7 @@ pub async fn start(
 ) -> Result<Json<Value>, Failure> {
     let mut run = run_with_worktree(&state, project_id, number)?;
     state.claim_worktree(&run)?;
+    state.mark_teardown(run.id, true);
     tokio::spawn(async move {
         let (farmhand, agreed) = state.farmhand_for_teardown(&mut run, true).await;
         let started = match nothing_new_since(&run, agreed).await {

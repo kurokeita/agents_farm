@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::pin::pin;
 use std::process::{Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -11,8 +13,10 @@ use rusqlite::{Connection, Params, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
@@ -22,17 +26,27 @@ use crate::filters;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
+use crate::processes::{kill_tree, start_time};
 use crate::run_settings;
 use crate::runs::{self, Chore, Halt, Planting};
 use crate::tab_title;
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
-// Lock order: turn, polls, planting, asked or listeners, chores, moving, line, then db or halts,
-// then removing. The drop of a `Farmhand` locks line and db.
+static TRACKER_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
+    Duration::from_millis(crate::env_or("AGENTS_FARM_TRACKER_TIMEOUT_MS", 60_000))
+});
+
+/// Long, since the first fetch of a stale clone can be slow.
+static GIT_TIMEOUT: LazyLock<Duration> =
+    LazyLock::new(|| Duration::from_millis(crate::env_or("AGENTS_FARM_GIT_TIMEOUT_MS", 300_000)));
+
+// Lock order: saving, turn, polls, planting, asked or listeners, chores, moving, line, then db or
+// halts, then removing. The drop of a `Farmhand` locks line and db.
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
+    pub factory_id: String,
     pub changes: broadcast::Sender<()>,
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
     pub transcript: broadcast::Sender<String>,
@@ -47,6 +61,8 @@ pub struct AppState {
     pub chores: Mutex<BTreeMap<(i64, i64), Chore>>,
     /// The projects whose removal has begun or is done. No id comes back, so none has to leave.
     pub removing: Mutex<BTreeSet<i64>>,
+    /// Held while a project is stored and its polls follow, so that no other save comes in between.
+    saving: Mutex<()>,
     /// Who has a farmhand and who waits for one.
     pub line: Mutex<Line>,
     /// Held by an un-plant, so that the run's turn does not come in the middle of it.
@@ -63,6 +79,8 @@ pub struct AppState {
     pub poll_interval: Duration,
     /// How long an agent gets to end after Pause or Stop, before it is killed.
     pub grace: Duration,
+    /// What the pages are told. Only `tracker_writes::watch` sets it, so they hear of every change.
+    pub tracker_writes: AtomicBool,
 }
 
 impl AppState {
@@ -73,7 +91,13 @@ impl AppState {
         grace: Duration,
         max_farmhands: i64,
     ) -> Arc<AppState> {
+        // Now, since a value that cannot be read must end the start, not the first poll.
+        LazyLock::force(&TRACKER_TIMEOUT);
+        LazyLock::force(&GIT_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
+        db.execute_batch(runs::FACTORY)
+            .expect("create factory table");
+        let factory_id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
@@ -133,6 +157,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
+        // And for one from before projects of several repositories shared a tracker.
+        let _ = db.execute("ALTER TABLE projects ADD COLUMN repo_id TEXT", []);
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,7 +168,8 @@ impl AppState {
                 clone_path TEXT NOT NULL,
                 repo_url TEXT NOT NULL,
                 settings TEXT,
-                scope TEXT
+                scope TEXT,
+                repo_id TEXT
             );
             CREATE TABLE IF NOT EXISTS plots (
                 project_id INTEGER NOT NULL,
@@ -164,6 +191,7 @@ impl AppState {
         Arc::new(AppState {
             db: Mutex::new(db),
             data_dir,
+            factory_id: factory_id.expect("read the factory id"),
             changes: broadcast::channel(16).0,
             transcript: broadcast::channel(1024).0,
             polls: Mutex::default(),
@@ -172,6 +200,7 @@ impl AppState {
             moving: Mutex::default(),
             chores: Mutex::default(),
             removing: Mutex::default(),
+            saving: Mutex::default(),
             line: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             max_farmhands,
@@ -180,6 +209,7 @@ impl AppState {
             listeners: Mutex::default(),
             poll_interval,
             grace,
+            tracker_writes: tracker_writes::are_on().into(),
         })
     }
 
@@ -235,9 +265,10 @@ impl AppState {
 
     pub fn snapshot(&self) -> String {
         let polls = self.polls.lock().unwrap().clone();
+        let holds = self.holds(&polls);
         let polls: BTreeMap<i64, PollResult> = polls
             .into_iter()
-            .map(|(id, poll)| (id, poll.with_runs(self, id)))
+            .map(|(id, poll)| (id, poll.with_runs(self, &holds, id)))
             .collect();
         json!({
             "farm": {
@@ -246,7 +277,7 @@ impl AppState {
                 "farmhands": {"limit": self.farmhand_limit(), "busy": self.busy_farmhands()},
             },
             "inbox": self.inbox(),
-            "trackerWrites": tracker_writes::are_on(),
+            "trackerWrites": self.tracker_writes.load(Ordering::Relaxed),
             "runDefaults": self.run_defaults(),
             "maxFarmhands": self.max_farmhands,
             "tabTitlePrefix": self.tab_title_prefix(),
@@ -260,9 +291,9 @@ impl AppState {
         self.list().into_iter().find(|p| p.id == id)
     }
 
-    fn list(&self) -> Vec<Project> {
+    pub fn list(&self) -> Vec<Project> {
         self.rows(
-            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope
+            "SELECT id, name, tracker, tracker_url, clone_path, repo_url, settings, scope, repo_id
              FROM projects ORDER BY id",
             [],
             |r| {
@@ -275,18 +306,128 @@ impl AppState {
                     repo_url: r.get(5)?,
                     settings: Settings::stored(r.get(6)?),
                     scope: Scope::stored(r.get(7)?),
+                    repo_id: r.get(8)?,
                 })
             },
         )
     }
 
-    /// With no id, SQLite gives the project a new one.
-    fn save(
+    /// Runs before each poll, for a project whose saves did not learn it. The link of an Azure DevOps
+    /// pull request names its repository only by id, so a project has to know its own once one of
+    /// another repository reads the same tracker.
+    pub async fn learn_repository(&self, id: i64) {
+        let projects = self.list();
+        let Some(project) = projects.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let (tracker_url, repo_url) = (&project.tracker_url, &project.repo_url);
+        if (projects.iter()).any(|p| p.shares_tracker_from_another_repo(tracker_url, repo_url)) {
+            self.ask_repository(project).await;
+        }
+    }
+
+    /// Before a save puts a project on this tracker, so that the others hold their work items from its
+    /// first moment on. Side by side, so it takes no longer than one call may.
+    async fn learn_repositories_beside(
+        self: &Arc<Self>,
+        id: Option<i64>,
+        tracker_url: &str,
+        repo_url: &str,
+    ) {
+        let mut calls = JoinSet::new();
+        for project in self.list() {
+            if Some(project.id) != id
+                && project.shares_tracker_from_another_repo(tracker_url, repo_url)
+            {
+                let state = self.clone();
+                calls.spawn(async move { state.ask_repository(&project).await });
+            }
+        }
+        calls.join_all().await;
+    }
+
+    async fn ask_repository(&self, project: &Project) {
+        let id = project.id;
+        let repo = azure::Repo::of(&project.repo_url).filter(|_| project.repo_id.is_none());
+        let Some(repo) = repo else { return };
+        let learned = repo.id().await.and_then(|repo_id| {
+            // A save during the call can have given the project another repository.
+            let store = "UPDATE projects SET repo_id = ?1 WHERE id = ?2 AND repo_url = ?3";
+            let store =
+                (self.db.lock().unwrap()).execute(store, params![repo_id, id, project.repo_url]);
+            store.map_err(|e| e.to_string())
+        });
+        match learned {
+            Ok(_) => poll::refresh(self, id),
+            Err(e) => eprintln!("could not read the id of the repository of project {id}: {e}"),
+        }
+    }
+
+    /// Projects of two repositories can read one scope: a run holds its work item. See `holds`.
+    fn check_tracker_is_free(
         &self,
         id: Option<i64>,
-        input: ProjectInput,
+        input: &ProjectInput,
+        repo_url: &str,
+    ) -> Result<(), Failure> {
+        let reads_it = |p: &Project| {
+            Some(p.id) != id
+                && p.repo_url.eq_ignore_ascii_case(repo_url)
+                && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+                && p.scope.overlaps(&input.scope)
+        };
+        let Some(other) = self.list().into_iter().find(reads_it) else {
+            return Ok(());
+        };
+        let what = match input.tracker.as_str() {
+            "github" => "this Tracker URL",
+            _ => "work items under this area path",
+        };
+        let message = format!("The project {} already reads {what}", other.name);
+        Err(refuse(StatusCode::CONFLICT, message))
+    }
+
+    /// With no id, SQLite gives the project a new one. The polls go on with what is stored.
+    fn save(
+        self: &Arc<Self>,
+        id: Option<i64>,
+        mut input: ProjectInput,
         repo_url: String,
+        repo_id: Option<String>,
     ) -> Result<Project, Failure> {
+        let _saving = self.saving.lock().unwrap();
+        // Again, since another save can have ended during this one's auth check.
+        self.check_tracker_is_free(id, &input, &repo_url)?;
+        let old = id.and_then(|id| self.project(id));
+        // Both trackers ignore case in these names, so the stored spelling stays.
+        if let Some(old) = &old
+            && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
+        {
+            input.tracker_url = old.tracker_url.clone();
+            let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
+            if was == is {
+                input.scope.area_path = old.scope.area_path.clone();
+            }
+        }
+        // Held until the project is stored, so that no run begins to start in the clone that it leaves.
+        let planting = self.planting.lock().unwrap();
+        // As paths, since a slash at the end makes no other folder.
+        if let Some(old) = &old
+            && Path::new(&old.clone_path) != Path::new(&input.clone_path)
+        {
+            let starting = planting.keys().filter(|(project, _)| *project == old.id);
+            let mut blockers: Vec<String> = starting
+                .map(|(_, number)| format!("a run on #{number} is starting"))
+                .collect();
+            blockers.extend(self.worktree_folders(old.id));
+            if !blockers.is_empty() {
+                let message = format!(
+                    "The clone path cannot be changed yet: {}",
+                    blockers.join("; ")
+                );
+                return Err(refuse(StatusCode::CONFLICT, message));
+            }
+        }
         let ProjectInput {
             name,
             tracker,
@@ -295,13 +436,16 @@ impl AppState {
             settings,
             scope,
         } = input;
+        let same_repo = |p: &&Project| p.repo_url.eq_ignore_ascii_case(&repo_url);
+        let known = old.as_ref().filter(same_repo);
+        let repo_id = repo_id.or_else(|| known?.repo_id.clone());
         let db = self.db.lock().unwrap();
         // With the lock held, since this would bring back a project that is gone.
         id.map_or(Ok(()), |id| self.check_not_removing(id))?;
         db.execute(
             "INSERT OR REPLACE INTO projects
-                (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (id, name, tracker, tracker_url, clone_path, repo_url, settings, scope, repo_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 name,
@@ -310,11 +454,12 @@ impl AppState {
                 clone_path,
                 repo_url,
                 json!(settings).to_string(),
-                json!(scope).to_string()
+                json!(scope).to_string(),
+                repo_id
             ],
         )
         .unwrap();
-        Ok(Project {
+        let project = Project {
             id: db.last_insert_rowid(),
             name,
             tracker,
@@ -323,7 +468,23 @@ impl AppState {
             repo_url,
             settings,
             scope,
-        })
+            repo_id,
+        };
+        drop(db);
+        drop(planting);
+        let was = old.as_ref().and_then(Tracker::of);
+        match (old, Tracker::of(&project)) {
+            (None, Some(tracker)) => poll::start(self, project.id, tracker),
+            (Some(old), Some(tracker)) if was.as_ref() != Some(&tracker) => {
+                let keep_plots = old.tracker_url == project.tracker_url
+                    && old.scope.area_path == project.scope.area_path;
+                poll::reset(self, project.id, tracker, keep_plots);
+            }
+            _ => {}
+        }
+        // A new repository or tracker can take work items out of the other projects, or let them go.
+        poll::refresh(self, project.id);
+        Ok(project)
     }
 }
 
@@ -405,6 +566,10 @@ pub struct Settings {
     pub environment_variables: Vec<Variable>,
     /// Relative to the clone.
     pub instruction_files: Vec<String>,
+    /// Relative to the clone, whose root is `.`.
+    pub working_directories: Vec<String>,
+    /// One of them. `None` only when there are none.
+    pub default_working_directory: Option<String>,
     /// Without its slash. `None` leaves browser checks off in every run.
     pub browser_skill: Option<String>,
     pub worktree_setup: Option<WorktreeEntry>,
@@ -419,6 +584,8 @@ impl Default for Settings {
             branch_name_template: branch::DEFAULT_TEMPLATE.into(),
             environment_variables: vec![],
             instruction_files: vec![],
+            working_directories: vec![],
+            default_working_directory: None,
             browser_skill: None,
             worktree_setup: None,
             worktree_teardown: None,
@@ -434,6 +601,25 @@ fn check_in_clone(what: &str, file: &str) -> Result<(), String> {
     Err(format!(
         "The {what} {file:?} must be a path inside the clone"
     ))
+}
+
+/// The real path of a folder of a clone or a worktree. `.` is `root` itself.
+pub fn folder_in(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    let find =
+        || Ok::<_, std::io::Error>((root.canonicalize()?, root.join(folder).canonicalize()?));
+    let refused = |why: &str| format!("The folder {folder} {why} {}", root.display());
+    let (real_root, real) = find().map_err(|_| refused("does not exist in"))?;
+    let inside = real.strip_prefix(real_root);
+    let inside = inside.map_err(|_| refused("leads out of"))?;
+    // In any case, since the file system may ignore it.
+    let is_gits = |part: Component| part.as_os_str().eq_ignore_ascii_case(".git");
+    if inside.components().any(is_gits) {
+        return Err(refused("belongs to git itself in"));
+    }
+    if !real.is_dir() {
+        return Err(refused("is not a folder in"));
+    }
+    Ok(real)
 }
 
 impl Settings {
@@ -480,13 +666,35 @@ impl Settings {
             .retain(|file| !file.is_empty() && seen.insert(file.clone()));
         Ok(self)
     }
+
+    /// Apart from `checked`, since it looks for the folders in a clone that has to be one.
+    fn check_working_directories(&mut self, clone_path: &str) -> Result<(), String> {
+        let folders = &mut self.working_directories;
+        folders.retain(|folder| !folder.is_empty());
+        let mut seen = BTreeSet::new();
+        for folder in folders.iter() {
+            if folder != "." {
+                check_in_clone("working directory", folder)?;
+            }
+            if !seen.insert(folder_in(Path::new(clone_path), folder)?) {
+                return Err(format!(
+                    "The working directory {folder} is in the list twice"
+                ));
+            }
+        }
+        let default = self.default_working_directory.take();
+        self.default_working_directory = default
+            .filter(|default| folders.contains(default))
+            .or_else(|| folders.first().cloned());
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: i64,
-    name: String,
+    pub name: String,
     pub tracker: String,
     pub tracker_url: String,
     pub clone_path: String,
@@ -495,6 +703,16 @@ pub struct Project {
     pub settings: Settings,
     #[serde(flatten)]
     pub scope: Scope,
+    /// Of an Azure DevOps repository. `None` until a save or a poll could read it.
+    #[serde(skip)]
+    pub repo_id: Option<String>,
+}
+
+impl Project {
+    fn shares_tracker_from_another_repo(&self, tracker_url: &str, repo_url: &str) -> bool {
+        self.tracker_url.eq_ignore_ascii_case(tracker_url)
+            && !self.repo_url.eq_ignore_ascii_case(repo_url)
+    }
 }
 
 #[derive(Deserialize)]
@@ -545,12 +763,29 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
 }
 
 async fn origin_url(clone_path: &str) -> Result<String, Failure> {
-    match run_command("git", &["-C", clone_path, "remote", "get-url", "origin"]).await {
-        Ok(url) => Ok(url.trim().to_string()),
-        Err(_) => Err(bad_request(format!(
+    let get_url = ["-C", clone_path, "remote", "get-url", "origin"];
+    let url = run_command("git", &get_url).await.map_err(|_| {
+        bad_request(format!(
             "{clone_path} is not a git clone with an origin remote"
-        ))),
+        ))
+    })?;
+    let locate = [
+        "-C",
+        clone_path,
+        "rev-parse",
+        "--show-prefix",
+        "--show-toplevel",
+    ];
+    // Git fails here in a bare clone, which has no folder to be inside of.
+    if let Ok(place) = run_command("git", &locate).await
+        && let Some((prefix, root)) = place.trim_end().split_once('\n')
+        && !prefix.is_empty()
+    {
+        return Err(bad_request(format!(
+            "{clone_path} is a folder inside a git clone. Choose the root of the clone: {root}"
+        )));
     }
+    Ok(url.trim().to_string())
 }
 
 pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
@@ -558,14 +793,62 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     output_of(program, ran)
 }
 
+/// Runs `gh` or `az`.
+pub async fn run_tracker(program: &str, args: &[&str], input: &str) -> Result<String, String> {
+    run_within(*TRACKER_TIMEOUT, program, args, input).await
+}
+
+pub async fn run_git_remote(clone_path: &str, args: &[&str]) -> Result<String, String> {
+    let args = [&["-C", clone_path], args].concat();
+    run_within(*GIT_TIMEOUT, "git", &args, "").await
+}
+
+/// A program that never answers would hold up its project for good, so it is killed.
+async fn run_within(
+    limit: Duration,
+    program: &str,
+    args: &[&str],
+    input: &str,
+) -> Result<String, String> {
+    let spawned = spawn_piped(program, args);
+    let pid = spawned.as_ref().ok().and_then(Child::id);
+    let (program, input) = (program.to_string(), input.to_string());
+    // A task of its own, so that the limit holds too when the caller stops waiting.
+    let run = tokio::spawn(async move {
+        let mut answer = pin!(answer_of(&program, spawned, &input));
+        if let Ok(answer) = timeout(limit, &mut answer).await {
+            return answer;
+        }
+        // With its children: `git` starts `ssh`, and Homebrew's `az` is a shell around Python.
+        if let Some(pid) = pid {
+            kill_tree(pid, &start_time(pid).await).await;
+        }
+        Err(format!(
+            "{program} gave no answer within {limit:?}, so the factory ended it"
+        ))
+    });
+    run.await.unwrap_or_else(|e| Err(e.to_string()))
+}
+
 /// `input` must fit a pipe's buffer, since it is written in one go before any output is read.
 pub async fn run_with_input(program: &str, args: &[&str], input: &str) -> Result<String, String> {
-    let spawned = Command::new(program)
+    answer_of(program, spawn_piped(program, args), input).await
+}
+
+fn spawn_piped(program: &str, args: &[&str]) -> std::io::Result<Child> {
+    Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
+        .spawn()
+}
+
+async fn answer_of(
+    program: &str,
+    spawned: std::io::Result<Child>,
+    input: &str,
+) -> Result<String, String> {
     let ran = async {
         let mut child = spawned?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -589,7 +872,7 @@ fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, Stri
 }
 
 pub async fn gh(args: &[&str]) -> Result<String, String> {
-    run_command("gh", args).await
+    run_tracker("gh", args, "").await
 }
 
 /// Two read calls through `gh`: one against the tracker scope, one against the repo.
@@ -672,58 +955,34 @@ async fn save(
         }
         other => return Err(bad_request(format!("unknown tracker {other:?}"))),
     };
-    let old = id.and_then(|id| state.project(id));
-    // Both trackers ignore case in these names, so the stored spelling stays.
-    if let Some(old) = &old
-        && old.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-    {
-        input.tracker_url = old.tracker_url.clone();
-        let [was, is] = [&old.scope, &input.scope].map(|s| s.area_path.to_lowercase());
-        if was == is {
-            input.scope.area_path = old.scope.area_path.clone();
-        }
-    }
     let tracker = Tracker::at(&input.tracker_url, &input.scope)
         .ok_or_else(|| bad_request("unreadable tracker URL"))?;
-    // Two projects on one tracker could each run an agent on the same work item.
-    let reads_it = |p: &Project| {
-        Some(p.id) != id
-            && p.tracker_url.eq_ignore_ascii_case(&input.tracker_url)
-            && p.scope.overlaps(&input.scope)
-    };
-    if let Some(other) = state.list().into_iter().find(reads_it) {
-        let what = match tracker {
-            Tracker::GitHub(_) => "this Tracker URL",
-            Tracker::AzureDevOps(_) => "work items under this area path",
-        };
-        let message = format!("The project {} already reads {what}", other.name);
-        return Err(refuse(StatusCode::CONFLICT, message));
-    }
     let origin = origin_url(&input.clone_path).await?;
+    let folders = input.settings.check_working_directories(&input.clone_path);
+    folders.map_err(bad_request)?;
     // Not the remote as written: it can hold a token, and the SQLite file holds no secret.
-    let (repo_url, warning) = match &tracker {
+    let (repo_url, repo_id, warning) = match &tracker {
         Tracker::GitHub(repo) => {
             let origin_repo = github_origin(&origin)?;
+            let repo_url = format!("https://github.com/{origin_repo}");
+            state.check_tracker_is_free(id, &input, &repo_url)?;
             let warning = auth_check(&repo.path(), &origin_repo).await;
-            (format!("https://github.com/{origin_repo}"), warning)
+            (repo_url, None, warning)
         }
         Tracker::AzureDevOps(board) => {
             let repo = azure::Repo::of(&origin).ok_or_else(|| {
                 bad_request("the clone's origin is not a repo on Azure DevOps, but the tracker is")
             })?;
-            (repo.url(), azure::auth_check(board, &repo).await)
+            let repo_url = repo.url();
+            state.check_tracker_is_free(id, &input, &repo_url)?;
+            let ((warning, repo_id), ()) = tokio::join!(
+                azure::auth_check(board, &repo),
+                state.learn_repositories_beside(id, &input.tracker_url, &repo_url)
+            );
+            (repo_url, repo_id, warning)
         }
     };
-    let project = state.save(id, input, repo_url)?;
-    match old {
-        None => poll::start(state, project.id, tracker),
-        Some(old) if Tracker::of(&old).as_ref() != Some(&tracker) => {
-            let keep_plots = old.tracker_url == project.tracker_url
-                && old.scope.area_path == project.scope.area_path;
-            poll::reset(state, project.id, tracker, keep_plots);
-        }
-        Some(_) => {}
-    }
+    let project = state.save(id, input, repo_url, repo_id)?;
     let _ = state.changes.send(());
     Ok(Json(json!({"project": project, "warning": warning})))
 }
@@ -744,4 +1003,83 @@ pub async fn edit(
         return Err(refuse(StatusCode::NOT_FOUND, "no such project"));
     }
     save(&state, Some(id), input).await
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::sleep;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_scope_is_free_for_another_repository_or_another_area() {
+        let db = Connection::open_in_memory().unwrap();
+        let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
+        let board = "https://dev.azure.com/acme/farm";
+        let api = format!("{board}/_git/api");
+        let insert =
+            "INSERT INTO projects (name, tracker, tracker_url, clone_path, repo_url, scope)
+             VALUES ('Api', 'azure_devops', ?1, '/api', ?2, ?3)";
+        let scope = json!({"areaPath": "Farm\\Barn"}).to_string();
+        let db = state.db.lock().unwrap();
+        db.execute(insert, [board, &api, &scope]).unwrap();
+        drop(db);
+        for (id, url, area, repo, is_free) in [
+            (None, board, "Farm\\Barn", "api", false),
+            (None, board, "farm", "API", false),
+            (
+                None,
+                "https://dev.azure.com/Acme/Farm",
+                "Farm",
+                "api",
+                false,
+            ),
+            (Some(2), board, "Farm\\Barn\\Loft", "api", false),
+            (None, board, "Farm\\Barn", "web", true),
+            (Some(2), board, "Farm", "web", true),
+            (None, board, "Farm\\Shed", "api", true),
+            (
+                None,
+                "https://dev.azure.com/acme/other",
+                "Farm",
+                "api",
+                true,
+            ),
+            (Some(1), board, "Farm\\Barn", "api", true),
+        ] {
+            let input = json!({"name": "New", "tracker": "azure_devops", "trackerUrl": url,
+                "clonePath": "/new", "areaPath": area});
+            let input = serde_json::from_value(input).unwrap();
+            let checked = state.check_tracker_is_free(id, &input, &format!("{board}/_git/{repo}"));
+            assert_eq!(checked.is_ok(), is_free, "{id:?} {url} {area} {repo}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", mark.display());
+        let pid = async {
+            loop {
+                let written = std::fs::read_to_string(&mark).unwrap_or_default();
+                if let Ok(pid) = written.trim().parse::<u32>() {
+                    return pid;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (limit, args) = (Duration::from_secs(2), ["-c", &script]);
+        let pid = tokio::select! {
+            answer = run_within(limit, "sh", &args, "") => panic!("{answer:?}"),
+            pid = pid => pid,
+        };
+
+        let ended = async {
+            while !start_time(pid).await.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), ended).await.unwrap();
+    }
 }

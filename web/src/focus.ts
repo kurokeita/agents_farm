@@ -1,5 +1,14 @@
-/** An element that goes away with the focused button in it gives the focus to its panel. */
+import type { RefObject } from "react";
+
+/** An element that goes away with the focus in it, or in a menu it opened, gives the focus to its panel. */
 export const passFocusOn = (element: HTMLElement | null) => () => {
-	if (element?.contains(document.activeElement))
+	if (
+		element?.contains(document.activeElement) ||
+		element?.querySelector("[data-popup-open]")
+	)
 		element.closest<HTMLElement>("[tabindex]")?.focus();
 };
+
+/** For the `finalFocus` of a dialog whose button can go away while it is open: then the detail pane. */
+export const triggerOrPane = (trigger: RefObject<HTMLElement | null>) => () =>
+	trigger.current ?? document.querySelector<HTMLElement>(".pane:not(.inbox)");

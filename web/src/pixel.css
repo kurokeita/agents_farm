@@ -329,6 +329,13 @@ textarea.pixel-input {
 	background: var(--warn);
 }
 
+.top-bar > .form-error {
+	order: 1;
+	max-height: 25vh;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
 .form-warning {
 	background: #ffc266;
 }
@@ -365,6 +372,7 @@ textarea.pixel-input {
 .path-row {
 	display: flex;
 	gap: 8px;
+	min-width: 0;
 }
 
 .path-row > :is(.field, .pixel-input) {
@@ -373,6 +381,17 @@ textarea.pixel-input {
 
 .path-row > span {
 	display: grid;
+}
+
+@media (max-width: 480px) {
+	.path-row:has(> .tick) {
+		flex-wrap: wrap;
+	}
+
+	.path-row > .tick {
+		flex-basis: 100%;
+		order: 1;
+	}
 }
 
 .folder-list ul {
@@ -502,11 +521,17 @@ textarea.pixel-input {
 	cursor: pointer;
 }
 
-.tick-box[data-checked] {
+.tick-box[type="radio"] {
+	margin: 0;
+	appearance: none;
+	border-radius: 50%;
+}
+
+.tick-box:is([data-checked], :checked) {
 	background: var(--go);
 }
 
-.tick-box[data-disabled] {
+.tick-box:is([data-disabled], :disabled) {
 	cursor: default;
 	opacity: 0.4;
 }
@@ -896,6 +921,15 @@ button.chip {
 /* The error of one button moves none of the others. */
 .entry .pane-actions > .form-error {
 	order: 1;
+}
+
+.related {
+	margin-bottom: 16px;
+	overflow-wrap: anywhere;
+}
+
+.related h4 {
+	margin: 8px 0 4px;
 }
 
 .image-placeholder {

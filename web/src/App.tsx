@@ -1,8 +1,16 @@
 import { Button } from "@base-ui/react/button";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+	useEffect,
+	useEffectEvent,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { SendButton } from "./CommandButton";
 import { DetailPane } from "./DetailPane";
 import { Farm } from "./Farm";
 import { FarmhandsPane } from "./FarmhandsPane";
+import { FormError } from "./FormError";
 import { InboxPanel } from "./Inbox";
 import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
@@ -12,13 +20,62 @@ import {
 	activeProject,
 	type MoveAction,
 	navigate,
+	type Poll,
 	postCommand,
+	request,
 	useFarm,
 	type WorkItem,
 	workItemInPane,
 } from "./store";
 
 type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
+
+// A double click on an opener ends on the new backdrop. The window hears it before Base UI does.
+window.addEventListener(
+	"click",
+	(event) => {
+		const backdrop = (event.target as Element).role === "presentation";
+		if (event.detail > 1 && backdrop) event.stopPropagation();
+	},
+	true,
+);
+
+// The inbox takes 360 px, and a farm under 386 px needs the phone rules, which go by the window.
+const NARROW = "(width < 750px)";
+function onNarrowChange(changed: () => void) {
+	const query = matchMedia(NARROW);
+	query.addEventListener("change", changed);
+	return () => query.removeEventListener("change", changed);
+}
+
+function RefreshProject({ project, poll }: { project: number; poll?: Poll }) {
+	const [error, setError] = useState<string>();
+	const endedWell = poll?.status === "ok" && !poll.reading;
+	const [lastEndedWell, setLastEndedWell] = useState(endedWell);
+	if (endedWell !== lastEndedWell) {
+		setLastEndedWell(endedWell);
+		if (endedWell) setError(undefined);
+	}
+	async function press() {
+		setError(undefined);
+		const url = `/api/projects/${project}/poll`;
+		setError((await request(url, "POST", {})).error);
+	}
+	return (
+		<>
+			<SendButton
+				className="pixel-button"
+				aria-label="Refresh project"
+				disabled={poll?.reading ?? true}
+				focusableWhenDisabled
+				onClick={press}
+			>
+				↻
+			</SendButton>
+			<FormError error={error} />
+		</>
+	);
+}
 
 export function App({ reconnect }: { reconnect: () => void }) {
 	const live = useFarm((s) => s.live);
@@ -34,7 +91,21 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	const main = useRef<HTMLElement>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const shownPanel = inPane === undefined ? panel : null;
-	const [commandError, setCommandError] = useState<string>();
+	const [commandErrors, setCommandErrors] = useState<
+		Record<number, { text?: string; startOf?: number; lastRun: number }>
+	>({});
+	const projectId = active?.id ?? 0;
+	const failed = commandErrors[projectId];
+	const commandError = failed?.text;
+	const lastRunOf = (number = 0) => poll?.runs[number]?.[0]?.id ?? 0;
+	// A command keeps the one it was sent with, so a late error reaches its own project.
+	const setCommandError = (text: string | undefined, startOf?: number) => {
+		const error = { text, startOf, lastRun: lastRunOf(startOf) };
+		setCommandErrors((errors) => ({ ...errors, [projectId]: error }));
+	};
+	// The factory can take up a start whose answer never came, as after a restart.
+	if (failed && lastRunOf(failed.startOf) > failed.lastRun)
+		setCommandError(undefined);
 	// The seed bag and the detail pane show the error themselves, and one banner fits on the farm.
 	const commandFailed =
 		live &&
@@ -56,8 +127,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		setLastOpened(undefined);
 		setPanel(next);
 	};
-	const [inboxPinned, pinInbox] = useRemembered("inboxPinned");
+	const [pinRemembered, pinInbox] = useRemembered("inboxPinned");
+	const narrow = useSyncExternalStore(
+		onNarrowChange,
+		() => matchMedia(NARROW).matches,
+	);
+	const inboxPinned = pinRemembered && !narrow;
 	const [pinnedClosed, setPinnedClosed] = useState(false);
+	// Pinned just now, or in a window that has become wide enough, it moves beside the farm.
+	if (inboxPinned && panel === "inbox") {
+		setPanel(null);
+		setPinnedClosed(false);
+	}
 	const inbox = useFarm((s) => s.inbox);
 	const trackerWrites = useFarm((s) => s.trackerWrites);
 	const tabTitlePrefix = useFarm((s) => s.tabTitlePrefix);
@@ -100,6 +181,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		poll?.workItems ? `${label} · ${belong.length}` : label;
 	const seedsLabel = counted("Seed bag", seeds);
 	const warehouseLabel = counted("Warehouse", done);
+	const workingIn = (project: number) => {
+		const count = farmhands.busy.filter((b) => b.project === project).length;
+		return count > 0 ? ` (${count})` : "";
+	};
 
 	return (
 		<>
@@ -122,6 +207,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 								</span>
 							)}
 							{p.name}
+							{workingIn(p.id)}
 						</Button>
 					))}
 				</div>
@@ -133,6 +219,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					>
 						⚙
 					</Button>
+				)}
+				{active && (
+					<RefreshProject key={active.id} project={active.id} poll={poll} />
 				)}
 				<Button
 					className="pixel-button"
@@ -150,11 +239,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			<main ref={main} className="farm">
 				<InboxPanel
 					open={shownPanel === "inbox"}
-					pinned={pinnedInboxOpen}
+					beside={pinnedInboxOpen}
+					pinned={pinRemembered}
 					onPin={(pinned) => {
 						pinInbox(pinned);
 						// Unpinned, it stays open over the farm.
-						setPanel(pinned ? null : "inbox");
+						setPanel("inbox");
 					}}
 					entries={inbox}
 					container={main}
@@ -289,6 +379,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					poll={poll}
 					container={main}
 					error={commandError}
+					onError={setCommandError}
 					onMove={move}
 					onClose={() => navigate(`/projects/${active.id}`)}
 				/>

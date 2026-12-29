@@ -46,7 +46,9 @@ pub async fn make(
 impl AppState {
     /// Keeps runs and other moves off the work item until its entry in `moving` goes.
     fn reserve_move(&self, project_id: i64, number: i64) -> Result<(), Failure> {
+        let polls = self.polls.lock().unwrap();
         let planting = self.planting.lock().unwrap();
+        let holds = self.holds(&polls);
         let mut moving = self.moving.lock().unwrap();
         self.check_not_removing(project_id)?;
         let key = (project_id, number);
@@ -54,7 +56,9 @@ impl AppState {
             let message = format!("#{number} has an unfinished run");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        if moving.contains_key(&key) {
+        holds.check(project_id, number)?;
+        let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(project_id, *p);
+        if moving.keys().any(is_same) {
             let message = format!("#{number} is being moved already");
             return Err(refuse(StatusCode::CONFLICT, message));
         }
@@ -78,9 +82,13 @@ async fn carry_out(
         let before = poll::last_read(state, project_id, number);
         item.threads = before.and_then(|before| before.threads);
     }
-    poll::replace(state, project_id, tracker, number, item.clone());
+    poll::replace(state, project_id, tracker, number, &kept, item.clone());
+    // Again, since the read can bring the first pull request of another project.
+    let holds = state.holds(&state.polls.lock().unwrap());
+    holds.check(project_id, number)?;
     let (item, target) = item
         .and_then(|item| {
+            let item = holds.own(project_id, item);
             let target = item.target_of(action)?;
             Some((item, target))
         })
@@ -91,9 +99,11 @@ async fn carry_out(
     let key = (project_id, number);
     state.moving.lock().unwrap().insert(key, Some(target));
     poll::refresh(state, project_id);
+    let had_worktree = holds.has_worktree(project_id, number);
+    let own = |item: &WorkItem| state.own_unless_held(project_id, had_worktree, item).ok();
     let written = match tracker {
         Tracker::GitHub(repo) => write(repo, &item, action).await,
-        Tracker::AzureDevOps(board) => done(board.make_move(&item, action).await),
+        Tracker::AzureDevOps(board) => done(board.make_move(&item, action, own).await),
     };
     // After a failure too, since some of the writes may be through.
     poll::reread(state, project_id, tracker, number).await;

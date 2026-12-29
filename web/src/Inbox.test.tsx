@@ -69,8 +69,8 @@ const loggedOut: InboxEntry = {
 	actions: [],
 };
 
-const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-	Response.json({}),
+const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+	Response.json(url.endsWith("/related") ? [] : {}),
 );
 
 beforeEach(() => {
@@ -86,6 +86,7 @@ function show(inbox: InboxEntry[], path = "/projects/1") {
 		runs: {},
 		worktrees: { [number]: { tearingDown: false, waiting: false } },
 		removalBlockers: [],
+		reading: false,
 	});
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -193,6 +194,36 @@ test("one click on an option answers a question with one choice", async () => {
 	await act(async () => {});
 	expect(answered()).toEqual([["/api/inbox/1/answer", ["Goodbye"]]]);
 });
+
+test.each<[string, InboxEntry, string]>([
+	["an option", farewell, "ByeShort."],
+	["Answer", farewell, "Answer"],
+	["Dismiss", { ...paused, actions: ["dismiss"] }, "Dismiss"],
+	["Retry stage", paused, "Retry stage"],
+])(
+	"a double click on %s leaves the entry that moves up alone",
+	async (_, entry, name) => {
+		const next = { ...entry, id: 20, run: 20 };
+		const sent = () => [...sentToInbox(), ...posted()].length;
+		show([entry, next]);
+		if (name === "Answer") {
+			const draft = { chosen: [], text: "Hey" };
+			useFarm.setState({ drafts: { [entry.id]: draft, 20: draft } });
+		}
+		const panel = within(openInbox(2));
+		fireEvent.click(panel.getAllByRole("button", { name })[0], { detail: 1 });
+		await act(async () => useFarm.setState({ inbox: [next] }));
+		const moved = panel.getByRole("button", { name });
+		fireEvent.click(moved, { detail: 2 });
+		await act(async () => {});
+		expect(sent()).toBe(1);
+
+		// What a browser sends for Enter.
+		fireEvent.click(moved, { detail: 0 });
+		await act(async () => {});
+		expect(sent()).toBe(2);
+	},
+);
 
 test("a multi-select question sends every chosen option and the free text", async () => {
 	show([greeting]);
@@ -323,6 +354,37 @@ test("the toolbar closes and opens a pinned inbox, which stays pinned", () => {
 	pinned();
 });
 
+function stubWindow() {
+	const query = Object.assign(new EventTarget(), { matches: false });
+	vi.stubGlobal("matchMedia", () => query);
+	return (width: "narrow" | "wide") =>
+		act(() => {
+			query.matches = width === "narrow";
+			query.dispatchEvent(new Event("change"));
+		});
+}
+
+test.each([
+	["the toolbar", "/projects/1", { name: "Inbox (1)" }],
+	["the open pane", "/projects/1/work-items/7", { name: "Add a farewell" }],
+])(
+	"a pinned inbox that a narrow window takes away gives its focus to %s",
+	async (_, path, target) => {
+		localStorage.setItem("inboxPinned", "true");
+		const resize = stubWindow();
+		show([farewell], path);
+		if (path !== "/projects/1")
+			await waitFor(() =>
+				expect(screen.getByRole("dialog", target)).toContainElement(focused()),
+			);
+		act(() => screen.getByRole("button", { name: "Unpin" }).focus());
+		resize("narrow");
+		expect(screen.queryByRole("complementary")).toBeNull();
+		const role = path === "/projects/1" ? "button" : "dialog";
+		expect(screen.getByRole(role, target)).toContainElement(focused());
+	},
+);
+
 test("the keyboard still reaches a pinned inbox after its work item closes", async () => {
 	show([farewell]);
 	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));
@@ -336,6 +398,40 @@ test("the keyboard still reaches a pinned inbox after its work item closes", asy
 	fireEvent.click(within(pane).getByRole("button", { name: "Close" }));
 	await waitFor(() => expect(open).toHaveFocus());
 	expect(screen.getByRole("button", { name: "Unpin" }).tabIndex).toBe(0);
+});
+
+test("the toolbar gets the focus when a pane opened from a pinned inbox closes in a narrow window", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	show([farewell]);
+	const open = screen.getByRole("button", { name: /^Open #7/ });
+	act(() => open.focus());
+	fireEvent.click(open);
+	const pane = await screen.findByRole("dialog", { name: "Add a farewell" });
+	await waitFor(() => expect(pane).toContainElement(focused()));
+	resize("narrow");
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(pane).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus();
+});
+
+test("a pinned inbox that was closed stays closed through a narrow window, unless it was opened there", () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	show([farewell]);
+	const toolbar = screen.getByRole("button", { name: "Inbox (1)" });
+	fireEvent.click(toolbar);
+	resize("narrow");
+	resize("wide");
+	expect(screen.queryByRole("complementary")).toBeNull();
+
+	resize("narrow");
+	fireEvent.click(toolbar);
+	expect(screen.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+	resize("wide");
+	expect(screen.getByRole("complementary", { name: "Inbox" })).toBeVisible();
+	expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("a pinned inbox waits for the first snapshot before it says that it is empty", () => {
@@ -550,6 +646,21 @@ test("the Notice of a run stopped outside says what changed and has only Dismiss
 	expect(entry.getByRole("button", { name: "Dismiss" })).toBeVisible();
 	for (const name of ["Stop", "Retry stage", "Resume"])
 		expect(entry.queryByRole("button", { name })).toBeNull();
+});
+
+test("the toolbar gets the focus when a narrow window takes a pinned inbox away under its confirm", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	const unsaved = { uncommitted: [], lost: [], commits: [] };
+	fetchMock.mockResolvedValueOnce(Response.json(unsaved));
+	show([{ ...paused, reason: "teardown due", actions: ["teardown"] }]);
+	fireEvent.click(screen.getByRole("button", { name: "Tear down" }));
+	const confirm = await screen.findByRole("dialog", { name: /^Tear down/ });
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	resize("narrow");
+	expect(confirm).not.toBeInTheDocument();
+	await act(async () => {});
+	expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus();
 });
 
 test("a teardown Notice asks the same confirm as the pane", async () => {
@@ -899,6 +1010,27 @@ test.each(["Cancel", "Escape"])(
 		expect(location.pathname).toBe("/projects/1");
 	},
 );
+
+test("the warning gives the focus back to the project dialog, not to the pane behind it", async () => {
+	await showSwitchedOn();
+	arrive(greeting);
+	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
+	const pane = screen.getByRole("dialog", { name: "Add a farewell" });
+	await waitFor(() => expect(pane).toContainElement(focused()));
+	const edit = { name: "Edit project", hidden: true };
+	fireEvent.click(screen.getByRole("button", edit));
+	const dialog = screen.getByRole("dialog", { name: "Edit project" });
+	await waitFor(() => expect(dialog).toContainElement(focused()));
+	nameField().focus();
+	rename("Gizmos");
+	clickNotification();
+	const asked = screen.getByRole("dialog", warning);
+	await waitFor(() => expect(asked).toContainElement(focused()));
+	leave("Cancel");
+	await waitFor(() => expect(asked).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(nameField()).toHaveFocus();
+});
 
 test("leaving the project dialog drops what was typed and opens the work item", async () => {
 	await showEditedProject(greeting);

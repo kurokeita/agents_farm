@@ -11,15 +11,19 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::azure::{Board, Scope, start_move};
+use crate::holds::Holds;
 use crate::plots::{Plots, settle};
-use crate::projects::{AppState, Failure, Project, gh, host_and_path, refuse, run_with_input};
+use crate::projects::{
+    AppState, Failure, Project, gh, host_and_path, refuse, run_command, run_tracker,
+};
 use crate::runs::ListedRun;
 use crate::runs::{clip, outside, teardown};
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Discussion, Facts, ItemComment, Owner, Thread, WorkItem, derive, derive_shown, from_issue,
-    from_pages, issue_comments, plot_holders, review_threads,
+    Discussion, Facts, ItemComment, LinkedPullRequest, Owner, PullRequestStatus, Related, Thread,
+    WorkItem, derive, derive_shown, from_issue, from_pages, issue_comments, plot_holders,
+    related_issues, review_threads,
 };
 
 #[cfg(test)]
@@ -37,8 +41,10 @@ pub enum Status {
 }
 
 /// The latest poll of one project. Only its plots are stored. Any status but `Ok` is the stale mark.
-/// The work items hold tracker facts alone: `with_runs` puts the factory's runs on top.
-#[derive(Serialize, Clone, PartialEq)]
+/// The work items hold tracker facts alone, with every linked pull request, since `replace` passes
+/// them on to other projects. `Holds::own` leaves out those of others, and `with_runs` puts the
+/// factory's runs on top.
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PollResult {
     #[serde(skip)]
@@ -46,7 +52,11 @@ pub struct PollResult {
     /// Counts `replace` calls, so a poll that began before one is dropped as outdated.
     #[serde(skip)]
     replaced: u64,
+    #[serde(skip)]
+    error: Option<String>,
     status: Status,
+    /// From the start of a poll, or from the command that asks for one, to its end.
+    reading: bool,
     work_items: Option<Vec<WorkItem>>,
     plots: Plots,
     /// By work item number. Empty until `with_runs`.
@@ -57,7 +67,7 @@ pub struct PollResult {
     removal_blockers: Vec<String>,
 }
 
-#[derive(Serialize, Clone, PartialEq)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ListedWorktree {
     tearing_down: bool,
@@ -70,11 +80,20 @@ impl PollResult {
         self.plots.contains(&Some(number))
     }
 
+    /// The pull requests of every work item that the last good poll listed. `None` before that one.
+    pub fn linked(&self) -> Option<BTreeMap<i64, Vec<LinkedPullRequest>>> {
+        let items = self.work_items.as_ref()?.iter();
+        let linked = items.map(|item| (item.number, item.pull_requests.clone()));
+        Some(linked.collect())
+    }
+
     fn waiting(tracker: Tracker, plots: Plots) -> PollResult {
         PollResult {
             tracker,
             replaced: 0,
+            error: None,
             status: Status::Waiting,
+            reading: true,
             work_items: None,
             plots,
             runs: BTreeMap::new(),
@@ -85,9 +104,9 @@ impl PollResult {
 
     /// With the moves on their way too. The plots leave those out: a move that fails has to find its
     /// work item in its old place.
-    pub fn with_runs(mut self, state: &AppState, id: i64) -> PollResult {
+    pub fn with_runs(mut self, state: &AppState, holds: &Holds, id: i64) -> PollResult {
         self.work_items = self.work_items.map(|items| {
-            let items = with_runs(state, id, items);
+            let items = with_runs(state, holds, id, items);
             let moving = state.moving.lock().unwrap();
             let shown = |item: WorkItem| match moving.get(&(id, item.number)) {
                 Some(target) => item.moving_to(*target),
@@ -113,15 +132,17 @@ impl PollResult {
     }
 }
 
-fn with_runs(state: &AppState, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
+/// Without the work items that another project holds.
+fn with_runs(state: &AppState, holds: &Holds, id: i64, items: Vec<WorkItem>) -> Vec<WorkItem> {
     let planting = state.planting.lock().unwrap();
     let runs = state.unfinished_runs(id);
     items
         .into_iter()
+        .filter(|item| holds.elsewhere(id, item.number).is_none())
         .map(|item| {
             let pending = planting.get(&(id, item.number)).map(|p| p.state);
             let active = runs.get(&item.number).copied();
-            item.with_run(pending, active)
+            holds.own(id, item).with_run(pending, active)
         })
         .collect()
 }
@@ -135,8 +156,9 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
     let state = state.clone();
     tokio::spawn(async move {
         while let Some(tracker) = state.tracker(id) {
-            let replaced = replaced(&state, id);
+            let replaced = begin(&state, id);
             let begun = state.begun_runs(id);
+            state.learn_repository(id).await;
             let result = match tracker.read_all(&kept(&state, id)).await {
                 Ok(mut items) => {
                     let read = read_threads(&state, id, &tracker, &mut items).await;
@@ -160,6 +182,14 @@ pub fn start(state: &Arc<AppState>, id: i64, tracker: Tracker) {
     });
 }
 
+fn begin(state: &AppState, id: i64) -> Option<u64> {
+    let mut polls = state.polls.lock().unwrap();
+    let poll = polls.get_mut(&id)?;
+    poll.reading = true;
+    let _ = state.changes.send(());
+    Some(poll.replaced)
+}
+
 /// For a new tracker scope: the next poll starts at once. The plots go, unless only the iteration
 /// is new: what is planted then stays until it is done, as it does when a sprint ends.
 pub fn reset(state: &AppState, id: i64, tracker: Tracker, keep_plots: bool) {
@@ -175,6 +205,7 @@ pub fn reset(state: &AppState, id: i64, tracker: Tracker, keep_plots: bool) {
     let poll = PollResult::waiting(tracker, plots);
     store_plots(state, id, &poll.plots);
     polls.insert(id, poll);
+    settle_all(state, &mut polls);
     poll_now(state, id);
 }
 
@@ -190,12 +221,20 @@ fn store_plots(state: &AppState, id: i64, plots: &[Option<i64>]) {
     }
 }
 
-fn settle_plots(state: &AppState, id: i64, poll: &mut PollResult) {
+/// Of every project, since a work item that one of them holds has no plot in the others.
+pub fn settle_all(state: &AppState, polls: &mut BTreeMap<i64, PollResult>) {
+    let holds = state.holds(polls);
+    for (id, poll) in polls {
+        settle_plots(state, &holds, *id, poll);
+    }
+}
+
+fn settle_plots(state: &AppState, holds: &Holds, id: i64, poll: &mut PollResult) {
     let Some(items) = poll.work_items.clone() else {
         return;
     };
     let holders = plot_holders(
-        &with_runs(state, id, items),
+        &with_runs(state, holds, id, items),
         &state.torn_down(id),
         &state.worktrees(id),
     );
@@ -225,21 +264,17 @@ fn record(
     if let Err(e) = state.report_poll(id, work_items.as_ref().err().map(String::as_str)) {
         eprintln!("could not store the poll notice of project {id}: {e}");
     }
-    let mut next = poll.clone();
+    poll.reading = false;
+    poll.error = work_items.as_ref().err().cloned();
     match work_items {
         Ok(items) => {
-            next.status = Status::Ok;
-            next.work_items = Some(items);
-            settle_plots(state, id, &mut next);
+            poll.status = Status::Ok;
+            poll.work_items = Some(items);
+            settle_all(state, &mut polls);
         }
-        Err(_) => next.status = Status::Failed,
+        Err(_) => poll.status = Status::Failed,
     }
-    // Only so that a folder which came or went counts as a change.
-    next.removal_blockers = state.worktree_folders(id);
-    if *poll != next {
-        *poll = next;
-        let _ = state.changes.send(());
-    }
+    let _ = state.changes.send(());
     true
 }
 
@@ -256,19 +291,20 @@ pub fn taken_by(state: &AppState, id: i64, number: i64) -> Option<String> {
     last_read(state, id, number)?.taken_by()
 }
 
-/// The tracker of the latest poll with those work items of `numbers` that it lists, as the tracker
-/// has them. `None` after a failed one.
+/// The tracker of the latest poll with those work items of `numbers` that it lists, as the project
+/// counts them, and the holds that it counts by. `None` after a failed one.
 pub fn latest(
     state: &AppState,
     id: i64,
     numbers: &BTreeSet<i64>,
-) -> Option<(Tracker, BTreeMap<i64, WorkItem>)> {
+) -> Option<(Tracker, BTreeMap<i64, WorkItem>, Holds)> {
     let polls = state.polls.lock().unwrap();
     let poll = polls.get(&id).filter(|p| p.status == Status::Ok)?;
     let items = poll.work_items.as_ref()?.iter();
     let wanted = items.filter(|item| numbers.contains(&item.number));
-    let items = wanted.map(|item| (item.number, item.clone())).collect();
-    Some((poll.tracker.clone(), items))
+    let holds = state.holds(&polls);
+    let items = wanted.map(|item| (item.number, holds.own(id, item.clone())));
+    Some((poll.tracker.clone(), items.collect(), holds))
 }
 
 /// The work items on a plot, with an unfinished run or with a worktree, which an Azure DevOps poll
@@ -284,18 +320,49 @@ pub fn kept(state: &AppState, id: i64) -> Vec<i64> {
 
 /// Derives again after a run changed, with the tracker facts at hand.
 pub fn refresh(state: &AppState, id: i64) {
-    if let Some(poll) = state.polls.lock().unwrap().get_mut(&id) {
-        settle_plots(state, id, poll);
+    let mut polls = state.polls.lock().unwrap();
+    if polls.contains_key(&id) {
+        settle_all(state, &mut polls);
     }
+    drop(polls);
     let _ = state.changes.send(());
 }
 
-/// Swaps in fresh facts of one work item. `None` is Hidden. The caller refreshes.
-pub fn replace(state: &AppState, id: i64, tracker: &Tracker, number: i64, item: Option<WorkItem>) {
+/// Swaps in fresh facts of one work item, from a read with `kept`, and before `Holds::own`. `None`
+/// is Hidden. The caller refreshes. The other projects that list it get the facts too, so that it is
+/// in the right state there once it is let go.
+pub fn replace(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    number: i64,
+    kept: &[i64],
+    item: Option<WorkItem>,
+) {
     let mut polls = state.polls.lock().unwrap();
+    let url = tracker.url_of(number);
     // Not the whole tracker: a run has no scope, and the project may have a new one.
-    let same_item = |p: &&mut PollResult| p.tracker.url_of(number) == tracker.url_of(number);
-    let Some(poll) = polls.get_mut(&id).filter(same_item) else {
+    let same_item = |p: &PollResult| p.tracker.url_of(number).eq_ignore_ascii_case(&url);
+    // Any other `None` can also be a work item outside the Azure DevOps scope of this project alone.
+    let is_gone = matches!(tracker, Tracker::GitHub(_)) || kept.contains(&number);
+    if item.is_some() || is_gone {
+        for (_, other) in polls.iter_mut().filter(|(o, p)| **o != id && same_item(p)) {
+            let Some(items) = other.work_items.as_mut() else {
+                continue;
+            };
+            let Some(place) = items.iter().position(|w| w.number == number) else {
+                continue;
+            };
+            let old = items.remove(place);
+            if let Some(mut fresh) = item.clone() {
+                // Each project reads those of its own pull request.
+                fresh.threads = old.threads;
+                items.insert(place, fresh);
+            }
+            other.replaced += 1;
+        }
+    }
+    let Some(poll) = polls.get_mut(&id).filter(|p| same_item(p)) else {
         return;
     };
     poll.replaced += 1;
@@ -342,17 +409,41 @@ pub async fn read_one(
     Ok(item)
 }
 
-/// As the last good poll had it, also after a failed one.
+/// As the last good poll had it, also after a failed one. `None` while another project holds it.
 pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
     let polls = state.polls.lock().unwrap();
+    let holds = state.holds(&polls);
+    if holds.elsewhere(id, number).is_some() {
+        return None;
+    }
     let mut items = polls.get(&id)?.work_items.as_ref()?.iter();
-    items.find(|item| item.number == number).cloned()
+    let item = items.find(|item| item.number == number).cloned();
+    item.map(|item| holds.own(id, item))
+}
+
+pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {
+    let found = state.tracker(id).zip(last_read(state, id, number));
+    let message = || format!("#{number} is not on the board");
+    found.ok_or_else(|| refuse(StatusCode::NOT_FOUND, message()))
+}
+
+/// The Overview tab reads this when the dev opens it, and never with a poll.
+pub async fn list_related(
+    State(state): State<Arc<AppState>>,
+    UrlPath((id, number)): UrlPath<(i64, i64)>,
+) -> Result<Json<Vec<Related>>, Failure> {
+    let (tracker, item) = on_board(&state, id, number)?;
+    let related = tracker.related(&item).await;
+    related
+        .map(Json)
+        .map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))
 }
 
 /// Brings in what was written to one work item, ahead of the next poll. The caller refreshes.
 pub async fn reread(state: &AppState, id: i64, tracker: &Tracker, number: i64) {
-    match read_one(state, id, tracker, number, &[number]).await {
-        Ok(item) => replace(state, id, tracker, number, item),
+    let kept = [number];
+    match read_one(state, id, tracker, number, &kept).await {
+        Ok(item) => replace(state, id, tracker, number, &kept, item),
         Err(e) => {
             eprintln!("could not read #{number} of project {id} again: {e}");
             poll_now(state, id);
@@ -373,18 +464,55 @@ pub async fn refresh_one(
     state.check_not_removing(id)?;
     let failed = |e| refuse(StatusCode::BAD_GATEWAY, e);
     // A run that ended during the read brought newer facts, so read again.
-    let item = loop {
+    let (kept, item) = loop {
         let before = replaced(&state, id);
-        let item = read_one(&state, id, &tracker, number, &kept(&state, id))
+        let kept = kept(&state, id);
+        let item = read_one(&state, id, &tracker, number, &kept)
             .await
             .map_err(failed)?;
         if replaced(&state, id) == before {
-            break item;
+            break (kept, item);
         }
     };
-    replace(&state, id, &tracker, number, item);
+    replace(&state, id, &tracker, number, &kept, item);
     refresh(&state, id);
     Ok(Json(json!({})))
+}
+
+/// Refresh in the top bar: the project's next poll starts now. During a poll it waits for that one.
+pub async fn refresh_project(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<i64>,
+    // Unread: only a JSON request makes the browser stop another site from sending it.
+    _: Json<Value>,
+) -> Result<Json<Value>, Failure> {
+    let no_project = || refuse(StatusCode::NOT_FOUND, "no such project");
+    let mut changes = state.changes.subscribe();
+    {
+        let mut polls = state.polls.lock().unwrap();
+        let poll = polls.get_mut(&id).ok_or_else(no_project)?;
+        state.check_not_removing(id)?;
+        if !poll.reading {
+            poll.reading = true;
+            let _ = state.changes.send(());
+            poll_now(&state, id);
+        }
+    }
+    loop {
+        {
+            let polls = state.polls.lock().unwrap();
+            let poll = polls.get(&id).ok_or_else(no_project)?;
+            if !poll.reading {
+                let failed = poll
+                    .error
+                    .clone()
+                    .map(|e| refuse(StatusCode::BAD_GATEWAY, e));
+                return failed.map_or(Ok(Json(json!({}))), Err);
+            }
+        }
+        // An error is only that it missed some.
+        let _ = changes.recv().await;
+    }
 }
 
 /// What a run start wrote, so that one that fails can take it back.
@@ -445,15 +573,17 @@ impl Tracker {
         })
     }
 
+    /// `own` is as in `Board::start_writes`. GitHub has no conflict to read the work item again after.
     pub async fn start_writes(
         &self,
         item: &WorkItem,
         first: Stage,
         written: &mut StartWrites,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<(), String> {
         match self {
             Tracker::GitHub(repo) => repo.start_writes(item, written).await,
-            Tracker::AzureDevOps(board) => board.start_writes(item, first, written).await,
+            Tracker::AzureDevOps(board) => board.start_writes(item, first, written, own).await,
         }
     }
 
@@ -519,13 +649,23 @@ impl Tracker {
         }
     }
 
+    /// The work items that the tracker relates to `item`, by kind. Azure DevOps has the links from the
+    /// last read of `item`, and GitHub reads them now.
+    pub async fn related(&self, item: &WorkItem) -> Result<Vec<Related>, String> {
+        match self {
+            Tracker::GitHub(repo) => repo.related(item.number).await,
+            Tracker::AzureDevOps(board) => board.related(item).await,
+        }
+    }
+
     /// The last commit of each closed pull request. `None` is one that was closed without a merge.
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
         for pull_request in item.closed_pull_requests() {
-            merges.push(match self {
-                Tracker::GitHub(_) => pull_request.merged.clone(),
-                Tracker::AzureDevOps(board) => board.merged(&pull_request.handle).await?,
+            merges.push(match (self, &pull_request.status) {
+                (Tracker::AzureDevOps(board), _) => board.merged(&pull_request.handle).await?,
+                (_, PullRequestStatus::Closed { merged }) => merged.clone(),
+                _ => None,
             });
         }
         Ok(merges)
@@ -610,16 +750,25 @@ impl Repo {
         issue_comments(&out).map_err(|e| format!("unexpected comments output: {e}"))
     }
 
+    async fn related(&self, number: i64) -> Result<Vec<Related>, String> {
+        let number = format!("number={number}");
+        let out = self.query("RelatedIssues", &["-F", &number]).await?;
+        related_issues(&out).map_err(|e| format!("unexpected related issues output: {e}"))
+    }
+
+    /// Each write counts before its answer: one that fails can have gone through all the same.
     async fn start_writes(&self, item: &WorkItem, written: &mut StartWrites) -> Result<(), String> {
         if item.owner == Owner::Unassigned {
             let claim = ["--add-assignee", "@me"];
+            written.claimed = true;
             written.claimed = self.edit(item.number, &claim).await?;
         }
         let ready_tags = item.ready_tags();
         if !ready_tags.is_empty() {
             let untag = ["--remove-label", &ready_tags.join(",")];
-            if self.edit(item.number, &untag).await? {
-                written.untagged = ready_tags.into_iter().map(String::from).collect();
+            written.untagged = ready_tags.into_iter().map(String::from).collect();
+            if !self.edit(item.number, &untag).await? {
+                written.untagged.clear();
             }
         }
         Ok(())
@@ -666,7 +815,8 @@ impl Repo {
         let clip = clip.display().to_string();
         let mut args = vec!["pr", "comment", &number, "--repo", &repo];
         args.extend(["--body", text, "--attach", &clip]);
-        write(&args).await.map(drop)
+        // Not through `gh()`, since an upload can take longer than its time limit.
+        write_by(&args, run_command("gh", &args)).await.map(drop)
     }
 }
 
@@ -680,15 +830,22 @@ pub async fn reply(thread: &str, text: &str) -> Result<bool, String> {
     let args = [
         "api", "graphql", "-f", &query, "-f", &thread, "-F", "body=@-",
     ];
-    run_with_input("gh", &args, text).await.map(|_| true)
+    run_tracker("gh", &args, text).await.map(|_| true)
 }
 
 /// `false` when tracker writes are off, so nothing was written.
 pub async fn write(args: &[&str]) -> Result<bool, String> {
+    write_by(args, gh(args)).await
+}
+
+async fn write_by(
+    args: &[&str],
+    call: impl Future<Output = Result<String, String>>,
+) -> Result<bool, String> {
     if !tracker_writes::allow(&format!("gh {}", args.join(" "))) {
         return Ok(false);
     }
-    let written = gh(args).await.map(|_| true);
+    let written = call.await.map(|_| true);
     // GitHub asks for at least one second between mutating requests.
     tokio::time::sleep(Duration::from_secs(1)).await;
     written
@@ -708,11 +865,45 @@ mod tests {
         state.polls.lock().unwrap().insert(1, poll);
         let status = || state.polls.lock().unwrap()[&1].status;
 
-        replace(&state, 1, &tracker, 41, None);
+        replace(&state, 1, &tracker, 41, &[], None);
         assert!(!record(&state, 1, &tracker, Some(0), Ok(vec![])));
         assert!(status() == Status::Waiting);
 
         assert!(record(&state, 1, &tracker, Some(1), Ok(vec![])));
         assert!(status() == Status::Ok);
+    }
+
+    #[test]
+    fn a_work_item_that_is_gone_for_every_project_leaves_the_others_too() {
+        let none = json!({"nodes": []});
+        let issue = json!({"number": 41, "title": "", "url": "", "body": "", "state": "OPEN",
+            "labels": none, "assignees": none, "closedByPullRequestsReferences": none});
+        let page = json!({"data": {"viewer": {"login": "me"}, "repository": {"issue": issue}}});
+        let old = || vec![derive_shown(from_issue(&page.to_string()).unwrap())];
+        let azure = "https://dev.azure.com/acme/farm";
+        for (url, kept, is_gone) in [
+            ("https://github.com/acme/widgets", &[][..], true),
+            (azure, &[41], true),
+            (azure, &[], false),
+            (azure, &[42], false),
+        ] {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            let state = AppState::new(db, "unused".into(), Duration::ZERO, Duration::ZERO, 24);
+            let tracker = Tracker::at(url, &Scope::default()).unwrap();
+            for id in [1, 2] {
+                let mut poll = PollResult::waiting(tracker.clone(), vec![None]);
+                poll.work_items = Some(old());
+                state.polls.lock().unwrap().insert(id, poll);
+            }
+            let listed = |id| state.polls.lock().unwrap()[&id].work_items.clone().unwrap();
+
+            replace(&state, 1, &tracker, 41, kept, None);
+
+            assert!(listed(1).is_empty());
+            assert_eq!(listed(2).is_empty(), is_gone, "{url} {kept:?}");
+            let in_flight = record(&state, 2, &tracker, Some(0), Ok(old()));
+            assert_eq!(in_flight, !is_gone, "{url} {kept:?}");
+            assert_eq!(listed(2).is_empty(), is_gone, "{url} {kept:?}");
+        }
     }
 }

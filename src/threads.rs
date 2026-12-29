@@ -5,12 +5,11 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use serde::Serialize;
 
 use crate::azure;
 use crate::poll::{self, Repo};
-use crate::projects::{AppState, Failure, refuse};
+use crate::projects::{AppState, Failure};
 use crate::work_items::{Discussion, ItemComment};
 
 #[derive(Serialize)]
@@ -45,15 +44,9 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
     Path((project_id, number)): Path<(i64, i64)>,
 ) -> Result<Json<Threads>, Failure> {
-    let item = poll::last_read(&state, project_id, number);
-    let (Some(tracker), Some(item)) = (state.tracker(project_id), item) else {
-        let message = format!("#{number} is not on the board");
-        return Err(refuse(StatusCode::NOT_FOUND, message));
-    };
-    let (comments, pull_requests) = tokio::join!(
-        tracker.comments(number),
-        of_pull_requests(item.pull_requests)
-    );
+    let (tracker, item) = poll::on_board(&state, project_id, number)?;
+    let links = item.pull_requests.into_iter().map(|pr| pr.url).collect();
+    let (comments, pull_requests) = tokio::join!(tracker.comments(number), of_pull_requests(links));
     Ok(Json(Threads {
         comments: comments.into(),
         pull_requests,

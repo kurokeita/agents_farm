@@ -29,6 +29,7 @@ const settings = {
 let host: Farm["host"];
 let post: Farm["post"];
 let close: Farm["close"];
+let at: Farm["at"];
 
 test.beforeEach(async () => {
 	const growing = Array.from({ length: 250 }, (_, i) => `growing line ${i}\n`);
@@ -48,7 +49,7 @@ test.beforeEach(async () => {
 			claude: { replay: at("replay"), until: at("go"), delay: 25 },
 		};
 	});
-	({ host, post, close } = farm);
+	({ host, post, close, at } = farm);
 	await farm.addProject();
 });
 test.afterEach(() => close());
@@ -91,6 +92,31 @@ test("the Move to menu and its confirm open above the detail pane", async ({
 	await confirm.getByRole("button", { name: "Cancel" }).click();
 	await expect(confirm).toBeHidden();
 	await expect(trigger).toBeFocused();
+});
+
+test("a variable row fits the project dialog at every width, its controls equally high", async ({
+	page,
+}) => {
+	await page.goto(host.base);
+	await page.getByRole("button", { name: "Edit project" }).click();
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	await dialog.getByRole("button", { name: "Add variable" }).click();
+	const row = dialog
+		.getByRole("textbox", { name: "Variable 1 name" })
+		.locator("..");
+	for (const [width, height] of [
+		[360, 640],
+		[1920, 1080],
+		[2560, 1440],
+	]) {
+		await page.setViewportSize({ width, height });
+		const heights = await row
+			.locator("> *")
+			.evaluateAll((all) => all.map((e) => e.getBoundingClientRect().height));
+		expect(heights).toEqual(Array(3).fill(heights[0]));
+		const hidden = await dialog.evaluate((e) => e.scrollWidth - e.clientWidth);
+		expect(hidden, `hidden at ${width} px`).toBe(0);
+	}
 });
 
 test("the live transcript stays pinned to its end while the last message grows", async ({
@@ -197,6 +223,49 @@ test("the live transcript stays pinned to its end while the last message grows",
 	await expect(pane).toBeHidden();
 	await expect(page).toHaveURL(/\/projects\/1$/);
 	expect(external).toEqual([]);
+});
+
+const homeKeys = ["Home", ...(platform() === "darwin" ? ["Meta+ArrowUp"] : [])];
+test("one press of Home or End crosses a long transcript that was never shown", async ({
+	page,
+}) => {
+	const long = "some words of an agent ".repeat(30);
+	const lines = [
+		...Array.from({ length: 100 }, (_, i) => says(`Message ${i} ${long}`)),
+		{ type: "result" },
+	];
+	writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
+	const log = pane.getByRole("log");
+	const open = async () => {
+		await pane.getByRole("tab", { name: "Transcript" }).click();
+		await expect(log).toContainText("Message 99 ");
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	};
+	await open();
+	// Only a fresh page has rows that the list has not measured yet.
+	await page.reload();
+	await open();
+
+	await log.focus();
+	// Low enough that the pane around the list scrolls too.
+	await page.setViewportSize({ width: 1280, height: 400 });
+	const top = (of: Locator) => of.evaluate((e) => e.scrollTop);
+	await pane.evaluate((e) => e.scrollTo(0, e.scrollHeight));
+	const paneTop = await top(pane);
+	expect(paneTop).toBeGreaterThan(20);
+	for (const key of homeKeys) {
+		await page.keyboard.press(key);
+		await expect.poll(() => top(log)).toBe(0);
+		await expect(log).toContainText("triage started");
+		await page.waitForTimeout(300);
+		expect(await top(pane), `the pane after ${key}`).toBe(paneTop);
+		await page.keyboard.press("End");
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	}
 });
 
 // Only macOS scrolls to the end with Cmd+Down.

@@ -2,7 +2,8 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState } from "react";
-import { passFocusOn } from "./focus";
+import { SendButton } from "./CommandButton";
+import { passFocusOn, triggerOrPane } from "./focus";
 import { type MoveAction, useFarm, type WorkItem } from "./store";
 
 const LABELS: Record<MoveAction, string> = {
@@ -49,12 +50,12 @@ function confirmOf(
 		case "publish":
 			return {
 				title: `Publish #${number}?`,
-				text: "Every draft pull request of this work item is published. Reviewers are notified, and that cannot be taken back.",
+				text: "Every draft pull request of this work item is published, except those that belong to another project of this factory. Reviewers are notified, and that cannot be taken back.",
 			};
 		case "unpublish":
 			return {
 				title: `Un-publish #${number}?`,
-				text: "Every open pull request of this work item goes back to a draft.",
+				text: "Every open pull request of this work item goes back to a draft, except those that belong to another project of this factory.",
 			};
 		case "send-back":
 			if (onAzure) {
@@ -97,6 +98,10 @@ export function MoveMenu({
 					ref={trigger}
 					className="pixel-button tiny"
 					aria-label={`Move to… #${item.number}`}
+					// The second press of a double click would close it again.
+					onMouseDown={(event) => {
+						if (event.detail > 1) event.preventBaseUIHandler();
+					}}
 				>
 					Move to…
 				</Menu.Trigger>
@@ -134,7 +139,10 @@ export function MoveMenu({
 							className="dialog-backdrop above-pane"
 							forceRender
 						/>
-						<Dialog.Popup className="dialog above-pane" finalFocus={trigger}>
+						<Dialog.Popup
+							className="dialog above-pane"
+							finalFocus={triggerOrPane(trigger)}
+						>
 							<Dialog.Title>{confirm.title}</Dialog.Title>
 							<Dialog.Description>{confirm.text}</Dialog.Description>
 							<div className="form-actions">
@@ -144,7 +152,7 @@ export function MoveMenu({
 								>
 									Cancel
 								</Button>
-								<Button
+								<SendButton
 									className="pixel-button go"
 									onClick={() => {
 										setAsking(undefined);
@@ -152,7 +160,7 @@ export function MoveMenu({
 									}}
 								>
 									{LABELS[asking]}
-								</Button>
+								</SendButton>
 							</div>
 						</Dialog.Popup>
 					</Dialog.Portal>

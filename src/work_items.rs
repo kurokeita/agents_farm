@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::azure::{Link, States};
 use crate::stages::Stage;
 
 #[derive(Deserialize)]
@@ -133,6 +135,85 @@ pub fn issue_comments(json: &str) -> Result<Vec<ItemComment>, serde_json::Error>
         .collect())
 }
 
+#[derive(Deserialize)]
+struct RelatedTo {
+    issue: RelatedIssues,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelatedIssues {
+    parent: Option<RelatedIssue>,
+    sub_issues: FirstIssues,
+    blocked_by: FirstIssues,
+    blocking: FirstIssues,
+    duplicate_of: Option<RelatedIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstIssues {
+    total_count: usize,
+    nodes: Vec<Option<RelatedIssue>>,
+}
+
+impl From<Option<RelatedIssue>> for FirstIssues {
+    fn from(issue: Option<RelatedIssue>) -> FirstIssues {
+        FirstIssues {
+            total_count: issue.iter().count(),
+            nodes: vec![issue],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelatedIssue {
+    number: i64,
+    title: String,
+    url: String,
+    state: String,
+    issue_type: Option<IssueType>,
+}
+
+#[derive(Deserialize)]
+struct IssueType {
+    name: String,
+}
+
+pub fn related_issues(json: &str) -> Result<Vec<Related>, serde_json::Error> {
+    let page: Page<RelatedTo> = serde_json::from_str(json)?;
+    let issue = page.data.repository.issue;
+    let kinds = [
+        ("Parent", issue.parent.into()),
+        ("Sub-issues", issue.sub_issues),
+        ("Blocked by", issue.blocked_by),
+        ("Blocking", issue.blocking),
+        ("Duplicate of", issue.duplicate_of.into()),
+    ];
+    let kinds = kinds.into_iter().filter(|(_, first)| first.total_count > 0);
+    Ok(kinds
+        .map(|(kind, FirstIssues { total_count, nodes })| {
+            let issues = nodes.into_iter().flatten();
+            let items: Vec<_> = issues
+                .map(|issue| RelatedItem {
+                    number: issue.number,
+                    url: issue.url,
+                    title: Some(issue.title),
+                    kind: issue.issue_type.map(|kind| kind.name),
+                    closed: issue.state == "CLOSED",
+                    state: Some(issue.state.to_lowercase()),
+                })
+                .collect();
+            Related {
+                kind: kind.into(),
+                unread: total_count.saturating_sub(items.len()),
+                items,
+            }
+        })
+        .collect())
+}
+
 /// The link of a pull request and its review threads, from the pages of their query.
 pub fn review_threads(json: &str) -> Result<(String, Vec<Discussion>), serde_json::Error> {
     let pages: Vec<Page<Reviewed>> = serde_json::from_str(json)?;
@@ -249,12 +330,7 @@ pub struct WorkItem {
     agent_active: bool,
     pending: bool,
     #[serde(skip)]
-    open_pull_requests: Vec<OpenPullRequest>,
-    #[serde(skip)]
-    closed_pull_requests: Vec<ClosedPullRequest>,
-    /// The link of every one, open or closed.
-    #[serde(skip)]
-    pub pull_requests: Vec<String>,
+    pub pull_requests: Vec<LinkedPullRequest>,
     /// The unresolved ones of the open pull request that a run of the factory opened. `None` without
     /// such a pull request.
     #[serde(rename = "unresolvedThreads", serialize_with = "count")]
@@ -269,13 +345,39 @@ fn count<S: Serializer>(threads: &Option<Vec<Thread>>, to: S) -> Result<S::Ok, S
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct OpenPullRequest {
-    pub is_draft: bool,
+pub struct LinkedPullRequest {
+    pub url: String,
     /// What the tracker's CLI takes: a link for `gh`, which names the repository too, and an id for
     /// `az`.
     pub handle: String,
     /// The ids of its Azure DevOps project and repository, which outlive a new name.
-    pub repository: Option<(String, String)>,
+    pub ids: Option<(String, String)>,
+    pub status: PullRequestStatus,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum PullRequestStatus {
+    Draft,
+    Published,
+    /// Merged, or closed without a merge. `merged` is the last commit of a merged one. It is always
+    /// `None` on Azure DevOps, where only a read of the pull request itself tells.
+    Closed {
+        merged: Option<String>,
+    },
+}
+
+impl LinkedPullRequest {
+    fn is_closed(&self) -> bool {
+        matches!(self.status, PullRequestStatus::Closed { .. })
+    }
+
+    /// The address of a GitHub repository, or the id of an Azure DevOps one.
+    pub fn repository(&self) -> &str {
+        match &self.ids {
+            Some((_, id)) => id,
+            None => self.url.rsplit_once("/pull/").map_or("", |(repo, _)| repo),
+        }
+    }
 }
 
 /// A review thread, in the words of other people.
@@ -314,14 +416,25 @@ pub struct ItemComment {
     pub format: Format,
 }
 
-/// Merged, or closed without a merge.
-#[derive(Clone, PartialEq, Debug)]
-pub struct ClosedPullRequest {
-    /// As in `OpenPullRequest`.
-    pub handle: String,
-    /// The last commit of a merged one. Always `None` on Azure DevOps, where only a read of the
-    /// pull request itself tells.
-    pub merged: Option<String>,
+/// The work items that the tracker relates to one in the same way.
+#[derive(Serialize)]
+pub struct Related {
+    pub kind: String,
+    pub items: Vec<RelatedItem>,
+    /// How many more the tracker has.
+    pub unread: usize,
+}
+
+/// `None` is what the tracker does not tell. Azure DevOps names only the id of a work item that is in
+/// another organization or that the dev may not read.
+#[derive(Serialize)]
+pub struct RelatedItem {
+    pub number: i64,
+    pub url: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub state: Option<String>,
+    pub closed: bool,
 }
 
 /// A change in the tracker after which a run of the work item makes no sense.
@@ -332,7 +445,7 @@ pub struct Edit {
     pub is_over: bool,
 }
 
-/// What a write to an Azure DevOps work item has to know.
+/// What a write to an Azure DevOps work item, or a read of its related ones, has to know.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Place {
     pub rev: i64,
@@ -341,6 +454,8 @@ pub struct Place {
     /// The first state of the category that the kind has.
     pub first_in_progress: Option<String>,
     pub first_proposed: Option<String>,
+    pub links: Vec<Link>,
+    pub states: Arc<States>,
 }
 
 impl WorkItem {
@@ -360,24 +475,37 @@ impl WorkItem {
 
     /// The handles of the drafts, or of the published ones.
     pub fn open_pull_requests(&self, drafts: bool) -> impl Iterator<Item = &str> {
-        let wanted = self
-            .open_pull_requests
-            .iter()
-            .filter(move |pr| pr.is_draft == drafts);
+        let status = if drafts {
+            PullRequestStatus::Draft
+        } else {
+            PullRequestStatus::Published
+        };
+        let all = self.pull_requests.iter();
+        let wanted = all.filter(move |pr| pr.status == status);
         wanted.map(|pr| pr.handle.as_str())
     }
 
-    pub fn closed_pull_requests(&self) -> &[ClosedPullRequest] {
-        &self.closed_pull_requests
+    pub fn closed_pull_requests(&self) -> impl Iterator<Item = &LinkedPullRequest> {
+        self.pull_requests.iter().filter(|pr| pr.is_closed())
     }
 
     pub fn has_open_pull_request(&self) -> bool {
-        !self.open_pull_requests.is_empty()
+        self.open_pull_request(|_| true).is_some()
     }
 
-    pub fn open_pull_request(&self, wanted: impl Fn(&str) -> bool) -> Option<&OpenPullRequest> {
-        let mut open = self.open_pull_requests.iter();
-        open.find(|pr| wanted(&pr.handle))
+    pub fn open_pull_request(&self, wanted: impl Fn(&str) -> bool) -> Option<&LinkedPullRequest> {
+        let mut all = self.pull_requests.iter();
+        all.find(|pr| !pr.is_closed() && wanted(&pr.handle))
+    }
+
+    /// The state follows, so this comes before `with_run` and `moving_to`.
+    pub fn without_pull_requests(
+        mut self,
+        is_left_out: impl Fn(&LinkedPullRequest) -> bool,
+    ) -> WorkItem {
+        self.pull_requests.retain(|pr| !is_left_out(pr));
+        self.state = tracked_state(self.category, &self.labels, &self.pull_requests);
+        self
     }
 
     /// Drafted or Ready-for-merge, by the tracker facts.
@@ -564,9 +692,7 @@ pub struct Facts {
     pub assignees: Vec<String>,
     pub owner: Owner,
     pub category: Category,
-    pub open_pull_requests: Vec<OpenPullRequest>,
-    pub closed_pull_requests: Vec<ClosedPullRequest>,
-    pub pull_requests: Vec<String>,
+    pub pull_requests: Vec<LinkedPullRequest>,
     pub place: Option<Place>,
 }
 
@@ -590,10 +716,19 @@ impl Issue {
         } else {
             Owner::Other
         };
-        let linked = self.closed_by_pull_requests_references.nodes;
-        let pull_requests = linked.iter().map(|pr| pr.url.clone()).collect();
-        let (open, closed): (Vec<_>, Vec<_>) =
-            linked.into_iter().partition(|pr| pr.state == "OPEN");
+        let linked = self.closed_by_pull_requests_references.nodes.into_iter();
+        let pull_requests = linked.map(|pr| LinkedPullRequest {
+            handle: pr.url.clone(),
+            url: pr.url,
+            ids: None,
+            status: match pr.state.as_str() {
+                "OPEN" if pr.is_draft => PullRequestStatus::Draft,
+                "OPEN" => PullRequestStatus::Published,
+                state => PullRequestStatus::Closed {
+                    merged: (state == "MERGED").then_some(pr.head_ref_oid),
+                },
+            },
+        });
         Facts {
             number: self.number,
             title: self.title,
@@ -605,22 +740,7 @@ impl Issue {
             assignees,
             owner,
             category,
-            open_pull_requests: open
-                .into_iter()
-                .map(|pr| OpenPullRequest {
-                    is_draft: pr.is_draft,
-                    handle: pr.url,
-                    repository: None,
-                })
-                .collect(),
-            closed_pull_requests: closed
-                .into_iter()
-                .map(|pr| ClosedPullRequest {
-                    merged: (pr.state == "MERGED").then_some(pr.head_ref_oid),
-                    handle: pr.url,
-                })
-                .collect(),
-            pull_requests,
+            pull_requests: pull_requests.collect(),
             place: None,
         }
     }
@@ -636,23 +756,35 @@ pub fn is_hidden(labels: &[String], category: Category) -> bool {
     category == Category::Removed || labels.iter().any(|l| l == "wontfix")
 }
 
-/// For a work item that is not Hidden, or whose state does not matter.
-pub fn derive_shown(facts: Facts) -> WorkItem {
-    let tagged = |tag: &str| facts.labels.iter().any(|l| l == tag);
-    let in_progress = matches!(facts.category, Category::InProgress | Category::Resolved);
-    let state = if facts.category == Category::Completed {
+fn is_in_progress(category: Category) -> bool {
+    matches!(category, Category::InProgress | Category::Resolved)
+}
+
+fn tracked_state(
+    category: Category,
+    labels: &[String],
+    pull_requests: &[LinkedPullRequest],
+) -> State {
+    let tagged = |tag: &str| labels.iter().any(|l| l == tag);
+    let any = |status| pull_requests.iter().any(|pr| pr.status == status);
+    if category == Category::Completed {
         State::Done
-    } else if facts.open_pull_requests.iter().any(|pr| pr.is_draft) {
+    } else if any(PullRequestStatus::Draft) {
         State::Drafted
-    } else if !facts.open_pull_requests.is_empty() {
+    } else if any(PullRequestStatus::Published) {
         State::ReadyForMerge
     } else if tagged(READY_FOR_HUMAN) {
         State::ReadyForHuman
     } else if tagged(READY_FOR_AGENT) {
         State::ReadyForAgent
     } else {
-        state_with_no_ready_tag(tagged("needs-info"), in_progress)
-    };
+        state_with_no_ready_tag(tagged("needs-info"), is_in_progress(category))
+    }
+}
+
+/// For a work item that is not Hidden, or whose state does not matter.
+pub fn derive_shown(facts: Facts) -> WorkItem {
+    let state = tracked_state(facts.category, &facts.labels, &facts.pull_requests);
     WorkItem {
         number: facts.number,
         title: facts.title,
@@ -665,11 +797,9 @@ pub fn derive_shown(facts: Facts) -> WorkItem {
         labels: facts.labels,
         assignees: facts.assignees,
         state,
-        in_progress,
+        in_progress: is_in_progress(facts.category),
         category: facts.category,
         owner: facts.owner,
-        open_pull_requests: facts.open_pull_requests,
-        closed_pull_requests: facts.closed_pull_requests,
         pull_requests: facts.pull_requests,
         threads: None,
         place: facts.place,

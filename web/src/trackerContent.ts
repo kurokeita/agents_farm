@@ -34,12 +34,16 @@ export function renderContent(
 	format: WorkItem["bodyFormat"],
 	url: string,
 ) {
-	const html =
-		format === "html" ? body : marked.parse(body, { async: false, gfm: true });
-	const content = DOMPurify.sanitize(html, {
-		...RULES,
-		RETURN_DOM_FRAGMENT: true,
-	});
+	let content: DocumentFragment | null = null;
+	try {
+		const html =
+			format === "html"
+				? body
+				: marked.parse(body, { async: false, gfm: true });
+		content = DOMPurify.sanitize(html, { ...RULES, RETURN_DOM_FRAGMENT: true });
+	} catch {
+		// marked recurses once per nested quote or list, so a stranger's text can overflow the stack.
+	}
 	if (!content) return "The factory could not read this description.";
 	for (const link of content.querySelectorAll("a[href]")) {
 		const href = link.getAttribute("href") ?? "";

@@ -12,7 +12,9 @@ import { item, widgets } from "./fixtures";
 import { useFarm, type WorkItem } from "./store";
 
 const answer = vi.fn(() => Response.json({}));
-const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => answer());
+const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+	url.endsWith("/related") ? Response.json([]) : answer(),
+);
 const moves = () =>
 	fetchMock.mock.calls
 		.filter(([url]) => url === "/api/projects/1/work-items/7/move")
@@ -30,6 +32,7 @@ function brings(workItem: WorkItem) {
 					runs: {},
 					worktrees: {},
 					removalBlockers: [],
+					reading: false,
 				},
 			},
 		},
@@ -113,6 +116,19 @@ test.each([
 	expect(trigger()).toBeNull();
 });
 
+test("a double click opens the menu and leaves it open, and a later click closes it", async () => {
+	showInPane({ state: "drafted" });
+	const button = trigger() as HTMLElement;
+	fireEvent.mouseDown(button, { detail: 1 });
+	const menu = await screen.findByRole("menu");
+	fireEvent.mouseDown(button, { detail: 2 });
+	// A press takes effect in the next frame.
+	await act(() => new Promise(requestAnimationFrame));
+	expect(button).toHaveAttribute("aria-expanded", "true");
+	fireEvent.mouseDown(button, { detail: 1 });
+	await waitFor(() => expect(menu).not.toBeInTheDocument());
+});
+
 test("a seed gets its tag by keyboard with no confirm, and the bag keeps the focus", async () => {
 	const bag = showInBag({ state: "needs-info" });
 	const menu = await openMenu();
@@ -134,14 +150,14 @@ test.each([
 		{ state: "drafted" },
 		"Publish",
 		"Publish #7?",
-		/Reviewers are notified, and that cannot be taken back/,
+		/is published, except those that belong to another project of this factory\. Reviewers are notified, and that cannot be taken back/,
 		"publish",
 	],
 	[
 		{ state: "ready-for-merge" },
 		"Un-publish",
 		"Un-publish #7?",
-		/back to a draft/,
+		/back to a draft, except those that belong to another project of this factory/,
 		"unpublish",
 	],
 	[
@@ -233,6 +249,27 @@ test("a confirm that no longer applies stays closed when its move applies again"
 	expect(trigger()).toBeVisible();
 	expect(screen.queryByRole("dialog", { name: "Publish #7?" })).toBeNull();
 });
+
+test.each(["menu", "dialog"])(
+	"the pane keeps the focus when its item is taken away under the open %s",
+	async (role) => {
+		const working: Partial<WorkItem> = { state: "working", assignees: ["me"] };
+		showInPane(working);
+		if (role === "menu") await openMenu();
+		else await choose("Send back to the bag");
+		const name = role === "menu" ? "Move to… #7" : "Send #7 back to the bag?";
+		const open = await screen.findByRole(role, { name });
+		await waitFor(() =>
+			expect(open).toContainElement(document.activeElement as HTMLElement),
+		);
+		act(() => brings(item({ ...working, owner: "other" })));
+		await waitFor(() => expect(open).not.toBeInTheDocument());
+		await act(() => new Promise(requestAnimationFrame));
+		expect(
+			screen.getByRole("dialog", { name: "Add a farewell" }),
+		).toContainElement(document.activeElement as HTMLElement);
+	},
+);
 
 test("a failed move of a seed shows in the bag, and on the farm once the bag is closed", async () => {
 	answer.mockImplementation(() =>

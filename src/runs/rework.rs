@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{OF_ITS_TRACKER, Run, git, reply, start_run, teardown};
 use crate::poll;
-use crate::projects::{AppState, Failure, bad_request, refuse, run_command};
+use crate::projects::{AppState, Failure, bad_request, refuse, run_command, run_git_remote};
 use crate::review::{Finding, Judgment};
 use crate::run_settings::RunSettings;
 use crate::stages::Stage;
@@ -129,7 +129,7 @@ pub(super) async fn fetch(at: &str, worktree: &Path, source: &str) -> Result<Str
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let head = format!("refs/agents_farm/{name}");
     let fetched = format!("+{source}:{head}");
-    git(at, &["fetch", "--quiet", "origin", &fetched]).await?;
+    run_git_remote(at, &["fetch", "--quiet", "origin", &fetched]).await?;
     Ok(head)
 }
 
@@ -330,7 +330,7 @@ impl AppState {
     async fn fixed_rows(&self, project_id: i64, number: i64) -> BTreeSet<Row> {
         let reworks = format!(
             "SELECT id, rework, COALESCE(branch, ''),
-                COALESCE(clone_path, (SELECT clone_path FROM projects WHERE id = ?1))
+                (SELECT clone_path FROM projects WHERE id = ?1)
              FROM runs WHERE project_id = ?1 AND work_item = ?2
                 AND rework IS NOT NULL AND {OF_ITS_TRACKER}"
         );
@@ -461,6 +461,9 @@ pub async fn start(
     if rows.is_empty() && instructions.trim().is_empty() {
         return Err(bad_request("Pick a row or write an instruction"));
     }
+    // First, since a held work item is not on this board and has nothing left to fix.
+    let holds = state.holds(&state.polls.lock().unwrap());
+    holds.check(project_id, number)?;
     let left = state.left_to_fix(project_id, number).await?;
     for picked in &mut rows {
         picked.subject = left.subject_of(&picked.row).ok_or_else(|| {

@@ -20,6 +20,10 @@ export type Project = {
 	environmentVariables: { name: string; value: string }[];
 	/** Relative to the clone. */
 	instructionFiles: string[];
+	/** Relative to the clone, whose root is `.`. */
+	workingDirectories: string[];
+	/** One of them. Null only when there are none. */
+	defaultWorkingDirectory: string | null;
 	/** Null leaves browser checks off in every run. */
 	browserSkill: string | null;
 	/** Null gives a run a plain worktree. */
@@ -46,7 +50,12 @@ export type RunDefaults = {
 	doing: Group;
 };
 
-export type RunSettings = RunDefaults & { instructionFiles: string[] };
+export type RunSettings = RunDefaults & {
+	instructionFiles: string[];
+	/** Null is the root of the worktree. */
+	startDirectory: string | null;
+	addedDirectories: string[];
+};
 
 export type Stage =
 	| "triage"
@@ -144,6 +153,8 @@ export type Poll = {
 	worktrees: Record<string, { tearingDown: boolean; waiting: boolean }>;
 	/** Why the project cannot be removed yet, one line each. */
 	removalBlockers: string[];
+	/** The project is being polled now, on its timer or for a press of Refresh. */
+	reading: boolean;
 };
 
 export type BusyFarmhand = {
@@ -233,6 +244,8 @@ type FarmState = Snapshot & {
 	paneTab: PaneTab;
 	/** Unsent answers by inbox entry, so they outlive the panel or tab they were made in. */
 	drafts: Record<number, Draft>;
+	/** Unsent feedback by run, so it outlives the detail pane. */
+	feedbackDrafts: Record<number, string>;
 	/** Shown until they are saved, so a snapshot in between undoes none. By `project/panel`. */
 	unsavedFilters: Record<string, UnsavedFilter | undefined>;
 };
@@ -257,11 +270,17 @@ export const useFarm = create<FarmState>(() => ({
 	path: location.pathname,
 	paneTab: "overview",
 	drafts: {},
+	feedbackDrafts: {},
 	unsavedFilters: {},
 }));
 
 export const saveDraft = (entry: number, draft: Draft) =>
 	useFarm.setState((s) => ({ drafts: { ...s.drafts, [entry]: draft } }));
+
+export const saveFeedbackDraft = (run: number, text: string) =>
+	useFarm.setState((s) => ({
+		feedbackDrafts: { ...s.feedbackDrafts, [run]: text },
+	}));
 
 export function navigate(path: string, paneTab?: PaneTab) {
 	if (path !== useFarm.getState().path) {
@@ -371,6 +390,23 @@ export type ThreadsOfItem = {
 	pullRequests: ({ url: string } & Part<
 		ReviewThread & { resolved: boolean; unread: number }
 	>)[];
+};
+
+/** Null is what the tracker does not tell. */
+export type RelatedItem = {
+	number: number;
+	url: string;
+	title: string | null;
+	kind: string | null;
+	state: string | null;
+	closed: boolean;
+};
+
+/** `unread` is how many more the tracker has. */
+export type RelatedOfKind = {
+	kind: string;
+	items: RelatedItem[];
+	unread: number;
 };
 
 export type ReworkRow =

@@ -7,8 +7,9 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
-import { passFocusOn } from "./focus";
+import { passFocusOn, triggerOrPane } from "./focus";
 import { ItemContent } from "./ItemContent";
 import { StartSettings } from "./RunSettingsDialog";
 import { Tick } from "./RunSettingsFields";
@@ -95,7 +96,6 @@ function FixDialog({
 	onClose: () => void;
 }) {
 	const list = `/api/projects/${project.id}/work-items/${number}/rework`;
-	const hasBrowserSkill = project.browserSkill !== null;
 	const [read, setRead] = useState<{ body?: LeftToFix; error?: string }>();
 	const [picks, setPicks] = useState<Record<string, Pick>>({});
 	const [instructions, setInstructions] = useState("");
@@ -104,8 +104,10 @@ function FixDialog({
 		return {
 			...runDefaults,
 			reviewerCount: 1,
-			browserChecks: runDefaults.browserChecks && hasBrowserSkill,
+			browserChecks: runDefaults.browserChecks && project.browserSkill !== null,
 			instructionFiles: [],
+			startDirectory: project.defaultWorkingDirectory,
+			addedDirectories: [],
 		};
 	});
 	const [starting, setStarting] = useState(false);
@@ -157,10 +159,7 @@ function FixDialog({
 					// The rows come later, above whatever would have the focus.
 					initialFocus={popup}
 					// A start takes its button away.
-					finalFocus={() =>
-						trigger.current ??
-						document.querySelector<HTMLElement>(".pane:not(.inbox)")
-					}
+					finalFocus={triggerOrPane(trigger)}
 				>
 					<Dialog.Title>Fix #{number}</Dialog.Title>
 					<div role="status">
@@ -229,8 +228,7 @@ function FixDialog({
 					<StartSettings
 						settings={settings}
 						onChange={(changes) => setSettings({ ...settings, ...changes })}
-						instructionFiles={project.instructionFiles}
-						hasBrowserSkill={hasBrowserSkill}
+						project={project}
 					/>
 					<div className="fix-actions">
 						<FormError error={error} />
@@ -242,7 +240,7 @@ function FixDialog({
 							>
 								Cancel
 							</Button>
-							<Button
+							<SendButton
 								className="pixel-button go"
 								disabled={
 									starting || (rows.length === 0 && !instructions.trim())
@@ -251,7 +249,7 @@ function FixDialog({
 								onClick={start}
 							>
 								Fix
-							</Button>
+							</SendButton>
 						</div>
 					</div>
 				</Dialog.Popup>

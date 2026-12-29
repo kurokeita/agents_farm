@@ -2,6 +2,7 @@ import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Field } from "@base-ui/react/field";
 import { useState } from "react";
+import { SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { RunSettingsFields, Tick } from "./RunSettingsFields";
 import { request, useFarm } from "./store";
@@ -90,14 +91,14 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 						>
 							Close
 						</Button>
-						<Button
+						<SendButton
 							className="pixel-button go"
 							disabled={saving}
 							focusableWhenDisabled
 							onClick={save}
 						>
 							Save
-						</Button>
+						</SendButton>
 					</div>
 				</Dialog.Popup>
 			</Dialog.Portal>

@@ -41,6 +41,11 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 	const page = (repository: unknown) => ({
 		data: { viewer: { login: "me" }, repository },
 	});
+	const none = { totalCount: 0, nodes: [] };
+	const unrelated = {
+		...{ parent: null, subIssues: none, blockedBy: none, blocking: none },
+		duplicateOf: null,
+	};
 	const reviewThreads = { pageInfo: {}, nodes: threads };
 	const auth = `issue list --repo ${repo} --state all --limit 1 --json number`;
 	return [
@@ -51,6 +56,13 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 		),
 		...issues.map((issue) =>
 			graphql("OneIssue", ["-F", `number=${issue.number}`], page({ issue })),
+		),
+		...issues.map(({ number }) =>
+			graphql(
+				"RelatedIssues",
+				["-F", `number=${number}`],
+				page({ issue: unrelated }),
+			),
 		),
 		graphql(
 			"ReviewThreads",
@@ -66,6 +78,7 @@ export type Farm = Awaited<ReturnType<typeof startFarm>>;
 
 export async function startFarm(
 	scenario: (at: (name: string) => string) => unknown,
+	pollIntervalMs = 200,
 ) {
 	const folder = mkdtempSync(join(tmpdir(), "agents_farm-e2e-"));
 	const at = (name: string) => join(folder, name);
@@ -90,7 +103,7 @@ export async function startFarm(
 		HOME: folder,
 		PATH: `${at("bin")}:${process.env.PATH}`,
 		AGENTS_FARM_FAKE_SCENARIO: at("scenario.json"),
-		AGENTS_FARM_POLL_INTERVAL_MS: "200",
+		AGENTS_FARM_POLL_INTERVAL_MS: `${pollIntervalMs}`,
 	});
 	const post = (path: string, body: unknown) =>
 		fetch(`${host.base}/api/projects${path}`, {
@@ -102,8 +115,10 @@ export async function startFarm(
 		at,
 		host,
 		post,
-		async addProject() {
+		inClone,
+		async addProject(settings = {}) {
 			const project = {
+				...settings,
 				name: "Widgets",
 				tracker: "github",
 				trackerUrl,
@@ -113,6 +128,16 @@ export async function startFarm(
 			// The project needs a github.com origin when it is saved, and git a local one from here on.
 			inClone("remote", "set-url", "origin", at("remote"));
 			inClone("push", "-q", "origin", "main");
+		},
+		/** A second project on the same tracker, for a repository of its own. */
+		async addWebProject() {
+			const clonePath = at("web");
+			git("clone", "-q", at("clone"), clonePath);
+			const setOrigin = ["-C", clonePath, "remote", "set-url", "origin"];
+			git(...setOrigin, "https://github.com/acme/web.git");
+			const project = { name: "Web", tracker: "github", trackerUrl, clonePath };
+			expect(await post("", project)).toBe(200);
+			git(...setOrigin, at("remote"));
 		},
 		async close() {
 			await stop(host.child);

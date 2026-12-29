@@ -141,7 +141,7 @@ export function SeedBag({
 	runs: Poll["runs"] | undefined;
 	/** Of the last command. The caller holds it, since one can fail after the bag is closed. */
 	error: string | undefined;
-	onError: (error: string | undefined) => void;
+	onError: (error: string | undefined, startOf?: number) => void;
 	onMove: (number: number, action: MoveAction) => void;
 }) {
 	const filtering = useFilter(project?.id, "seed-bag", items);
@@ -156,7 +156,7 @@ export function SeedBag({
 		setAsking(undefined);
 		onError(undefined);
 		const failure = await postCommand(project?.id, number, command, settings);
-		if (failure) onError(`Plant failed. #${number}: ${failure}`);
+		if (failure) onError(`Plant failed. #${number}: ${failure}`, number);
 	}
 
 	return (
@@ -221,12 +221,11 @@ export function SeedBag({
 					);
 				})}
 			</div>
-			{asking && (
+			{asking && project && (
 				<RunSettingsDialog
 					number={asking.number}
 					command={ONLY_COMMAND[asking.state]}
-					instructionFiles={project?.instructionFiles ?? []}
-					hasBrowserSkill={Boolean(project?.browserSkill)}
+					project={project}
 					onClose={() => setAsking(undefined)}
 					onStart={(command, settings) =>
 						start(asking.number, command, settings)

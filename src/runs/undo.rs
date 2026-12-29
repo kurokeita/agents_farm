@@ -1,15 +1,18 @@
 //! Takes back what a run start did before it failed or before a factory restart cut it off.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::{sleep, timeout};
 
-use super::{git, remove_worktree, stage_in, worktree_of};
+use super::{git, is_worktree, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
-use crate::projects::AppState;
+use crate::processes::{kill_tree, start_time};
+use crate::projects::{AppState, run_command};
 use crate::stages::Stage;
 
 /// What a run start did so far.
@@ -28,24 +31,19 @@ pub(super) struct Cut {
 }
 
 impl AppState {
-    /// Stored before the start does it, since a write can go through without an answer. A start that
-    /// never waited has no stored run to keep it.
-    pub(super) fn remember_start(
-        &self,
-        waited: Option<i64>,
-        begun: Option<&Begun>,
-    ) -> rusqlite::Result<()> {
+    /// Stored before the start does it, since a write can go through without an answer.
+    pub(super) fn remember_start(&self, run: i64, begun: Option<&Begun>) -> rusqlite::Result<()> {
         let begun = begun.map(|begun| json!(begun).to_string());
         let sql = "UPDATE runs SET begun = ?1 WHERE id = ?2";
         let db = self.db.lock().unwrap();
-        db.execute(sql, params![begun, waited]).map(drop)
+        db.execute(sql, params![begun, run]).map(drop)
     }
 }
 
 /// An error is for the dev: the tracker still has what the start wrote.
 pub(super) async fn take_back(
     state: &AppState,
-    waited: Option<i64>,
+    run: i64,
     tracker: &Tracker,
     number: i64,
     worktree: &Path,
@@ -61,14 +59,39 @@ pub(super) async fn take_back(
         }
         // The next try must not delete a branch that came since.
         state
-            .remember_start(waited, Some(&begun))
+            .remember_start(run, Some(&begun))
             .map_err(not_stored)?;
     }
     let undone = tracker.undo_start(number, &begun.written).await;
     undone.map_err(|e| {
         format!("What the run start wrote to the tracker could not be taken back: {e}")
     })?;
-    state.remember_start(waited, None).map_err(not_stored)
+    state.remember_start(run, None).map_err(not_stored)
+}
+
+/// The `git worktree add` of a factory that ended can live on. It writes into the folder, and when it
+/// fails it deletes that folder, also one that a new start cut. `false` when nobody can tell whether
+/// one is alive.
+async fn end_leftover_git(worktree: &Path) -> bool {
+    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
+    let folder = format!("/{name} ");
+    let cuts_it = |command: &str| {
+        let program = command.split(' ').next().unwrap_or_default();
+        program.ends_with("git") && command.contains(" worktree add ") && command.contains(&folder)
+    };
+    loop {
+        let list = ["-A", "-ww", "-o", "pid=", "-o", "args="];
+        let Ok(table) = run_command("ps", &list).await else {
+            return false;
+        };
+        let mut processes = table.lines().filter_map(|l| l.trim().split_once(' '));
+        let git = processes.find(|(_, command)| cuts_it(command.trim_start()));
+        let Some(pid) = git.and_then(|(pid, _)| pid.parse().ok()) else {
+            return true;
+        };
+        kill_tree(pid, &start_time(pid).await).await;
+        sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -85,9 +108,24 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
         return Ok(());
     };
     let tracker = Tracker::at(&url, &Scope::default()).ok_or("unreadable tracker URL")?;
-    let begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
-    let worktree = worktree_of(state, project, &tracker, number, stage);
-    take_back(state, Some(run), &tracker, number, &worktree, begun).await?;
+    let begun: Begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
+    // Where the start cut it, since the project can have another clone by now.
+    let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
+    let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
+    if begun.cut.is_some() {
+        let none_left = timeout(state.grace, end_leftover_git(&worktree)).await;
+        // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
+        // folder was there when the start stored its cut, so this one holds no work. One that git
+        // still knows is left to git: without its `.git` file, git would keep the record for good.
+        if none_left == Ok(true)
+            && worktree.exists()
+            && !is_worktree(&worktree).await
+            && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
+        {
+            eprintln!("could not delete {}: {e}", worktree.display());
+        }
+    }
+    take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
     Ok(())
 }

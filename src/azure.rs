@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::de::DeserializeOwned;
@@ -9,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::poll::StartWrites;
-use crate::projects::run_with_input;
+use crate::projects::{run_tracker, run_with_input};
 use crate::runs::clip;
 use crate::stages::Stage;
 use crate::tracker_writes;
 use crate::work_items::{
-    Action, Category, ClosedPullRequest, Comment, Discussion, Facts, Format, ItemComment,
-    OpenPullRequest, Owner, Place, READY_FOR_AGENT, READY_FOR_HUMAN, Thread, WorkItem, derive,
-    derive_shown, is_hidden,
+    Action, Category, Comment, Discussion, Facts, Format, ItemComment, LinkedPullRequest, Owner,
+    Place, PullRequestStatus, READY_FOR_AGENT, READY_FOR_HUMAN, Related, RelatedItem, Thread,
+    WorkItem, derive, derive_shown, is_hidden,
 };
 
 #[cfg(test)]
@@ -26,6 +27,8 @@ mod live;
 const PAGE: usize = 5_000;
 /// The most ids that `workItemsBatch` takes.
 const BATCH: usize = 200;
+/// How many related work items of one kind the Overview tab lists.
+const RELATED: usize = 100;
 /// Low, since a server cap under it would end the list early.
 const PULL_REQUESTS: usize = 100;
 /// How often an update starts over because someone else changed the work item.
@@ -182,7 +185,7 @@ impl Repo {
         Ok(threads.filter(|t| !t.thread.comments.is_empty()).collect())
     }
 
-    async fn check(&self) -> Result<(), String> {
+    async fn show(&self) -> Result<Value, String> {
         let args = [
             "repos",
             "show",
@@ -191,19 +194,27 @@ impl Repo {
             "--repository",
             &self.name,
         ];
-        az::<Value>(&self.organization, &args, None).await.map(drop)
+        az(&self.organization, &args, None).await
     }
 
-    /// The thread is closed, so a policy on open comments does not hold the pull request up.
+    /// As the link of a pull request names it.
+    pub async fn id(&self) -> Result<String, String> {
+        let shown = self.show().await?;
+        let id = shown["id"].as_str().map(String::from);
+        id.ok_or_else(|| "unexpected az output: a repo without an id".into())
+    }
+
+    /// The thread is closed, so a policy on open comments does not hold the pull request up. An inner
+    /// error is one of the thread, an outer one comes before it.
     pub async fn post_clip(
         &self,
         pull_request: u64,
         text: &str,
         clip: &Path,
         name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Result<(), String>, String> {
         if !tracker_writes::allow(&format!("the clip on pull request {pull_request}")) {
-            return Ok(());
+            return Ok(Ok(()));
         }
         let url = self.attach(pull_request, clip, name).await?;
         let content = format!("{text}\n\n[{name}]({url})");
@@ -211,9 +222,9 @@ impl Repo {
         let thread = json!({"comments": [comment], "status": "closed"});
         let repository = (&*self.project, &*self.name);
         let body = Some(thread);
-        pull_request_threads::<Value>(&self.organization, repository, pull_request, body)
-            .await
-            .map(drop)
+        let added =
+            pull_request_threads::<Value>(&self.organization, repository, pull_request, body).await;
+        Ok(added.map(drop))
     }
 
     /// Leaves the thread as open as it was. `false` when tracker writes are off.
@@ -243,9 +254,9 @@ impl Repo {
             Err(refused) => refused,
         };
         let default = ["account", "show", "--query", "tenantId", "-o", "tsv"];
-        let default = run_with_input("az", &default, "").await.unwrap_or_default();
+        let default = run_tracker("az", &default, "").await.unwrap_or_default();
         let all = ["account", "list", "--query", "[].tenantId", "-o", "tsv"];
-        let all = run_with_input("az", &all, "").await.unwrap_or_default();
+        let all = run_tracker("az", &all, "").await.unwrap_or_default();
         let mut tried = BTreeSet::from([default.trim()]);
         for tenant in all.lines() {
             if tried.insert(tenant)
@@ -273,7 +284,7 @@ impl Repo {
         if let Some(tenant) = tenant {
             args.extend(["--tenant", tenant]);
         }
-        let token = run_with_input("az", &args, "").await?;
+        let token = run_tracker("az", &args, "").await?;
         let login = format!("header = \"Authorization: Bearer {}\"\n", token.trim());
         let url = format!(
             "{}/{}/_apis/git/repositories/{}/pullRequests/{pull_request}/attachments/{}?api-version=7.1",
@@ -325,7 +336,7 @@ async fn az<T: DeserializeOwned>(
     // Without `--detect false`, `az` can take values from the git remote of the host's folder.
     args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
     let input = body.map(|body| body.to_string()).unwrap_or_default();
-    let out = run_with_input("az", &args, &input).await?;
+    let out = run_tracker("az", &args, &input).await?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
 }
 
@@ -493,7 +504,7 @@ impl Board {
             return Ok(None);
         };
         let open = item.open_pull_request(|id| id == number.to_string());
-        let Some((project, repository)) = open.and_then(|pr| pr.repository.as_ref()) else {
+        let Some((project, repository)) = open.and_then(|pr| pr.ids.as_ref()) else {
             return Ok(None);
         };
         let threads: List<CommentThread> =
@@ -533,6 +544,58 @@ impl Board {
         }
     }
 
+    /// See `Tracker::related`.
+    pub async fn related(&self, item: &WorkItem) -> Result<Vec<Related>, String> {
+        let Place { links, states, .. } = place(item)?;
+        let mut kinds: BTreeMap<_, Vec<&Link>> = BTreeMap::new();
+        for link in links {
+            let known = LINK_TYPES.iter().position(|rel| *rel == link.rel);
+            let order = known.unwrap_or(LINK_TYPES.len());
+            kinds.entry((order, &link.kind)).or_default().push(link);
+        }
+        let first = kinds.values().flat_map(|links| links.iter().take(RELATED));
+        let ids: BTreeSet<i64> = first.filter(|l| l.is_here).map(|l| l.number).collect();
+        let ids: Vec<i64> = ids.into_iter().collect();
+        let mut titles = BTreeMap::new();
+        for ids in ids.chunks(BATCH) {
+            let body = json!({"ids": ids, "fields": TITLE_FIELDS, "errorPolicy": "omit"});
+            // Names no project, since a link can lead to any one of the organization.
+            let mut args = vec!["devops", "invoke", "--area", "wit"];
+            args.extend(["--resource", "workItemsBatch", "--api-version", "7.1"]);
+            let batch: List<Option<Titled>> = az(&self.organization, &args, Some(body)).await?;
+            let read = batch.value.into_iter().flatten();
+            titles.extend(read.map(|titled| (titled.id, titled.fields)));
+        }
+        let related = |link: &Link| {
+            let title = titles.get(&link.number).filter(|_| link.is_here);
+            RelatedItem {
+                number: link.number,
+                url: title.map_or(link.url.clone(), |t| self.url_in(&t.project, link.number)),
+                title: title.map(|t| t.title.clone()),
+                kind: title.map(|t| t.kind.clone()),
+                state: title.map(|t| t.state.clone()),
+                closed: title.is_some_and(|t| t.is_closed(states)),
+            }
+        };
+        let kinds = kinds.into_iter();
+        Ok(kinds
+            .map(|((_, kind), links)| Related {
+                kind: kind.clone(),
+                unread: links.len().saturating_sub(RELATED),
+                items: links.into_iter().take(RELATED).map(related).collect(),
+            })
+            .collect())
+    }
+
+    /// Spelled as the poll does for its own project, so the page knows a work item that it shows.
+    fn url_in(&self, project: &str, number: i64) -> String {
+        let mut board = self.clone();
+        if !project.eq_ignore_ascii_case(&self.project) {
+            board.project = project.into();
+        }
+        board.url_of(number)
+    }
+
     // shortcut: one batch after the other, about two seconds per 200 work items; run them side by
     // side once a scope of thousands polls too slowly.
     async fn read_facts(&self, kept: &[i64], only: Option<i64>) -> Result<Vec<Facts>, String> {
@@ -558,7 +621,7 @@ impl Board {
         let (mine, drafts) = tokio::try_join!(self.ids(&of_me), self.open_pull_requests(&items))?;
         let evidence = Evidence {
             drafts,
-            states: states(kinds.value),
+            states: Arc::new(states(kinds.value)),
             mine: mine.into_iter().collect(),
         };
         let items = items.into_iter();
@@ -597,6 +660,8 @@ impl Board {
 
     fn facts(&self, item: Item, evidence: &Evidence) -> Facts {
         let pull_requests = item.pull_requests();
+        let links = item.relations.iter();
+        let links = links.filter_map(|r| r.link(&self.organization)).collect();
         let labels = item.fields.tags();
         let Item {
             id,
@@ -643,33 +708,24 @@ impl Board {
                 .into_iter()
                 .collect(),
             category,
-            open_pull_requests: pull_requests
-                .iter()
-                .filter_map(|(repository, id)| {
-                    Some(OpenPullRequest {
-                        is_draft: *evidence.drafts.get(id)?,
-                        handle: id.to_string(),
-                        repository: Some(repository.clone()),
-                    })
-                })
-                .collect(),
-            closed_pull_requests: pull_requests
-                .iter()
-                .filter(|(_, id)| !evidence.drafts.contains_key(id))
-                .map(|(_, id)| ClosedPullRequest {
-                    handle: id.to_string(),
-                    merged: None,
-                })
-                .collect(),
             pull_requests: pull_requests
-                .iter()
+                .into_iter()
                 .map(|((project, name), id)| {
                     let repo = Repo {
                         organization: self.organization.clone(),
                         project: project.clone(),
                         name: name.clone(),
                     };
-                    format!("{}/pullrequest/{id}", repo.url())
+                    LinkedPullRequest {
+                        url: format!("{}/pullrequest/{id}", repo.url()),
+                        handle: id.to_string(),
+                        ids: Some((project, name)),
+                        status: match evidence.drafts.get(&id) {
+                            Some(true) => PullRequestStatus::Draft,
+                            Some(false) => PullRequestStatus::Published,
+                            None => PullRequestStatus::Closed { merged: None },
+                        },
+                    }
                 })
                 .collect(),
             place: Some(Place {
@@ -678,6 +734,8 @@ impl Board {
                 category,
                 first_in_progress: first(Category::InProgress),
                 first_proposed: first(Category::Proposed),
+                links,
+                states: evidence.states.clone(),
             }),
             kind: fields.kind,
         }
@@ -737,11 +795,17 @@ fn hides(item: &WorkItem) -> bool {
     place.is_some_and(|at| is_hidden(&item.labels, at.category))
 }
 
-fn still_fits(item: &WorkItem, action: Action) -> Option<()> {
-    (!hides(item) && item.target_of(action).is_some()).then_some(())
+fn still_fits(
+    item: &WorkItem,
+    action: Action,
+    own: impl Fn(&WorkItem) -> Option<WorkItem>,
+) -> Option<()> {
+    (!hides(item) && own(item)?.target_of(action).is_some()).then_some(())
 }
 
-/// Each write answers `false` when tracker writes are off, so nothing was written.
+/// Each write answers `false` when tracker writes are off, so nothing was written. `own` gives a work
+/// item as the project counts it, since `patch` reads it again with the pull requests of every
+/// project. `None` is one that another project holds.
 impl Board {
     /// The claim and the state go in one update, so a rule that blocks the move leaves nothing to
     /// undo. The ready tags take a second one: only this CLI command knows who the dev is, and it
@@ -751,6 +815,7 @@ impl Board {
         item: &WorkItem,
         first: Stage,
         written: &mut StartWrites,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<(), String> {
         let mut item = item.clone();
         let moved = start_move(&item, first)?;
@@ -785,7 +850,7 @@ impl Board {
         written.untagged = ready_tags;
         if !written.untagged.is_empty() {
             let untag = |item: &WorkItem| {
-                let fits = !hides(item) && item.can_start(first);
+                let fits = !hides(item) && own(item)?.can_start(first);
                 fits.then(|| vec![without_ready_tags(item)])
             };
             if !self.patch(item, untag).await? {
@@ -850,7 +915,12 @@ impl Board {
         }
     }
 
-    pub async fn make_move(&self, item: &WorkItem, action: Action) -> Result<bool, String> {
+    pub async fn make_move(
+        &self,
+        item: &WorkItem,
+        action: Action,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
+    ) -> Result<bool, String> {
         match action {
             Action::Publish | Action::Unpublish => {
                 let publishes = matches!(action, Action::Publish);
@@ -863,11 +933,17 @@ impl Board {
                 }
                 Ok(true)
             }
-            Action::ReadyForAgent => self.set_triage_tag(item, action, READY_FOR_AGENT).await,
-            Action::ReadyForHuman => self.set_triage_tag(item, action, READY_FOR_HUMAN).await,
+            Action::ReadyForAgent => {
+                self.set_triage_tag(item, action, READY_FOR_AGENT, own)
+                    .await
+            }
+            Action::ReadyForHuman => {
+                self.set_triage_tag(item, action, READY_FOR_HUMAN, own)
+                    .await
+            }
             Action::New => {
                 let untag = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![without_ready_tags(item)])
                 };
                 self.patch(item.clone(), untag).await
@@ -876,7 +952,7 @@ impl Board {
                 let state = place(item)?.first_proposed.as_ref();
                 let state = first_state(state, item, "Proposed")?;
                 let send_back = |item: &WorkItem| {
-                    still_fits(item, action)?;
+                    still_fits(item, action, &own)?;
                     Some(vec![set("System.State", state)])
                 };
                 self.patch(item.clone(), send_back).await
@@ -889,9 +965,10 @@ impl Board {
         item: &WorkItem,
         action: Action,
         tag: &str,
+        own: impl Fn(&WorkItem) -> Option<WorkItem>,
     ) -> Result<bool, String> {
         let retag = |item: &WorkItem| {
-            still_fits(item, action)?;
+            still_fits(item, action, &own)?;
             let mut tags = tags_without(item, &item.triage_tags_besides(tag));
             if !item.has_label(tag) {
                 tags.push(tag);
@@ -956,10 +1033,12 @@ impl Board {
     }
 }
 
-/// Two read calls, one against the tracker scope and one against the repo, as a warning to show.
-pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
+/// Two read calls, one against the tracker scope and one against the repo, as a warning to show. Also
+/// the id of the repo, as in `Repo::id`.
+pub async fn auth_check(board: &Board, repo: &Repo) -> (Option<String>, Option<String>) {
     let scope = board.in_scope(&[]);
-    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.check());
+    let (tracker, repo_read) = tokio::join!(board.page(&scope, 0, 1), repo.show());
+    let repo_id = (repo_read.as_ref().ok()).and_then(|shown| shown["id"].as_str().map(Into::into));
     let tracker = tracker
         .err()
         .map(|e| format!("Auth check failed for the tracker scope: {e}"));
@@ -967,18 +1046,21 @@ pub async fn auth_check(board: &Board, repo: &Repo) -> Option<String> {
         .err()
         .map(|e| format!("Auth check failed for the repo {}: {e}", repo.name));
     let failures: Vec<String> = tracker.into_iter().chain(repo_read).collect();
-    (!failures.is_empty()).then(|| failures.join(" "))
+    let warning = (!failures.is_empty()).then(|| failures.join(" "));
+    (warning, repo_id)
 }
 
 /// What a poll knows besides the work items themselves.
 struct Evidence {
-    states: BTreeMap<String, Vec<KindState>>,
+    states: Arc<States>,
     mine: BTreeSet<i64>,
     drafts: BTreeMap<i64, bool>,
 }
 
 /// By kind, in the order of the process.
-fn states(kinds: Vec<Kind>) -> BTreeMap<String, Vec<KindState>> {
+pub type States = BTreeMap<String, Vec<KindState>>;
+
+fn states(kinds: Vec<Kind>) -> States {
     kinds.into_iter().map(|k| (k.name, k.states)).collect()
 }
 
@@ -1004,8 +1086,8 @@ struct Kind {
     states: Vec<KindState>,
 }
 
-#[derive(Deserialize)]
-struct KindState {
+#[derive(Deserialize, PartialEq, Debug)]
+pub struct KindState {
     name: String,
     category: Category,
 }
@@ -1048,6 +1130,91 @@ impl Item {
 struct Relation {
     rel: String,
     url: String,
+    #[serde(default)]
+    attributes: Value,
+}
+
+impl Relation {
+    /// `None` leads to something else than a work item.
+    fn link(&self, organization: &str) -> Option<Link> {
+        if ["ArtifactLink", "AttachedFile", "Hyperlink"].contains(&&*self.rel) {
+            return None;
+        }
+        let (at, path) = organization_and_path(&self.url)?;
+        let name = self.attributes["name"].as_str();
+        Some(Link {
+            rel: self.rel.clone(),
+            kind: name.unwrap_or(&self.rel).into(),
+            number: path.last()?.parse().ok()?,
+            is_here: at.eq_ignore_ascii_case(organization),
+            url: self
+                .url
+                .replace("/_apis/wit/workItems/", "/_workitems/edit/"),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Link {
+    rel: String,
+    /// The tracker's name for `rel`.
+    kind: String,
+    number: i64,
+    /// Of its page, with the id of its project.
+    url: String,
+    /// In the organization of the board. The numbers of another one mean other work items.
+    is_here: bool,
+}
+
+/// The order of the kinds in the Overview tab. Any other comes after them.
+const LINK_TYPES: [&str; 7] = [
+    "System.LinkTypes.Hierarchy-Reverse",
+    "System.LinkTypes.Hierarchy-Forward",
+    "System.LinkTypes.Related",
+    "System.LinkTypes.Dependency-Reverse",
+    "System.LinkTypes.Dependency-Forward",
+    "System.LinkTypes.Duplicate-Forward",
+    "System.LinkTypes.Duplicate-Reverse",
+];
+
+const TITLE_FIELDS: [&str; 5] = [
+    "System.TeamProject",
+    "System.WorkItemType",
+    "System.Title",
+    "System.State",
+    "Microsoft.VSTS.Common.ClosedDate",
+];
+
+#[derive(Deserialize)]
+struct Titled {
+    id: i64,
+    fields: Title,
+}
+
+#[derive(Deserialize)]
+struct Title {
+    #[serde(rename = "System.TeamProject")]
+    project: String,
+    #[serde(rename = "System.WorkItemType")]
+    kind: String,
+    #[serde(rename = "System.Title")]
+    title: String,
+    #[serde(rename = "System.State")]
+    state: String,
+    #[serde(rename = "Microsoft.VSTS.Common.ClosedDate")]
+    closed: Option<String>,
+}
+
+impl Title {
+    /// `states` are those of the board's project. For a kind or state of another process only the date
+    /// tells, and a removed work item has none, so it counts as open.
+    fn is_closed(&self, states: &States) -> bool {
+        let mut states = states.get(&self.kind).into_iter().flatten();
+        match states.find(|s| s.name == self.state) {
+            Some(state) => matches!(state.category, Category::Completed | Category::Removed),
+            None => self.closed.is_some(),
+        }
+    }
 }
 
 const DESCRIPTION: &str = "System.Description";
@@ -1262,7 +1429,7 @@ mod tests {
             {"name": "Task", "states": [{"name": "Idea", "category": "Completed"}]},
         ]);
         let evidence = Evidence {
-            states: states(serde_json::from_value(kinds).unwrap()),
+            states: Arc::new(states(serde_json::from_value(kinds).unwrap())),
             mine: (assignee == Some("me")).then_some(7).into_iter().collect(),
             drafts: BTreeMap::from([(1, true), (2, false)]),
         };

@@ -11,6 +11,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import {
 	choose,
+	gadgets,
 	item,
 	pausedNotice,
 	pollBrings,
@@ -20,6 +21,7 @@ import {
 } from "./fixtures";
 import {
 	type NoticeEntry,
+	navigate,
 	type Poll,
 	type Run,
 	useFarm,
@@ -60,6 +62,7 @@ function show(
 		runs: run ? { "7": [run, ...older] } : {},
 		worktrees: {},
 		removalBlockers: [],
+		reading: false,
 	};
 	history.replaceState(null, "", path);
 	useFarm.setState({
@@ -72,6 +75,7 @@ function show(
 			farmhands: { limit: 12, busy: [] },
 		},
 		inbox: [],
+		feedbackDrafts: {},
 	});
 	render(<App reconnect={() => {}} />);
 }
@@ -82,9 +86,14 @@ const openTranscriptTab = () =>
 	fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
 
 let loaded: (url: string, init?: RequestInit) => Response | Promise<Response>;
+let related: () => Response | Promise<Response>;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
-	loaded(url, init),
+	url.endsWith("/related") ? related() : loaded(url, init),
 );
+const transcriptReads = () =>
+	fetchMock.mock.calls
+		.map(([url]) => url)
+		.filter((url) => url.endsWith("/transcript"));
 const transcriptOf = (
 	events: LoggedEvent[],
 	lastEventAt = Date.now(),
@@ -103,6 +112,7 @@ beforeEach(() => {
 	// jsdom lays nothing out, and a virtual list with no height renders no row.
 	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
 	vi.stubGlobal("fetch", fetchMock);
+	related = () => Response.json([]);
 	transcriptOf([start]);
 });
 
@@ -230,6 +240,13 @@ test("an HTML description is sanitized but not read as Markdown", () => {
 	expect(content.querySelector("img, script, strong")).toBeNull();
 	expect(within(content).getByRole("link")).toHaveAttribute("href", url);
 	expect(pane()).toHaveTextContent("#7 · Bug · owner nobody");
+});
+
+test("a description too deep to parse says so and leaves the page standing", () => {
+	show(item({ body: `${">".repeat(10_000)} deep` }));
+	expect(
+		within(pane()).getByText("The factory could not read this description."),
+	).toBeVisible();
 });
 
 test("Refresh asks for one reread and shows why one failed", async () => {
@@ -480,7 +497,7 @@ test("a work item with no run says so in the Transcript tab", () => {
 	expect(
 		screen.getByText("No agent has worked on this item yet."),
 	).toBeVisible();
-	expect(fetchMock).not.toHaveBeenCalled();
+	expect(transcriptReads()).toEqual([]);
 });
 
 test("arrow keys move between the tabs", async () => {
@@ -732,6 +749,19 @@ test("Delete transcripts names the runs and megabytes first, and the pane then s
 	expect(headers[0]).not.toHaveTextContent("last event");
 });
 
+test("the pane keeps the focus when its item goes to somebody else under the open confirm", async () => {
+	const done = item({ state: "done" });
+	show(done, { run: { ...running, state: "finished" } });
+	openTranscriptTab();
+	fireEvent.click(deleteTranscripts());
+	const confirm = await confirmDelete();
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	pollBrings({ workItems: [{ ...done, owner: "other" }] });
+	await waitFor(() => expect(confirm).not.toBeInTheDocument());
+	await act(async () => {});
+	expect(pane()).toContainElement(focused());
+});
+
 const checked: Run = {
 	...running,
 	state: "finished",
@@ -980,10 +1010,7 @@ test("a stage with several agents shows the one that is picked, also after a Res
 	openTranscriptTab();
 	const shows = (agent: number) =>
 		waitFor(() =>
-			expect(fetchMock).toHaveBeenLastCalledWith(
-				`/api/agents/${agent}/transcript`,
-				undefined,
-			),
+			expect(transcriptReads().at(-1)).toBe(`/api/agents/${agent}/transcript`),
 		);
 	const picked = () =>
 		within(screen.getByRole("group", { name: "Reviewers" }))
@@ -1054,6 +1081,22 @@ test("Start work asks for the run settings first, and Escape leaves the pane ope
 	expect(posted()).toEqual([]);
 });
 
+test("the pane gets the focus back from a Start work dialog whose item is gone", async () => {
+	show(item({ state: "working", owner: "mine" }));
+	const start = screen.getByRole("button", { name: "Start work" });
+	act(() => start.focus());
+	fireEvent.click(start);
+	const ask = screen.getByRole("dialog", { name: "Start work on #7" });
+	await waitFor(() => expect(ask).toContainElement(focused()));
+	pollBrings({ workItems: [] });
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	expect(ask).not.toBeInTheDocument();
+	await act(async () => {});
+	expect(screen.getByRole("dialog", { name: "#7" })).toContainElement(
+		focused(),
+	);
+});
+
 test("a Working item with no agent offers Start work, and a failed start shows why", async () => {
 	const idle = item({ state: "working", owner: "mine" });
 	let answer = (_: Response) => {};
@@ -1077,6 +1120,92 @@ test("a Working item with no agent offers Start work, and a failed start shows w
 	pollBrings({ workItems: [idle] });
 	expect(screen.getByRole("alert")).toHaveTextContent("gh: HTTP 502");
 	expect(start()).toBeEnabled();
+});
+
+test("a start that fails after the pane is closed shows its error on the farm", async () => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	show(item({ state: "working", owner: "mine" }));
+	fireEvent.click(screen.getByRole("button", { name: "Start work" }));
+	fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	expect(screen.queryByRole("dialog")).toBeNull();
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		"Start work failed. #7: gh: HTTP 502",
+	);
+});
+
+test.each([
+	["Start work", "working"],
+	["Move", "ready-for-agent"],
+	["Plant", "ready-for-agent"],
+] as const)("a failed %s shows only in its project", async (what, state) => {
+	let answer = (_: Response) => {};
+	loaded = () => new Promise((resolve) => (answer = resolve));
+	const seven = item({ state, owner: "mine" });
+	show(seven, what === "Plant" ? { path: "/projects/1" } : {});
+	useFarm.setState(({ farm }) => {
+		const polls = { ...farm.polls, "2": farm.polls["1"] };
+		return { farm: { ...farm, projects: [widgets, gadgets], polls } };
+	});
+	const press = (name: string | RegExp) =>
+		fireEvent.click(screen.getAllByRole("button", { name })[0]);
+	if (what === "Move") {
+		fireEvent.click(screen.getByRole("button", { name: "Move to… #7" }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: "New" }));
+	} else {
+		if (what === "Plant") press("Seed bag · 1");
+		press(what === "Plant" ? /^Plant.* #7$/ : what);
+		press("Start run");
+	}
+	act(() => navigate("/projects/2/work-items/7"));
+	await act(async () =>
+		answer(Response.json({ error: "gh: HTTP 502" }, { status: 502 })),
+	);
+	expect(screen.queryByRole("alert")).toBeNull();
+	act(() => navigate("/projects/2"));
+	expect(screen.queryByRole("alert")).toBeNull();
+	act(() => navigate("/projects/1"));
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		`${what} failed. #7: gh: HTTP 502`,
+	);
+});
+
+test.each([
+	["Start work", "working"],
+	["Plant", "ready-for-agent"],
+	["Move", "ready-for-agent"],
+] as const)("a new run ends the error of a start: %s", async (what, state) => {
+	loaded = () => Promise.reject(new Error("The factory has ended"));
+	const earlier: Run = { ...running, state: "finished" };
+	const plant = what === "Plant";
+	show(item({ state, owner: "mine" }), {
+		run: earlier,
+		path: plant ? "/projects/1" : undefined,
+	});
+	const press = (name: string | RegExp) =>
+		fireEvent.click(screen.getAllByRole("button", { name })[0]);
+	if (what === "Move") {
+		press("Move to… #7");
+		fireEvent.click(await screen.findByRole("menuitem", { name: "New" }));
+	} else {
+		if (plant) press("Seed bag · 1");
+		press(plant ? /^Plant.* #7$/ : what);
+		press("Start run");
+	}
+	const says = `${what} failed. #7: Could not reach the factory.`;
+	expect(await screen.findByText(says)).toBeVisible();
+	pollBrings({ runs: { "7": [{ ...earlier, lastEventAt: 9 }] } });
+	expect(screen.getByText(says)).toBeVisible();
+
+	const taken: Run = { ...running, id: earlier.id + 1 };
+	pollBrings({ runs: { "7": [taken, earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
+	pollBrings({ runs: { "7": [earlier] } });
+	expect(screen.queryAllByText(says)).toHaveLength(what === "Move" ? 1 : 0);
 });
 
 test.each([
@@ -1158,7 +1287,14 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 	useFarm.setState({
 		farm: {
 			...useFarm.getState().farm,
-			projects: [{ ...widgets, instructionFiles: ["AGENTS.md"] }],
+			projects: [
+				{
+					...widgets,
+					instructionFiles: ["AGENTS.md"],
+					workingDirectories: ["apps/web", "apps/api"],
+					defaultWorkingDirectory: "apps/web",
+				},
+			],
 		},
 	});
 	const button = fixButton();
@@ -1183,6 +1319,10 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 	expect(
 		inFix().getByRole("checkbox", { name: "AGENTS.md" }),
 	).not.toBeChecked();
+	expect(inFix().getByRole("combobox", { name: "Start in" })).toHaveTextContent(
+		"apps/web",
+	);
+	fireEvent.click(inFix().getByRole("checkbox", { name: "Add apps/api" }));
 
 	const fix = inFix().getByRole("button", { name: "Fix" });
 	expect(fix).toHaveAttribute("aria-disabled", "true");
@@ -1203,7 +1343,12 @@ test("the Fix dialog lists findings and threads, and sends the picked ones", asy
 		instruction: "Close it at the end.",
 		details: true,
 	};
-	const settings = { ...runSettings, reviewerCount: 1 };
+	const settings = {
+		...runSettings,
+		reviewerCount: 1,
+		startDirectory: "apps/web",
+		addedDirectories: ["apps/api"],
+	};
 	expect(posted()).toEqual([
 		[REWORK, { settings, rows: [picked], instructions: "" }],
 	]);
@@ -1497,6 +1642,151 @@ test("the keyboard reaches the Threads tab from the other three", async () => {
 	await press("ArrowLeft", "Inbox (0)");
 });
 
+const relatedItem = (number: number, changes: object = {}) => ({
+	number,
+	url: `https://github.com/acme/widgets/issues/${number}`,
+	title: `Title ${number}`,
+	kind: null,
+	state: "open",
+	closed: false,
+	...changes,
+});
+const relatedReads = () =>
+	fetchMock.mock.calls.filter(([url]) => url.endsWith("/related"));
+const overviewPanel = () => screen.getByRole("tabpanel", { name: "Overview" });
+const relatedSection = () => screen.findByRole("region", { name: "Related" });
+
+test("the Overview lists the related work items by kind, above the description", async () => {
+	related = () =>
+		Response.json([
+			{
+				kind: "Parent",
+				items: [relatedItem(3, { kind: "Epic", title: "<b>Farm</b>" })],
+				unread: 0,
+			},
+			{
+				kind: "Sub-issues",
+				items: [
+					relatedItem(8),
+					relatedItem(9, { state: "done", closed: true }),
+				],
+				unread: 249,
+			},
+			{
+				kind: "Remote Related",
+				items: [relatedItem(12, { title: null, state: null })],
+				unread: 1,
+			},
+		]);
+	show(item({ body: "Say goodbye." }));
+
+	const section = await relatedSection();
+
+	const inSection = within(section);
+	expect(
+		inSection.getAllByRole("heading").map((heading) => heading.textContent),
+	).toEqual([
+		"Related",
+		"Parent · 1",
+		"Sub-issues · 251",
+		"Remote Related · 2",
+	]);
+	const [parent, open, closed, untitled] = inSection.getAllByRole("listitem");
+	expect(parent).toHaveTextContent("#3 · Epic");
+	expect(parent).toHaveTextContent("<b>Farm</b>");
+	expect(open).toHaveTextContent("#8");
+	expect(within(open).getByText("open")).not.toHaveClass("passed");
+	expect(within(open).getByText("Title 8").tagName).not.toBe("S");
+	expect(within(closed).getByText("done")).toHaveClass("passed");
+	expect(within(closed).getByText("Title 9").tagName).toBe("S");
+	expect(untitled).toHaveTextContent("#12");
+	expect(
+		within(untitled).getByRole("link", { name: "Open it in the tracker" }),
+	).toHaveAttribute("href", relatedItem(12).url);
+	expect(section).toHaveTextContent("249 more are in the tracker only.");
+	expect(section).toHaveTextContent("1 more is in the tracker only.");
+	const description = within(overviewPanel()).getByText("Say goodbye.");
+	expect(section.compareDocumentPosition(description)).toBe(
+		Node.DOCUMENT_POSITION_FOLLOWING,
+	);
+});
+
+test("the Overview reads the related work items when it opens, and never with a poll", async () => {
+	fetchMock.mockClear();
+	let answer: (response: Response) => void = () => {};
+	related = () => new Promise((resolve) => (answer = resolve));
+	show(item({ body: "Say goodbye." }));
+
+	expect(relatedReads()).toEqual([
+		["/api/projects/1/work-items/7/related", undefined],
+	]);
+	expect(within(overviewPanel()).getByRole("status")).toHaveTextContent(
+		"Reading the related work items…",
+	);
+	expect(overviewPanel()).toHaveTextContent("Say goodbye.");
+	await act(async () => answer(Response.json([])));
+	expect(within(overviewPanel()).queryByRole("status")).toBeNull();
+	expect(screen.queryByRole("region", { name: "Related" })).toBeNull();
+
+	pollBrings({ workItems: [item({ body: "New" })] });
+	expect(relatedReads()).toHaveLength(1);
+	openTranscriptTab();
+	fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+	expect(relatedReads()).toHaveLength(2);
+});
+
+test("a failed read of the related work items leaves the description, and Refresh reads them again", async () => {
+	related = () => Response.json({ error: "gh: HTTP 502" }, { status: 502 });
+	show(item({ body: "Say goodbye." }));
+	expect(await relatedSection()).toHaveTextContent(
+		"Could not read the related work items. gh: HTTP 502",
+	);
+	expect(overviewPanel()).toHaveTextContent("Say goodbye.");
+
+	related = () =>
+		Response.json([{ kind: "Parent", items: [relatedItem(3)], unread: 0 }]);
+	fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+	expect(await screen.findByText("Title 3")).toBeVisible();
+	expect(within(overviewPanel()).queryByRole("alert")).toBeNull();
+});
+
+test("a related work item opens in the pane when the project shows it, else on the tracker", async () => {
+	// Number 8 of another repository is another work item than the one that the project shows.
+	const elsewhere = "https://github.com/acme/gadgets/issues/8";
+	related = () =>
+		Response.json([
+			{
+				kind: "Blocking",
+				items: [
+					relatedItem(8),
+					relatedItem(8, { url: elsewhere, title: "Elsewhere" }),
+				],
+				unread: 0,
+			},
+		]);
+	show(item());
+	pollBrings({
+		workItems: [item(), item({ number: 8, title: "Add a greeting" })],
+	});
+
+	const link = await screen.findByRole("link", { name: "Elsewhere" });
+	expect(link).toHaveAttribute("href", elsewhere);
+	expect(link).toHaveAttribute("target", "_blank");
+	expect(link).toHaveAttribute("rel", "noopener");
+
+	related = () => Response.json([]);
+	fireEvent.click(screen.getByRole("button", { name: "Title 8" }));
+
+	expect(location.pathname).toBe("/projects/1/work-items/8");
+	const opened = screen.getByRole("dialog", { name: "Add a greeting" });
+	await waitFor(() => expect(opened).toContainElement(focused()));
+	history.back();
+	await waitFor(() =>
+		expect(location.pathname).toBe("/projects/1/work-items/7"),
+	);
+});
+
 test("a running run offers Pause and Stop", async () => {
 	show(item(), { run: running });
 	openTranscriptTab();
@@ -1511,6 +1801,18 @@ test("a running run offers Pause and Stop", async () => {
 		["/api/runs/3/pause", {}],
 		["/api/runs/3/stop", {}],
 	]);
+});
+
+test("a double click on Resume does not press the Pause that takes its place", async () => {
+	show(item(), { run: pausedByDev });
+	openTranscriptTab();
+	const bar = within(screen.getByRole("group", { name: "Run" }));
+	fireEvent.click(bar.getByRole("button", { name: "Resume" }), { detail: 1 });
+	await act(async () => {});
+	becomes("running");
+	fireEvent.click(bar.getByRole("button", { name: "Pause" }), { detail: 2 });
+	await act(async () => {});
+	expect(posted()).toEqual([["/api/runs/3/retry", {}]]);
 });
 
 test("a run the dev paused offers Resume, and one that failed offers Retry stage", () => {
@@ -1676,6 +1978,34 @@ test("the feedback box sends to the latest run, or interrupts its agent", async 
 		["/api/runs/3/feedback", { text: "Use S3.", now: false }],
 		["/api/runs/3/feedback", { text: "Skip the docs.", now: true }],
 	]);
+});
+
+test("typed feedback outlives the pane, for its own run only, until it is sent", async () => {
+	show(item(), { run: running });
+	pollBrings({
+		workItems: [item(), item({ number: 8, title: "Add a greeting" })],
+		runs: { "7": [running], "8": [{ ...running, id: 4 }] },
+	});
+	const close = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	const open = (number: number) => {
+		act(() => navigate(`/projects/1/work-items/${number}`));
+		openTranscriptTab();
+	};
+	openTranscriptTab();
+	type("Use S3.");
+	close();
+	expect(screen.queryByRole("dialog")).toBeNull();
+	open(8);
+	expect(feedbackBox()).toHaveValue("");
+	open(7);
+	expect(feedbackBox()).toHaveValue("Use S3.");
+
+	fireEvent.submit(feedbackBox());
+	close();
+	await act(async () => {});
+	open(7);
+	expect(feedbackBox()).toHaveValue("");
 });
 
 test("refused feedback says why and stays in the box", async () => {

@@ -101,6 +101,22 @@ async fn a_poll_finds_my_work_items_the_linked_draft_and_markdown() {
 
 #[tokio::test]
 #[ignore = "live"]
+async fn a_linked_work_item_lists_its_related_ones_by_title() {
+    let Some(board) = board() else { return };
+    let is_linked =
+        |item: &WorkItem| place(item).is_ok_and(|at| at.links.iter().any(|link| link.is_here));
+    let Some(item) = work_items(&board).await.into_iter().find(is_linked) else {
+        return skipped("no work item of the scratch project links to another one");
+    };
+
+    let related = board.related(&item).await.unwrap();
+
+    let mut items = related.iter().flat_map(|kind| &kind.items);
+    assert!(items.any(|item| item.title.is_some() && item.state.is_some()));
+}
+
+#[tokio::test]
+#[ignore = "live"]
 async fn a_query_knows_the_current_iteration() {
     let Some(mut board) = board() else { return };
     board.scope.iteration = Iteration::Current;
@@ -116,8 +132,8 @@ async fn the_auth_check_passes_and_names_a_missing_repo() {
         project: board.project.clone(),
         name: name.into(),
     };
-    assert_eq!(auth_check(&board, &repo(&board.project)).await, None);
-    let warning = auth_check(&board, &repo(MARK)).await.unwrap();
+    assert_eq!(auth_check(&board, &repo(&board.project)).await.0, None);
+    let warning = auth_check(&board, &repo(MARK)).await.0.unwrap();
     assert!(warning.starts_with("Auth check failed for the repo"));
 }
 
@@ -219,7 +235,7 @@ async fn a_run_start_claims_moves_and_untags_and_its_undo_takes_all_of_it_back()
     let case = async {
         let mut written = written.lock().await;
         board
-            .start_writes(&seed, Stage::Verify, &mut written)
+            .start_writes(&seed, Stage::Verify, &mut written, |w| Some(w.clone()))
             .await
             .unwrap();
         let now = now(&board, &seed).await.unwrap();
@@ -250,7 +266,7 @@ async fn a_refused_state_leaves_the_work_item_as_it_was() {
     let case = async {
         let mut written = written.lock().await;
         let started = board
-            .start_writes(&wrong, Stage::Verify, &mut written)
+            .start_writes(&wrong, Stage::Verify, &mut written, |w| Some(w.clone()))
             .await;
         let refused = started.unwrap_err();
         assert!(refused.contains(MARK), "{refused}");
@@ -398,6 +414,22 @@ fn repo_of(board: &Board) -> Repo {
     }
 }
 
+#[tokio::test]
+#[ignore = "live"]
+async fn a_pull_request_link_names_its_repo_by_the_id_that_the_repo_has() {
+    let Some(board) = board() else { return };
+    let items = work_items(&board).await;
+    let drafts = items.iter().flat_map(|item| &item.pull_requests);
+    let mut drafts = drafts.filter(|pr| pr.status == PullRequestStatus::Draft);
+    let Some(draft) = drafts.next() else {
+        return skipped("the scratch project has no linked draft pull request");
+    };
+
+    let id = repo_of(&board).id().await.unwrap();
+
+    assert!(id.eq_ignore_ascii_case(draft.repository()));
+}
+
 async fn invoke(repo: &Repo, draft: &str, resource: &str, more: &[&str]) -> Result<Value, String> {
     let organization = organization_url(&repo.organization);
     let route = [
@@ -506,7 +538,8 @@ async fn a_clip_is_attached_and_linked_from_a_closed_thread() {
     let case = async {
         let number = draft.parse().unwrap();
         let clip = crate::live::clip();
-        repo.post_clip(number, MARK, &clip, &name).await.unwrap();
+        let posted = repo.post_clip(number, MARK, &clip, &name).await;
+        posted.unwrap().unwrap();
         let threads = threads().await.unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0]["status"], "closed");

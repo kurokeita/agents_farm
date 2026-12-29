@@ -12,6 +12,7 @@ import {
 	choose,
 	gadgets,
 	item,
+	jsonPost,
 	pausedNotice,
 	pollBrings,
 	proposedReply,
@@ -137,6 +138,19 @@ test("with no project the add-project dialog is open and holds the four fields",
 	expect(screen.getByRole("combobox", { name: "Tracker" })).toBeVisible();
 });
 
+test("the second click of a double click leaves the dialog that the first one opened open", () => {
+	showProjects("/projects/1", widgets);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const dialog = screen.getByRole("dialog", { name: "Edit project" });
+	const backdrop = document.querySelector(".dialog-backdrop") as HTMLElement;
+	fireEvent.pointerDown(backdrop);
+	fireEvent.click(backdrop, { detail: 2 });
+	expect(dialog).toBeVisible();
+	fireEvent.pointerDown(backdrop);
+	fireEvent.click(backdrop, { detail: 1 });
+	expect(dialog).not.toBeInTheDocument();
+});
+
 test("the add-project dialog keeps what was typed while the stream is down", () => {
 	render(<App reconnect={() => {}} />);
 	fill("Name", "Widgets");
@@ -169,6 +183,29 @@ test("the top bar has one tab per project and the URL picks the open one", () =>
 		"aria-selected",
 		"true",
 	);
+});
+
+test("a project's tab counts the farmhands that work in the project", () => {
+	const gizmos = { ...widgets, id: 3, name: "Gizmos" };
+	showProjects("/projects/1", widgets, gadgets, gizmos);
+	const tabs = () => screen.getAllByRole("tab").map((t) => t.textContent);
+	const work = (...inProjects: number[]) => {
+		const agent = { workItem: 7, waitingOnDev: false, planted: true };
+		const busy = inProjects.map((project, farmhand) => ({
+			...agent,
+			farmhand,
+			project,
+		}));
+		const at = { ...farm(), farmhands: { limit: 12, busy } };
+		act(() => useFarm.setState({ farm: at }));
+	};
+
+	work(1, 2, 1);
+	expect(tabs()).toEqual(["Widgets (2)", "Gadgets (1)", "Gizmos"]);
+	expect(screen.getByRole("tab", { name: "Widgets (2)" })).toBeVisible();
+
+	work(1, 3);
+	expect(tabs()).toEqual(["Widgets (1)", "Gadgets", "Gizmos (1)"]);
 });
 
 test("the plus opens an empty dialog to add a project", () => {
@@ -223,12 +260,111 @@ test("saving posts the project, opens its tab and closes the dialog", async () =
 			branchNameTemplate: "{kind}/{id}-{slug}",
 			environmentVariables: [{ name: "CI", value: "1" }],
 			instructionFiles: ["docs/style.md"],
+			workingDirectories: [],
+			defaultWorkingDirectory: null,
 			browserSkill: "",
 			worktreeSetup: { kind: "script", name: "", arguments: "" },
 			worktreeTeardown: { kind: "script", name: "", arguments: "" },
 		},
 	});
 	expect(location.pathname).toBe("/projects/1");
+});
+
+const isDefault = (place: number) =>
+	screen.getByRole("radio", {
+		name: `Working directory ${place} is the default`,
+	});
+
+test("working directories are picked inside the clone, the first one as the default", async () => {
+	const fetchMock = stubFetch(200, { project: widgets, warning: null });
+	showProjects("/projects/1", widgets);
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	const group = screen.getByRole("group", { name: /^Working directories/ });
+	expect(group).toHaveAccessibleDescription(/\.claude\/settings\.json/);
+	const add = screen.getByRole("button", { name: "Add working directory" });
+	for (const place of [1, 2, 3]) {
+		fireEvent.click(add);
+		expect(isDefault(place)).toBeDisabled();
+	}
+
+	browse("Working directory 1");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	expect(screen.queryByRole("button", { name: "style.md" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 1")).toHaveValue("docs"),
+	);
+	browse("Working directory 2");
+	await screen.findByRole("button", { name: "docs" });
+	expect(screen.queryByRole("button", { name: "Up one folder" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("."),
+	);
+	expect(isDefault(1)).toBeChecked();
+	fireEvent.click(isDefault(2));
+	expect(isDefault(1)).not.toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(sentTo(fetchMock, "/api/projects/1").body).toMatchObject({
+		workingDirectories: ["docs", "."],
+		defaultWorkingDirectory: ".",
+	});
+});
+
+test("the default follows its row to another folder, and goes to the first one left", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", {
+		...widgets,
+		workingDirectories: ["apps/api", "apps/web"],
+		defaultWorkingDirectory: "apps/web",
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+	expect(isDefault(2)).toBeChecked();
+
+	browse("Working directory 2");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("docs"),
+	);
+	expect(isDefault(2)).toBeChecked();
+
+	fireEvent.click(
+		screen.getByRole("button", { name: "Remove working directory 2" }),
+	);
+	expect(isDefault(1)).toBeChecked();
+});
+
+test("a corrected duplicate of the default leaves the default where it is", async () => {
+	stubFetch(200, {});
+	showProjects("/projects/1", {
+		...widgets,
+		workingDirectories: ["docs", "apps/web"],
+		defaultWorkingDirectory: "docs",
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+
+	browse("Working directory 2");
+	fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+	await screen.findByText("/work/widgets/docs");
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("docs"),
+	);
+	expect.soft(isDefault(1)).toBeChecked();
+	expect.soft(isDefault(2)).not.toBeChecked();
+
+	browse("Working directory 2");
+	await screen.findByRole("button", { name: "docs" });
+	fireEvent.click(screen.getByRole("button", { name: "Choose this folder" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Working directory 2")).toHaveValue("."),
+	);
+	expect(isDefault(1)).toBeChecked();
 });
 
 test("a project's browser skill is optional, and the dialog says what it must do", async () => {
@@ -603,6 +739,7 @@ const blockRemoval = (...removalBlockers: string[]) =>
 				runs: {},
 				worktrees: {},
 				removalBlockers,
+				reading: false,
 			};
 			return { farm: { ...s.farm, polls: { "1": poll } } };
 		}),
@@ -822,6 +959,7 @@ function polled(
 					runs: {},
 					worktrees: {},
 					removalBlockers: [],
+					reading: false,
 				},
 			},
 		},
@@ -834,6 +972,71 @@ function toolbarButton(name: string) {
 	const toolbar = document.querySelector<HTMLElement>(".toolbar");
 	return within(toolbar as HTMLElement).getByRole("button", { name });
 }
+
+const refreshButton = () =>
+	screen.getByRole("button", { name: "Refresh project" });
+
+test("Refresh in the top bar asks for one poll, and none while a poll reads", () => {
+	const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+	vi.stubGlobal("fetch", fetchMock);
+	polled([]);
+	refreshButton().focus();
+
+	fireEvent.click(refreshButton(), { detail: 1 });
+	fireEvent.click(refreshButton(), { detail: 2 });
+	expect(fetchMock.mock.calls).toEqual([["/api/projects/1/poll", jsonPost]]);
+
+	pollBrings({ reading: true });
+	expect(refreshButton()).toHaveAttribute("aria-disabled", "true");
+	expect(refreshButton()).toHaveFocus();
+	fireEvent.click(refreshButton());
+	expect(fetchMock).toHaveBeenCalledOnce();
+
+	pollBrings({ reading: false });
+	expect(refreshButton()).not.toHaveAttribute("aria-disabled", "true");
+	fireEvent.click(refreshButton());
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test("Refresh in the top bar shows why its poll failed until a poll succeeds", async () => {
+	stubFetch(502, { error: "connection refused" });
+	polled([]);
+
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("connection refused");
+	expect(error).toHaveRole("alert");
+	pollBrings({ status: "failed" });
+	expect(error).toBeVisible();
+
+	pollBrings({ status: "ok" });
+	expect(error).not.toBeInTheDocument();
+});
+
+test("a Refresh error that came after a good poll goes at the next good poll", async () => {
+	stubFetch(409, { error: "the project is being removed" });
+	polled([]);
+
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("the project is being removed");
+	pollBrings({ reading: true });
+	expect(error).toBeVisible();
+
+	pollBrings({ reading: false });
+	expect(error).not.toBeInTheDocument();
+});
+
+test("the error of a Refresh does not show at another project", async () => {
+	stubFetch(502, { error: "connection refused" });
+	polled([]);
+	fireEvent.click(refreshButton());
+	const error = await screen.findByText("connection refused");
+
+	const projects = [widgets, gadgets];
+	act(() => useFarm.setState({ farm: { ...farm(), projects } }));
+	fireEvent.click(screen.getByRole("tab", { name: "Gadgets" }));
+
+	expect(error).not.toBeInTheDocument();
+});
 
 test("the rest bed's sign counts the farmhands that are free across every farm", () => {
 	const agent = { workItem: 7, waitingOnDev: false, planted: true };
@@ -898,6 +1101,7 @@ test.each([
 		runs: {},
 		worktrees: {},
 		removalBlockers: [],
+		reading: false,
 	};
 	act(() =>
 		useFarm.setState({
@@ -1008,9 +1212,71 @@ test("the run settings start from the factory's defaults and send what the dev c
 				judging: { model: "haiku", effort: null },
 				doing: { model: "opus", effort: "max" },
 				instructionFiles: ["docs/style.md"],
+				startDirectory: null,
+				addedDirectories: [],
 			},
 		),
 	);
+});
+
+const monorepo: Project = {
+	...widgets,
+	workingDirectories: [".", "apps/api", "apps/web"],
+	defaultWorkingDirectory: "apps/api",
+};
+
+test.each([
+	["needs-info", "Plant for triage #4", "triage"],
+	["ready-for-agent", "Plant and start work #4", "work"],
+] as const)(
+	"a run of a %s seed starts in a working directory and can add the others",
+	async (state, plant, command) => {
+		const fetchMock = stubFetch(200, { run: 1 });
+		const bag = openSeedBag(workItem(4, state));
+		act(() => useFarm.setState({ farm: { ...farm(), projects: [monorepo] } }));
+		fireEvent.click(bag.getByRole("button", { name: plant }));
+		const added = () =>
+			screen
+				.getAllByRole("checkbox", { name: /^Add / })
+				.map((tick) => [
+					tick.parentElement?.textContent?.replace("✔", ""),
+					tick.getAttribute("aria-checked"),
+				]);
+		expect(
+			screen.getByRole("combobox", { name: "Start in" }),
+		).toHaveTextContent("apps/api");
+		expect(added()).toEqual([
+			["Add .", "false"],
+			["Add apps/web", "false"],
+		]);
+
+		fireEvent.click(screen.getByRole("checkbox", { name: "Add apps/web" }));
+		fireEvent.click(screen.getByRole("checkbox", { name: "Add ." }));
+		await choose("Start in", "apps/web");
+		expect(added()).toEqual([
+			["Add .", "true"],
+			["Add apps/api", "false"],
+		]);
+		startRun();
+
+		await waitFor(() =>
+			expect(
+				sentTo(fetchMock, `/api/projects/1/work-items/4/${command}`).body,
+			).toMatchObject({
+				startDirectory: "apps/web",
+				addedDirectories: ["."],
+			}),
+		);
+	},
+);
+
+test("a project without working directories offers none for a run", () => {
+	const bag = openSeedBag(workItem(4, "ready-for-agent"));
+	fireEvent.click(bag.getByRole("button", { name: "Plant and start work #4" }));
+	expect(screen.getByRole("combobox", { name: "Reviewers" })).toBeVisible();
+	expect(
+		screen.queryByRole("group", { name: "Working directories" }),
+	).toBeNull();
 });
 
 test.each([true, false])(

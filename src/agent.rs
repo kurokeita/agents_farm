@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -187,7 +187,8 @@ fn outcome_schema(stage: Stage) -> String {
 pub struct Spawn<'a> {
     pub stage: Stage,
     pub group: Group,
-    pub worktree: &'a Path,
+    pub start_directory: &'a Path,
+    pub added_directories: &'a [PathBuf],
     /// Holds the outcome file, which an agent that may write puts there itself.
     pub run_folder: &'a Path,
     pub session_id: &'a str,
@@ -199,6 +200,9 @@ pub struct Spawn<'a> {
 }
 
 pub const PORT_VARIABLE: &str = "WORKTREE_PORT";
+
+/// Without it the CLI takes only the skills of an added directory, not its `CLAUDE.md` and rules.
+const LOAD_ADDED_INSTRUCTIONS: (&str, &str) = ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
 
 /// A read-only agent has Edit and Write denied, so its outcome comes back as structured output.
 pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
@@ -239,6 +243,10 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
     } else {
         command.arg("--add-dir").arg(of.run_folder);
     }
+    for folder in of.added_directories {
+        command.arg("--add-dir").arg(folder);
+    }
+    let adds = !of.added_directories.is_empty();
     command.arg("--disallowedTools");
     if read_only {
         command.args(["Edit", "Write"]);
@@ -249,7 +257,8 @@ pub fn spawn(of: &Spawn) -> std::io::Result<Child> {
         .env_remove("CLAUDECODE")
         .envs(of.environment.iter().map(|v| (&v.name, &v.value)))
         .envs(of.port.map(|port| (PORT_VARIABLE, port.to_string())))
-        .current_dir(of.worktree)
+        .envs(adds.then_some(LOAD_ADDED_INSTRUCTIONS))
+        .current_dir(of.start_directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)

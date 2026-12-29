@@ -13,6 +13,7 @@ import { passFocusOn } from "./focus";
 import { InboxEntries } from "./Inbox";
 import { ItemContent } from "./ItemContent";
 import { MoveMenu } from "./MoveMenu";
+import { Related } from "./Related";
 import { RunActions } from "./RunActions";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
@@ -373,6 +374,16 @@ function TranscriptList({ stage }: { stage: string }) {
 				toEnd.current =
 					!e.shiftKey &&
 					(e.key === "End" || (e.metaKey && e.key === "ArrowDown"));
+				// The list's corrections for the rows it measures on the way up would end the glide.
+				if (
+					!e.shiftKey &&
+					!e.altKey &&
+					(e.key === "Home" || (e.metaKey && e.key === "ArrowUp"))
+				) {
+					// With the list at its start already, the browser would scroll the pane instead.
+					e.preventDefault();
+					list.scrollToOffset(0);
+				}
 			}}
 			onWheel={stay}
 			onPointerDown={stay}
@@ -470,7 +481,6 @@ function PaneTabs({
 }) {
 	// Here, so it outlives a look at another tab.
 	const [note, setNote] = useState("");
-	const [draft, setDraft] = useState("");
 	const paneTab = useFarm((s) => s.paneTab);
 	const readOnly = item?.owner === "other";
 	return (
@@ -486,6 +496,7 @@ function PaneTabs({
 				<Tabs.Tab value="threads">Threads</Tabs.Tab>
 			</Tabs.List>
 			<Tabs.Panel value="overview">
+				{item && <Related key={refreshes} project={project} number={number} />}
 				{item?.body.trim() ? (
 					<ItemContent
 						body={item.body}
@@ -564,9 +575,7 @@ function PaneTabs({
 									agent={shown.agents[shown.place]}
 								/>
 							)}
-							{latest && (
-								<FeedbackBox run={run} draft={draft} onDraft={setDraft} />
-							)}
+							{latest && <FeedbackBox run={run} />}
 						</Fragment>
 					);
 				})}
@@ -594,35 +603,41 @@ function StartWork({
 	project,
 	number,
 	offered,
+	onError,
 }: {
 	project: Project;
 	number: number;
-	/** While false only the error of the last start shows, since a start takes its own offer away. */
+	/** Going false leaves an open dialog alone, with what the dev chose in it. */
 	offered: boolean;
+	onError: (error: string | undefined, startOf?: number) => void;
 }) {
 	const [asking, setAsking] = useState(false);
-	const [error, setError] = useState<string>();
+	const trigger = useRef<HTMLButtonElement>(null);
 	async function start(command: StartCommand, settings: RunSettings) {
 		setAsking(false);
-		setError(undefined);
-		setError(await postCommand(project.id, number, command, settings));
+		onError(undefined);
+		const failure = await postCommand(project.id, number, command, settings);
+		if (failure) onError(`Start work failed. #${number}: ${failure}`, number);
 	}
 	return (
 		<>
 			{offered && (
 				<span ref={passFocusOn}>
-					<Button className="pixel-button tiny" onClick={() => setAsking(true)}>
+					<Button
+						ref={trigger}
+						className="pixel-button tiny"
+						onClick={() => setAsking(true)}
+					>
 						Start work
 					</Button>
 				</span>
 			)}
-			<FormError error={error} />
 			{asking && (
 				<RunSettingsDialog
 					number={number}
 					command="work"
-					instructionFiles={project.instructionFiles}
-					hasBrowserSkill={project.browserSkill !== null}
+					project={project}
+					trigger={trigger}
 					onClose={() => setAsking(false)}
 					onStart={start}
 				/>
@@ -637,6 +652,7 @@ export function DetailPane({
 	poll,
 	container,
 	error,
+	onError,
 	onMove,
 	onClose,
 }: {
@@ -644,7 +660,9 @@ export function DetailPane({
 	number: number;
 	poll: Poll | undefined;
 	container: RefObject<HTMLElement | null>;
+	/** Of the last move or start. The caller holds it, since one can fail after the pane is closed. */
 	error: string | undefined;
+	onError: (error: string | undefined, startOf?: number) => void;
 	onMove: (number: number, action: MoveAction) => void;
 	onClose: () => void;
 }) {
@@ -668,13 +686,17 @@ export function DetailPane({
 		return () => openTranscript(undefined);
 	}, [agent]);
 	// The dialog gives the focus back to what opened it, but that inbox entry may be gone.
-	useEffect(
-		() => () => {
-			if (document.activeElement === document.body)
-				document.querySelector<HTMLElement>(".pane.pinned")?.focus();
-		},
-		[],
-	);
+	// So may the whole pinned inbox, in a window that has become narrow.
+	useEffect(() => {
+		const find = (selector: string) =>
+			document.querySelector<HTMLElement>(selector);
+		const wasPinned = find(".pane.pinned") !== null;
+		return () => {
+			if (document.activeElement !== document.body) return;
+			const button = wasPinned ? find(".toolbar [aria-expanded]") : null;
+			(find(".pane.pinned") ?? button)?.focus();
+		};
+	}, []);
 	return (
 		<Dialog.Root open onOpenChange={(next) => !next && onClose()}>
 			<Dialog.Portal container={container}>
@@ -723,6 +745,7 @@ export function DetailPane({
 							project={project}
 							number={number}
 							offered={!!canStart && item.state === "working"}
+							onError={onError}
 						/>
 						<Fix
 							project={project}
