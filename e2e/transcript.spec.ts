@@ -268,6 +268,21 @@ test("one press of Home or End crosses a long transcript that was never shown", 
 		await page.keyboard.press("End");
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 	}
+
+	// A glide of Page Up or Page Down that is under way goes on after the jump as well.
+	const end = await top(log);
+	await page.keyboard.press("PageUp");
+	await expect.poll(() => top(log)).toBeLessThan(end - 20);
+	await page.keyboard.press("End");
+	await page.waitForTimeout(600);
+	expect(await fromEnd(log), "End in a glide").toBeLessThan(5);
+	await page.keyboard.press("Home");
+	await expect.poll(() => top(log)).toBe(0);
+	await page.keyboard.press("PageDown");
+	await expect.poll(() => top(log)).toBeGreaterThan(20);
+	await page.keyboard.press("Home");
+	await page.waitForTimeout(600);
+	expect(await top(log), "Home in a glide").toBe(0);
 });
 
 // Only macOS scrolls to the end with Cmd+Down.

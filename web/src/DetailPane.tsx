@@ -343,6 +343,9 @@ function TranscriptList({ stage }: { stage: string }) {
 		observeElementRect: observeRect,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
+	// A glide of an earlier key that is under way goes on from where the jump lands, so the jump is
+	// made again when that glide ends.
+	const jump = useRef<{ at: number; go: () => void }>(undefined);
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
 	function toggle(index: number, row: HTMLElement) {
 		const before = row.getBoundingClientRect().top;
@@ -365,16 +368,24 @@ function TranscriptList({ stage }: { stage: string }) {
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls it
 			tabIndex={0}
 			onKeyDown={(e) => {
+				jump.current = undefined;
 				if (e.shiftKey || e.altKey) return;
 				const toStart = e.key === "Home" || (e.metaKey && e.key === "ArrowUp");
 				const toEnd = e.key === "End" || (e.metaKey && e.key === "ArrowDown");
 				if (!toStart && !toEnd) return;
 				// The browser would glide. The list's corrections for the rows it measures on the way end
-				// that glide, growing text outruns it, and Chromium goes on with one that is under way
-				// after the next key. At the start already, the browser would scroll the pane instead.
+				// that glide and growing text outruns it. At the start already, the browser would scroll
+				// the pane instead.
 				e.preventDefault();
-				if (toStart) list.scrollToOffset(0);
-				else list.scrollToEnd();
+				const go = toStart
+					? () => list.scrollToOffset(0)
+					: () => list.scrollToEnd();
+				go();
+				jump.current = { at: e.timeStamp, go };
+			}}
+			onScrollEnd={(e) => {
+				if (jump.current && e.timeStamp - jump.current.at < 500)
+					jump.current.go();
 			}}
 		>
 			<div className="transcript-rows" style={{ height: list.getTotalSize() }}>
