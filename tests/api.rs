@@ -6092,6 +6092,24 @@ async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
     let body = notice("poll failed").await;
     assert!(body.contains("unexpected az output"), "{body}");
 
+    // A crashed `az` says why, then prints its traceback.
+    let crashed = "ERROR: The command failed with an unexpected error. Here is the traceback:\n\
+        ERROR: Connection broken\n\
+        Traceback (most recent call last):\n  File \"cli.py\", line 233, in invoke\n\
+        requests.exceptions.ChunkedEncodingError: Connection broken\n\
+        To check existing issues, please visit: https://github.com/Azure/azure-cli/issues";
+    farm.host.script(&failing(1, 1, crashed));
+    let said_why = |s: &Value| {
+        s["inbox"][0]["body"]
+            .to_string()
+            .contains("Connection broken")
+    };
+    let body = snapshot_until(&farm.host, said_why).await["inbox"][0]["body"].to_string();
+    assert!(
+        !body.contains("raceback") && !body.contains("cli.py"),
+        "{body}"
+    );
+
     // What the extension says when the server rejects a stored token.
     let rejected = "ERROR: The requested resource requires user authentication: \
         https://dev.azure.com/acme/agents-farm/_apis/wit/wiql";

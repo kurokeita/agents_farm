@@ -338,8 +338,15 @@ async fn az<T: DeserializeOwned>(
     // Without `--detect false`, `az` can take values from the git remote of the host's folder.
     args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
     let input = body.map(|body| body.to_string()).unwrap_or_default();
-    let out = run_tracker("az", &args, &input).await?;
+    let out = run_tracker("az", &args, &input).await.map_err(cause)?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
+}
+
+/// A crashed `az` prints a Python traceback, with the line that says why right before it.
+fn cause(error: String) -> String {
+    let said = error.split_once("\nTraceback (most recent call last)");
+    let why = said.and_then(|(said, _)| said.lines().rfind(|line| line.starts_with("ERROR:")));
+    why.map_or(error.clone(), String::from)
 }
 
 fn readable(text: String, is_markdown: bool) -> (String, Format) {
