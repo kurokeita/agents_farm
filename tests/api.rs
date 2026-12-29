@@ -1521,15 +1521,19 @@ fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+/// Beside a second gate a wait takes up to 7 seconds. The limit stays far under the 60 seconds that
+/// a stuck fake lives, so a wait for its end still shows that the host ended it.
 async fn wait_for(done: impl Fn() -> bool) {
+    wait_within(Duration::from_secs(30), done).await;
+}
+
+async fn wait_within(limit: Duration, done: impl Fn() -> bool) {
     let waiting = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    // Only a wait that never ends should reach the limit: beside a second gate, a wait that takes
-    // 2 seconds alone took 61.
-    tokio::time::timeout(Duration::from_secs(120), waiting)
+    tokio::time::timeout(limit, waiting)
         .await
         .expect("waited too long");
 }
@@ -3504,7 +3508,9 @@ async fn a_reader_too_slow_for_the_stream_hears_that_it_missed_events() {
     let mut slow = EventStream::open(&farm.host).await;
 
     farm.plant().await;
-    wait_for(|| farm.run_file("agent-1.outcome.json").exists()).await;
+    // The 25 MB take 2 seconds alone, and took 61 beside three more runs of the suite.
+    let ended = || farm.run_file("agent-1.outcome.json").exists();
+    wait_within(Duration::from_secs(180), ended).await;
 
     slow.find(|name, _| (name == "missed").then_some(())).await;
 }
