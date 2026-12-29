@@ -1495,13 +1495,18 @@ fn review_threads(url: &str, pages: &[&[Value]]) -> Value {
     })
 }
 
-fn with_widgets_too(mut scenario: Value) -> Value {
+fn gh_calls_for_repo(scenario: &Value, owner: &str, name: &str) -> Value {
     let ours = scenario["gh"].to_string();
     let theirs = ours
-        .replace("owner=kurokeita", "owner=acme")
-        .replace("name=agents_farm", "name=widgets")
-        .replace("kurokeita/agents_farm", "acme/widgets");
-    let theirs: Vec<Value> = serde_json::from_str(&theirs).unwrap();
+        .replace("owner=kurokeita", &format!("owner={owner}"))
+        .replace("name=agents_farm", &format!("name={name}"))
+        .replace("kurokeita/agents_farm", &format!("{owner}/{name}"));
+    serde_json::from_str(&theirs).unwrap()
+}
+
+fn with_widgets_too(mut scenario: Value) -> Value {
+    let theirs = gh_calls_for_repo(&scenario, "acme", "widgets");
+    let theirs = theirs.as_array().unwrap().clone();
     scenario["gh"].as_array_mut().unwrap().extend(theirs);
     scenario
 }
@@ -3553,8 +3558,7 @@ async fn plant_replaces_a_leftover_worktree() {
     for registered in [true, false] {
         let claude = json!({"result": done()});
         let farm = TriageFarm::claimed(claude).await;
-        let item = format!("kurokeita_agents_farm-{TRIAGED}");
-        let left = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
+        let left = worktree_in(farm.clone.path(), farm.data.path(), "triage", OUR_ITEM);
         if registered {
             let path = left.to_str().unwrap();
             git(farm.clone.path(), &["worktree", "add", "--detach", path]);
@@ -4206,8 +4210,7 @@ async fn a_resume_without_its_folder_keeps_the_session_and_the_devs_note() {
     farm.until_agent_spoke(1).await;
     assert_eq!(farm.command("pause", &json!({})).await.0, 200);
     farm.until_run_is("paused").await;
-    let item = format!("kurokeita_agents_farm-{TRIAGED}");
-    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", OUR_ITEM);
     let notes = ["Use S3.", "Be brief."];
     for (folder, note) in [worktree.join("apps/web"), worktree].iter().zip(notes) {
         let away = folder.with_extension("away");
@@ -4248,8 +4251,7 @@ async fn a_waiting_plant_keeps_a_directory_that_has_left_the_list() {
     let farm = farm.restarted(beside(scenario, 100..103));
 
     farm.until_agents_started(1).await;
-    let item = format!("kurokeita_agents_farm-{TRIAGED}");
-    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", &item);
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), "triage", OUR_ITEM);
     assert_in_web_with_api(&farm.host.calls("claude")[0], &worktree);
 }
 
@@ -6761,7 +6763,7 @@ async fn only_a_completed_azure_devops_pull_request_tears_down() {
         assert_eq!(runs.command("work", &run_settings()).await.0, 200);
         runs.until_run_is("finished").await;
         let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
-        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let worktree = worktree_in(clone, data, "work", (1, "acme-agents-farm"));
         let head = git(&worktree, &["rev-parse", "HEAD"]);
 
         let mut done = with_pull_request(azure_seed("Done", "", "me"), 1);
@@ -7385,8 +7387,7 @@ impl TriageFarm {
     }
 
     fn worktree(&self) -> std::path::PathBuf {
-        let item = format!("kurokeita_agents_farm-{TRIAGED}");
-        worktree_in(self.clone.path(), self.data.path(), "work", &item)
+        worktree_in(self.clone.path(), self.data.path(), "work", OUR_ITEM)
     }
 
     fn setups(&self) -> Vec<String> {
@@ -9818,11 +9819,11 @@ async fn an_unfinished_run_and_a_worktree_on_disk_each_block_a_removal() {
     farm.removal_is_blocked_by(&[&worktree]).await;
 
     let (clone, data) = (farm.clone.path(), farm.data.path());
-    let left_by_a_triage = worktree_in(clone, data, "triage", "acme_old-7");
+    let left_by_a_triage = worktree_in(clone, data, "triage", (7, "acme-old"));
     std::fs::create_dir(&left_by_a_triage).unwrap();
     // The folder of project 11.
     let name = left_by_a_triage.file_name().unwrap().to_str().unwrap();
-    let of_another = name.replace("-1-acme_old", "-11-acme_other");
+    let of_another = name.replace("-1-acme-old", "-11-acme-other");
     std::fs::create_dir(left_by_a_triage.with_file_name(of_another)).unwrap();
     let left = farm.worktree_reason(7, &left_by_a_triage);
     std::fs::remove_dir_all(farm.worktree()).unwrap();
@@ -13749,14 +13750,16 @@ async fn an_edit_on_azure_devops_stops_a_run_and_writes_nothing() {
 
 const IGNORE_RULE: &str = ".claude/worktrees/";
 const OUR_URL: &str = "https://github.com/kurokeita/agents_farm";
+const OUR_ITEM: (u64, &str) = (TRIAGED, "kurokeita-agents-farm");
 
 /// Where the factory on `data` cuts the `kind` worktree of its project 1 in `clone`. `item` is the
-/// repo and the number.
-fn worktree_in(clone: &Path, data: &Path, kind: &str, item: &str) -> std::path::PathBuf {
+/// number and the tracker part of the name.
+fn worktree_in(clone: &Path, data: &Path, kind: &str, item: (u64, &str)) -> std::path::PathBuf {
     let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
     let id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
     let id: String = id.unwrap();
-    let name = format!("{kind}-{id}-1-{item}");
+    let (number, tracker) = item;
+    let name = format!("{number}-{kind}-{id}-1-{tracker}");
     let clone = clone.canonicalize().unwrap();
     clone.join(".claude/worktrees").join(name)
 }
@@ -13768,7 +13771,7 @@ fn ignore_rules(clone: &Path) -> usize {
 }
 
 /// The only one is the `kind` one of `item`, and nothing else in the clone tells of it.
-fn assert_its_worktree_is_in_the_clone(clone: &Path, data: &Path, kind: &str, item: &str) {
+fn assert_its_worktree_is_in_the_clone(clone: &Path, data: &Path, kind: &str, item: (u64, &str)) {
     let list = git(clone, &["worktree", "list", "--porcelain"]);
     let folders = list.lines().filter_map(|l| l.strip_prefix("worktree "));
     let folders: Vec<&Path> = folders.skip(1).map(Path::new).collect();
@@ -13788,7 +13791,6 @@ fn assert_its_worktree_is_in_the_clone(clone: &Path, data: &Path, kind: &str, it
 #[tokio::test]
 async fn every_run_gets_its_worktree_in_the_clone_where_git_ignores_it() {
     let live = json!({"until": "/never"});
-    let item = format!("kurokeita_agents_farm-{TRIAGED}");
     let stages = json!({"verify": live});
     for (command, kind, farm) in [
         ("triage", "triage", TriageFarm::claimed(live.clone()).await),
@@ -13798,7 +13800,7 @@ async fn every_run_gets_its_worktree_in_the_clone_where_git_ignores_it() {
             let (status, body) = farm.start_run(command, &run_settings()).await;
             assert_eq!(status, 200, "{body}");
             let (clone, data) = (farm.clone.path(), farm.data.path());
-            assert_its_worktree_is_in_the_clone(clone, data, kind, &item);
+            assert_its_worktree_is_in_the_clone(clone, data, kind, OUR_ITEM);
             farm.stop_run(run).await;
         }
     }
@@ -13811,7 +13813,79 @@ async fn every_run_gets_its_worktree_in_the_clone_where_git_ignores_it() {
         let (status, body) = runs.command(command, &run_settings()).await;
         assert_eq!(status, 200, "{body}");
         let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
-        assert_its_worktree_is_in_the_clone(clone, data, command, "acme_agents-farm-1");
+        assert_its_worktree_is_in_the_clone(clone, data, command, (1, "acme-agents-farm"));
+    }
+}
+
+/// The name is `^[a-z0-9]+(-[a-z0-9]+)*$`.
+fn assert_its_worktree_fits_a_host_name(clone: &Path, data: &Path, kind: &str, item: (u64, &str)) {
+    assert_its_worktree_is_in_the_clone(clone, data, kind, item);
+    let folder = worktree_in(clone, data, kind, item);
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let mut words = name.split('-');
+    assert!(
+        words.all(|w| !w.is_empty() && w.chars().all(is_plain)),
+        "{name}"
+    );
+}
+
+#[tokio::test]
+async fn a_worktree_name_has_only_lowercase_letters_digits_and_single_hyphens() {
+    let live = json!({"until": "/never"});
+    let stages = json!({"verify": live});
+    let claimed = triage_scenario(facts(&["needs-info"], &["kurokeita"]), &[], live.clone());
+    for (command, mut scenario) in [
+        ("triage", claimed),
+        ("work", TriageFarm::held_scenario(stages)),
+    ] {
+        let farm = TriageFarm::start(&scenario).await;
+        scenario["gh"] = gh_calls_for_repo(&scenario, "Acme", "My__Shop.Api_");
+        farm.host.script(&scenario);
+        let (clone, data) = (farm.clone.path(), farm.data.path());
+        let url = "https://github.com/Acme/My__Shop.Api_";
+        git(clone, &["remote", "set-url", "origin", url]);
+        let (status, body) = edit_project(&farm.host, 1, clone, url).await;
+        assert_eq!(status, 200, "{body}");
+        let remote = farm.remote.path().to_str().unwrap();
+        git(clone, &["remote", "set-url", "origin", remote]);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+        let (status, body) = farm.start_run(command, &run_settings()).await;
+
+        assert_eq!(status, 200, "{body}");
+        let item = (TRIAGED, "acme-my-shop-api");
+        assert_its_worktree_fits_a_host_name(clone, data, command, item);
+    }
+
+    for (command, seed) in [
+        ("triage", azure_seed("New", "needs-info", "me")),
+        ("work", azure_seed("Committed", "", "me")),
+    ] {
+        let scenario = azure_run_scenario(&seed, &[], &live);
+        let runs = AzureRuns::start(scenario.clone()).await;
+        let renamed = scenario
+            .to_string()
+            .replace("dev.azure.com/acme", "dev.azure.com/Acme")
+            .replace("agents-farm", "My_Shop.Api  Web");
+        let farm = &runs.farm;
+        farm.host.script(&serde_json::from_str(&renamed).unwrap());
+        let (clone, data) = (farm.clone.path(), farm.data.path());
+        let url = "https://dev.azure.com/Acme/My_Shop.Api%20%20Web";
+        let origin = format!("{url}/_git/My_Shop.Api%20%20Web");
+        git(clone, &["remote", "set-url", "origin", &origin]);
+        let edit = json!({"trackerUrl": url, "areaPath": "My_Shop.Api  Web\\Greenhouse"});
+        let (status, body) = farm.save(reqwest::Method::PUT, "/1", edit).await;
+        assert_eq!(status, 200, "{body}");
+        let remote = runs.remote.path().to_str().unwrap();
+        git(clone, &["remote", "set-url", "origin", remote]);
+        poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+        let (status, body) = runs.command(command, &run_settings()).await;
+
+        assert_eq!(status, 200, "{body}");
+        let item = (1, "acme-my-shop-api-web");
+        assert_its_worktree_fits_a_host_name(clone, data, command, item);
     }
 }
 
@@ -13855,8 +13929,7 @@ async fn a_linked_or_bare_clone_holds_worktrees_and_a_plain_folder_there_is_stil
         let (status, body) = farm.work().await;
 
         assert_eq!(status, 200, "{body}");
-        let item = format!("kurokeita_agents_farm-{TRIAGED}");
-        let worktree = worktree_in(&clone, farm.data.path(), "work", &item);
+        let worktree = worktree_in(&clone, farm.data.path(), "work", OUR_ITEM);
         assert!(worktree.join(SETUP_SCRIPT).exists());
         assert_eq!(ignore_rules(&clone), 1);
         if !bare {
@@ -13898,8 +13971,7 @@ async fn a_factory_leaves_each_folder_alone_that_it_did_not_make() {
     let work = format!("{of_the_item}/work");
     let (status, body) = send(reqwest::Method::POST, &other, &work, &run_settings()).await;
     assert_eq!(status, 200, "{body}");
-    let item = format!("kurokeita_agents_farm-{TRIAGED}");
-    let own = worktree_in(clone, data.path(), "work", &item);
+    let own = worktree_in(clone, data.path(), "work", OUR_ITEM);
     let is_over = |p: &Value| p["runs"][TRIAGED.to_string()][0]["state"] == "finished";
     let poll = poll_until(&other, is_over).await;
     let reason = farm.worktree_reason(TRIAGED, &own);
@@ -15095,7 +15167,7 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         assert_eq!(runs.command("work", &run_settings()).await.0, 200);
         runs.until_run_is("finished").await;
         let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
-        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let worktree = worktree_in(clone, data, "work", (1, "acme-agents-farm"));
         let shown = json!({"pullRequestId": 1, "status": own, "isDraft": false,
             "lastMergeSourceCommit": {"commitId": git(&worktree, &["rev-parse", "HEAD"])}});
         let show = [az_call(

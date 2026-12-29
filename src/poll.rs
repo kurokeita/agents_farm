@@ -553,12 +553,17 @@ impl Tracker {
         }
     }
 
-    /// As part of a folder name and of a git ref.
+    /// As part of a folder name and of a git ref. Setup scripts make host names of it, so it has only
+    /// lowercase letters, digits and single hyphens.
     pub fn slug(&self) -> String {
-        match self {
-            Tracker::GitHub(repo) => repo.path().replace('/', "_"),
-            Tracker::AzureDevOps(board) => board.slug(),
-        }
+        let name = match self {
+            Tracker::GitHub(repo) => repo.path(),
+            Tracker::AzureDevOps(board) => format!("{}/{}", board.organization, board.project),
+        };
+        let name = name.to_ascii_lowercase();
+        let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+        let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+        words.join("-")
     }
 
     /// All that `start_writes` is about to write.
