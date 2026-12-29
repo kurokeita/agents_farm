@@ -1307,7 +1307,8 @@ async fn work_items_in_progress_get_plots_that_keep_their_place_across_a_restart
     let data = tempfile::tempdir().unwrap();
     let mut changes = vec![
         (41, facts(&[], &["kurokeita"])),
-        (39, drafted(&[])),
+        (38, drafted(&[])),
+        (39, drafted(&["kurokeita"])),
         (40, drafted(&["someone"])),
         (42, facts(&[], &["someone"])),
     ];
