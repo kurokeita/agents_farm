@@ -94,13 +94,12 @@ export async function startFarm(
 	inClone("remote", "add", "origin", `${trackerUrl}.git`);
 
 	mkdirSync(at("bin"));
-	for (const fake of ["gh", "az"]) {
+	for (const fake of ["gh", "az", "claude"]) {
 		symlinkSync(
 			resolve("target/release", `fake_${fake}`),
 			join(at("bin"), fake),
 		);
 	}
-	symlinkSync(resolve("fakes/claude"), join(at("bin"), "claude"));
 	writeFileSync(at("scenario.json"), JSON.stringify(scenario(at)));
 	const host = await startHost("target/release/agents_farm", at("data"), "0", {
 		// The folder picker starts here.

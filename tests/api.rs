@@ -13,6 +13,7 @@ fn real_fake(name: &str) -> PathBuf {
     match name {
         "gh" => env!("CARGO_BIN_EXE_fake_gh").into(),
         "az" => env!("CARGO_BIN_EXE_fake_az").into(),
+        "claude" => env!("CARGO_BIN_EXE_fake_claude").into(),
         _ => Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fakes")
             .join(name),
