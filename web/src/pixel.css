@@ -868,9 +868,13 @@ button.chip {
 	overflow-x: auto;
 }
 
+.item-content :is(code, pre) {
+	font: inherit;
+	background: #fffbe6;
+}
+
 .item-content pre {
 	padding: 6px;
-	background: #fffbe6;
 	border: 2px solid var(--ink);
 }
 
