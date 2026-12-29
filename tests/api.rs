@@ -1527,7 +1527,9 @@ async fn wait_for(done: impl Fn() -> bool) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), waiting)
+    // Only a wait that never ends should reach the limit: beside a second gate, a wait that takes
+    // 2 seconds alone took 61.
+    tokio::time::timeout(Duration::from_secs(120), waiting)
         .await
         .expect("waited too long");
 }
