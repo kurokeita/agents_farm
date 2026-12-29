@@ -102,7 +102,7 @@ Copy the data folder before you upgrade. One data folder serves one running fact
 ## Develop
 
 ```sh
-pnpm install
+pnpm bootstrap
 cp .env.example .env
 pnpm dev:all
 ```
