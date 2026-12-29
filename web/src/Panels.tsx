@@ -6,6 +6,7 @@ import { FilterBar, useFilter } from "./Filters";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
 import { MoveMenu } from "./MoveMenu";
+import { variant } from "./prototype/data";
 import { RunSettingsDialog } from "./RunSettingsDialog";
 import {
 	commandRun,
@@ -68,7 +69,11 @@ function Panel({
 	children: ReactNode;
 }) {
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+		<Dialog.Root
+			open={open}
+			onOpenChange={(next) => !next && onClose()}
+			modal={variant !== "tabs"}
+		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop" />
 				<Dialog.Popup

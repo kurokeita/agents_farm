@@ -15,6 +15,8 @@ import { InboxPanel } from "./Inbox";
 import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
+import { variant } from "./prototype/data";
+import { PlotList, Switcher, TabBar } from "./prototype/Phone";
 import { useRemembered } from "./remembered";
 import {
 	activeProject,
@@ -133,6 +135,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		() => matchMedia(NARROW).matches,
 	);
 	const inboxPinned = pinRemembered && !narrow;
+	const phone = narrow ? variant : "now";
 	const [pinnedClosed, setPinnedClosed] = useState(false);
 	// Pinned just now, or in a window that has become wide enough, it moves beside the farm.
 	if (inboxPinned && panel === "inbox") {
@@ -211,6 +214,23 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						</Button>
 					))}
 				</div>
+				{phone !== "now" && (
+					<select
+						className="pixel-input proto-project"
+						aria-label="Project"
+						value={active?.id}
+						onChange={(e) => navigate(`/projects/${e.target.value}`)}
+					>
+						{projects.map((p) => (
+							<option key={p.id} value={p.id}>
+								{inbox.some((e) => e.project === p.id && e.workItem === null) &&
+									"! "}
+								{p.name}
+								{workingIn(p.id)}
+							</option>
+						))}
+					</select>
+				)}
 				{active && (
 					<Button
 						className="pixel-button"
@@ -299,9 +319,30 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							onOpen={openPanel}
 							onOpenItem={openItem}
 						/>
+						{phone === "tabs" && (
+							<PlotList
+								project={active.id}
+								poll={poll}
+								warehouseLabel={warehouseLabel}
+								onOpenItem={openItem}
+								onOpenWarehouse={() => openPanel("warehouse")}
+							/>
+						)}
 					</div>
 				)}
-				<footer className="toolbar">
+				{phone === "tabs" && (
+					<TabBar
+						current={
+							shownPanel === null || shownPanel === "warehouse"
+								? "farm"
+								: shownPanel
+						}
+						seeds={seeds.length}
+						inbox={inbox.length}
+						onShow={(tab) => (tab === "farm" ? setPanel(null) : openPanel(tab))}
+					/>
+				)}
+				<Switcher />				<footer className="toolbar">
 					<Button
 						className="pixel-button"
 						// A pinned inbox shows from the first snapshot on.

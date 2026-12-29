@@ -783,6 +783,13 @@ export function DetailPane({
 							Close
 						</Button>
 					</div>
+					{/* PROTOTYPE: the text that #148 misses, hard-coded for the one fake item. */}
+					{number === 18 && (
+						<p className="form-warning" role="status">
+							Teardown waits for the first good poll of Gadgets and gizmos for the
+							whole wide world.
+						</p>
+					)}
 					<PaneTabs
 						project={project.id}
 						number={number}

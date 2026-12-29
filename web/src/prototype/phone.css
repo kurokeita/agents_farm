@@ -1,0 +1,318 @@
+/* PROTOTYPE, never merge. Phone rules of the two variants, under the width where v1 turns narrow. */
+
+.proto-switcher {
+	position: fixed;
+	right: 6px;
+	bottom: 84px;
+	z-index: 99;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	padding: 2px 6px;
+	font: 13px system-ui;
+	color: #fff;
+	background: #222c;
+	border-radius: 99px;
+}
+
+.proto-switcher button {
+	padding: 0 6px;
+	font: inherit;
+	font-size: 18px;
+	color: inherit;
+	background: none;
+	border: 0;
+	cursor: pointer;
+}
+
+.proto-tabbar,
+.proto-plots {
+	display: none;
+}
+
+@media (width < 750px) {
+	:root:not([data-variant="now"]) {
+		#root {
+			height: 100dvh;
+		}
+
+		.pixel-button,
+		.pixel-button.tiny {
+			min-height: 40px;
+		}
+
+		.form-actions .pixel-button {
+			flex: 1 1 100%;
+			min-height: 44px;
+		}
+
+		/* A refused Plant or move stays in view while the list scrolls. */
+		.panel > .form-error {
+			position: sticky;
+			top: 0;
+			z-index: 1;
+		}
+
+		.pane-actions > .pixel-button:last-child {
+			order: -1;
+		}
+
+		.transcript-list {
+			font-size: 15px;
+		}
+
+		.toolbar .source {
+			display: none;
+		}
+	}
+
+	/* ── tabs: full screens behind a fixed bottom bar ── */
+	[data-variant="tabs"] {
+		.top-bar {
+			flex-wrap: nowrap;
+			gap: 8px;
+			padding: 6px 8px;
+		}
+
+		.top-bar h1,
+		.top-bar .tabs,
+		.top-bar [aria-label$="project"]:not([aria-label="Refresh project"]),
+		.toolbar {
+			display: none;
+		}
+
+		.proto-project {
+			flex: 1;
+			min-width: 0;
+			height: 40px;
+			text-overflow: ellipsis;
+		}
+
+		.farm {
+			padding-bottom: 60px;
+		}
+
+		.world {
+			width: 100%;
+		}
+
+		.name-sign,
+		.plot-sign {
+			display: none;
+		}
+
+		.proto-plots {
+			display: grid;
+			gap: 10px;
+			padding: 10px;
+			background: #e6cf8f;
+			border-top: 4px solid var(--ink);
+		}
+
+		.proto-plots h2 {
+			margin: 0;
+		}
+
+		.proto-tabbar {
+			position: fixed;
+			right: 0;
+			bottom: 0;
+			left: 0;
+			z-index: 5;
+			display: flex;
+			height: 60px;
+			background: var(--wood);
+			border-top: 4px solid var(--ink);
+		}
+
+		.proto-tabbar button {
+			display: grid;
+			flex: 1;
+			gap: 2px;
+			place-content: center;
+			padding: 0;
+			font: 7px var(--title-font);
+			color: var(--ink);
+			background: none;
+			border: 0;
+			border-right: 2px solid #a8733a;
+		}
+
+		.proto-tabbar button span {
+			font-size: 20px;
+		}
+
+		.proto-tabbar [aria-current] {
+			background: var(--go);
+		}
+
+		/* The top-level panels are screens, not dialogs: no backdrop, edge to edge, above the bar. */
+		.dialog-backdrop:not(.above-pane),
+		.pane-backdrop {
+			display: none;
+		}
+
+		.dialog.seed-bag,
+		.dialog.warehouse,
+		.dialog.farmhands,
+		.pane.inbox {
+			position: fixed;
+			inset: 0 0 60px;
+			width: auto;
+			max-height: none;
+			padding: 10px;
+			border: 0;
+			box-shadow: none;
+			transform: none;
+		}
+
+		.pane:not(.inbox) {
+			position: fixed;
+			inset: 0;
+			z-index: 6;
+			width: auto;
+			border: 0;
+			box-shadow: none;
+		}
+
+		.seed-groups {
+			grid-template-columns: 1fr;
+		}
+
+		.seed-group {
+			min-height: 0;
+		}
+
+		.seed-group h3 {
+			position: sticky;
+			top: -10px;
+			z-index: 1;
+		}
+
+		.dialog.above-pane,
+		.dialog.run-settings:not(.farmhands) {
+			z-index: 7;
+			width: calc(100vw - 16px);
+			max-height: 90dvh;
+		}
+	}
+
+	/* ── sheets: the farm stays, everything else slides up over it ── */
+	[data-variant="sheets"] {
+		.top-bar {
+			flex-wrap: nowrap;
+			gap: 8px;
+			padding: 6px 8px;
+		}
+
+		.top-bar h1 {
+			width: 1.4em;
+			overflow: hidden;
+			white-space: nowrap;
+		}
+
+		.top-bar .tabs {
+			display: none;
+		}
+
+		.proto-project {
+			flex: 1;
+			min-width: 0;
+			height: 40px;
+			text-overflow: ellipsis;
+		}
+
+		.top-bar [aria-label$="project"]:not([aria-label="Refresh project"]) {
+			display: none;
+		}
+
+		.toolbar {
+			right: 0;
+			bottom: 0;
+			left: 0;
+			flex-wrap: nowrap;
+			gap: 6px;
+			width: auto;
+			padding: 6px;
+			border-width: 4px 0 0;
+			box-shadow: none;
+			transform: none;
+		}
+
+		.toolbar .pixel-button {
+			display: grid;
+			flex: 1;
+			gap: 2px;
+			justify-items: center;
+			min-width: 0;
+			padding: 4px 2px;
+			font-size: 7px;
+			white-space: normal;
+		}
+
+		.toolbar .pixel-button span {
+			font-size: 18px;
+		}
+
+		.scene {
+			padding-bottom: 70px;
+		}
+
+		.dialog,
+		.pane,
+		.pane.inbox {
+			position: fixed;
+			inset: auto 0 0;
+			width: auto;
+			max-height: 86dvh;
+			padding-top: 18px;
+			border: 0;
+			border-top: 4px solid var(--ink);
+			box-shadow: 0 -8px 0 rgb(0 0 0 / 25%);
+			transform: none;
+		}
+
+		.pane:not(.inbox) {
+			height: 92dvh;
+			max-height: none;
+		}
+
+		.pane.inbox {
+			height: 86dvh;
+		}
+
+		.pane-backdrop {
+			position: fixed;
+			background: rgb(0 0 0 / 50%);
+		}
+
+		:is(.dialog, .pane)::before {
+			position: absolute;
+			top: 6px;
+			left: calc(50% - 24px);
+			width: 48px;
+			height: 5px;
+			background: var(--ink);
+			content: "";
+		}
+
+		.pane.inbox > .pane-actions {
+			top: -18px;
+		}
+
+		/* The seed groups are pages of one carousel: a swipe goes to the next group. */
+		.seed-groups {
+			display: flex;
+			overflow-x: auto;
+			scroll-snap-type: x mandatory;
+		}
+
+		.seed-group {
+			flex: 0 0 84%;
+			min-height: 0;
+			max-height: 52dvh;
+			overflow-y: auto;
+			scroll-snap-align: center;
+		}
+	}
+}

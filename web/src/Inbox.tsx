@@ -298,7 +298,11 @@ export function InboxPanel({
 		);
 	}
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+		<Dialog.Root
+			open={open}
+			onOpenChange={(next) => !next && onClose()}
+			modal={document.documentElement.dataset.variant !== "tabs"}
+		>
 			<Dialog.Portal container={container}>
 				<Dialog.Backdrop className="pane-backdrop" />
 				<Dialog.Popup

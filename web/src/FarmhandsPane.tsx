@@ -42,10 +42,14 @@ export function FarmhandsPane({ onClose }: { onClose: () => void }) {
 		onClose();
 	}
 	return (
-		<Dialog.Root open onOpenChange={(next) => !next && !saving && onClose()}>
+		<Dialog.Root
+			open
+			onOpenChange={(next) => !next && !saving && onClose()}
+			modal={document.documentElement.dataset.variant !== "tabs"}
+		>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-backdrop" />
-				<Dialog.Popup className="dialog panel run-settings">
+				<Dialog.Popup className="dialog panel run-settings farmhands">
 					<Dialog.Title>Farmhands</Dialog.Title>
 					<Dialog.Description>
 						These settings are for the whole factory. Every new run starts from

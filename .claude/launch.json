@@ -1,0 +1,11 @@
+{
+	"version": "0.0.1",
+	"configurations": [
+		{
+			"name": "phone-layout-prototype",
+			"runtimeExecutable": "pnpm",
+			"runtimeArgs": ["prototype"],
+			"port": 5199
+		}
+	]
+}

@@ -284,7 +284,7 @@ export const saveFeedbackDraft = (run: number, text: string) =>
 
 export function navigate(path: string, paneTab?: PaneTab) {
 	if (path !== useFarm.getState().path) {
-		history.pushState(null, "", path);
+		history.pushState(null, "", path + location.search);
 		useFarm.setState({ path, paneTab: "overview" });
 	}
 	if (paneTab) useFarm.setState({ paneTab });
@@ -295,7 +295,7 @@ useFarm.subscribe((state) => {
 	const active = activeProject(state);
 	if (active && route(state.path).project !== active.id) {
 		const path = `/projects/${active.id}`;
-		history.replaceState(null, "", path);
+		history.replaceState(null, "", path + location.search);
 		useFarm.setState({ path });
 	}
 });

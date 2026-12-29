@@ -10,6 +10,7 @@
 	"scripts": {
 		"bootstrap": "pnpm install && cargo fetch --locked",
 		"dev": "vite",
+		"prototype": "AGENTS_FARM_VITE_PORT=5199 vite --bypass-lock",
 		"dev:backend": "node scripts/dev-backend.mjs",
 		"dev:all": "node scripts/dev-all.mjs",
 		"build": "vite build",
