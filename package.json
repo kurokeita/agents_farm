@@ -13,6 +13,7 @@
 		"dev:backend": "node scripts/dev-backend.mjs",
 		"dev:all": "node scripts/dev-all.mjs",
 		"build": "vite build",
+		"build:release": "pnpm build && cargo build --release --locked",
 		"typecheck": "tsc",
 		"test": "vitest run",
 		"e2e": "playwright test",
