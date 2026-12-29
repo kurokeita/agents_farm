@@ -57,4 +57,4 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ## Agent setup
 
 - `.agents/` is the source of truth for skills, agents and commands. `.agents/hooks/agent-setup.sh` symlinks them into `.claude/` at session start; the symlinks are not committed.
-- Commit only through the `git-commit` skill in `.agents/skills/git-commit`. Never add attribution lines to a commit or pull request.
+- Commit only through the `git-commit` skill in `.agents/skills/git-commit`.
