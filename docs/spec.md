@@ -605,6 +605,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
 - A GitHub issue with several assignees is mine when I am one of them.
 - An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
+- An unassigned work item that is in progress is shown nowhere, unless it has an unfinished run, a run start on its way or a factory worktree. It stays in the seed bag and the warehouse in the other local states. See Farm view.
 - A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
@@ -2184,7 +2185,8 @@ The farm is the v1 view of a project.
 ### Plots and crops
 
 - A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
-- Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
+- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
+- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree. Any other is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
@@ -2205,7 +2207,7 @@ The farm is the v1 view of a project.
 - A farm starts with one empty plot and always keeps at least one. No other plot is created ahead of time.
 - A plot keeps its place. Other plots never move when a plot is added, emptied or destroyed.
 - A planted seed goes on the first empty plot. With no empty plot, a new plot is created after the last plot and the seed goes there.
-- A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
+- A work item of mine that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
 - On the first poll of a project, plots are placed in order of work item id.
 - A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties when another project comes to hold the work item and this one does not. See Holding.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
