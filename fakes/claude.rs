@@ -338,11 +338,8 @@ fn main() {
         if !asks {
             continue;
         }
-        if lines
-            .front()
-            .is_some_and(|next| parse(next)["type"] == "result")
-        {
-            put(lines.pop_front().unwrap());
+        if let Some(result) = lines.pop_front_if(|next| parse(next)["type"] == "result") {
+            put(result);
         }
         answer_to(&stdin, &message, asked);
     }
