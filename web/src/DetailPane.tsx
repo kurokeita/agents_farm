@@ -343,12 +343,6 @@ function TranscriptList({ stage }: { stage: string }) {
 		observeElementRect: observeRect,
 	});
 	useEffect(() => list.scrollToEnd(), [list]);
-	// End glides to where the end was at the key press, and growing text outruns it. The list takes
-	// over once the glide is done, since a glide still under way would undo its scroll.
-	const toEnd = useRef(false);
-	const stay = () => {
-		toEnd.current = false;
-	};
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
 	function toggle(index: number, row: HTMLElement) {
 		const before = row.getBoundingClientRect().top;
@@ -371,25 +365,16 @@ function TranscriptList({ stage }: { stage: string }) {
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls it
 			tabIndex={0}
 			onKeyDown={(e) => {
-				toEnd.current =
-					!e.shiftKey &&
-					(e.key === "End" || (e.metaKey && e.key === "ArrowDown"));
-				// The list's corrections for the rows it measures on the way up would end the glide.
-				if (
-					!e.shiftKey &&
-					!e.altKey &&
-					(e.key === "Home" || (e.metaKey && e.key === "ArrowUp"))
-				) {
-					// With the list at its start already, the browser would scroll the pane instead.
-					e.preventDefault();
-					list.scrollToOffset(0);
-				}
-			}}
-			onWheel={stay}
-			onPointerDown={stay}
-			onScrollEnd={() => {
-				if (toEnd.current) list.scrollToEnd();
-				stay();
+				if (e.shiftKey || e.altKey) return;
+				const toStart = e.key === "Home" || (e.metaKey && e.key === "ArrowUp");
+				const toEnd = e.key === "End" || (e.metaKey && e.key === "ArrowDown");
+				if (!toStart && !toEnd) return;
+				// The browser would glide. The list's corrections for the rows it measures on the way end
+				// that glide, growing text outruns it, and Chromium goes on with one that is under way
+				// after the next key. At the start already, the browser would scroll the pane instead.
+				e.preventDefault();
+				if (toStart) list.scrollToOffset(0);
+				else list.scrollToEnd();
 			}}
 		>
 			<div className="transcript-rows" style={{ height: list.getTotalSize() }}>
