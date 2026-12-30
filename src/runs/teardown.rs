@@ -366,6 +366,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let listed = items.remove(&number);
         let over = listed.as_ref().is_none_or(WorkItem::is_done);
         let item = listed_or_hidden(state, &tracker, (id, number), listed).await;
+        let counts_none = item.as_ref().is_some_and(|i| i.pull_requests.is_empty());
         let merge = item.as_ref().and_then(merge_of);
         let known = merge
             .as_ref()
@@ -417,6 +418,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let body = if due {
             ALL_MERGED
         } else if over {
+            // A left-out one that comes to count can make the teardown due, so not even a merged one
+            // settles this before the poll of its project.
+            let none_read = BTreeMap::new();
+            if counts_none && !holds.awaited(id, number, &none_read).is_empty() {
+                held_back.insert(number, none_read);
+                continue;
+            }
             NOT_SEEN_MERGED
         } else if state.stopped_by(run.id).is_some() {
             OPEN_AGAIN
