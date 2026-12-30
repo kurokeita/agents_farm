@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -206,11 +206,9 @@ async fn own_page_only(request: Request, next: Next) -> Response {
 }
 
 /// A page of another site could show the farm in a frame and lead the dev to click in it.
-async fn never_in_a_frame(mut response: Response) -> Response {
-    let policy = HeaderValue::from_static("frame-ancestors 'none'");
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-    response
+async fn never_in_a_frame(response: Response) -> impl IntoResponse {
+    let policy = "frame-ancestors 'none'";
+    ([(header::CONTENT_SECURITY_POLICY, policy)], response)
 }
 
 #[tokio::main]
