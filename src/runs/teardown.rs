@@ -329,6 +329,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
     };
+    let mut held_back = BTreeSet::new();
     for number in worktrees {
         let busy = state.unfinished_runs(id).contains_key(&number)
             || state.chores.lock().unwrap().contains_key(&(id, number));
@@ -365,7 +366,8 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 // All that count are merged, so no Notice below fits. A later poll looks again.
-                if holds.is_own_a_guess(id, number) {
+                if !holds.awaited(id, number).is_empty() {
+                    held_back.insert(number);
                     continue;
                 }
                 if state.claim_worktree(&run).is_err() {
@@ -406,6 +408,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         state.report_teardown(&run, body);
         let _ = state.changes.send(());
     }
+    poll::hold_back(state, id, held_back);
 }
 
 async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {

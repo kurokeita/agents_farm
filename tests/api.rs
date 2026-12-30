@@ -15213,6 +15213,8 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
         let is_told = inbox.any(|n| n["reason"] == "teardown due");
         assert_eq!(is_told, own == "abandoned", "{own}: {}", snapshot["inbox"]);
+        let held = if is_told { Value::Null } else { json!(["Web"]) };
+        poll_until(host, |p| p["worktrees"]["1"]["waitsFor"] == held).await;
         let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
         let stored = db.query_row("SELECT COUNT(*) FROM merges", [], |r| r.get(0));
         assert_eq!(stored, Ok(0), "{own}");
@@ -15227,6 +15229,7 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
             host.script(&with_web(reviewed("polled again"), Some(listed)));
             let poll = until_title("polled again").await;
             assert_eq!(poll["worktrees"]["1"]["tearingDown"], false, "{poll}");
+            assert_eq!(poll["worktrees"]["1"]["waitsFor"], Value::Null, "{poll}");
             assert_eq!(item(&poll, 1).unwrap()["state"], "ready-for-merge");
             assert!(worktree.exists());
         } else {
