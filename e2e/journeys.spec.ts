@@ -124,8 +124,8 @@ test("a pinned inbox leaves a narrow window to the farm and is beside it again i
 		expect
 			.poll(() => page.getByRole("main").boundingBox())
 			.toMatchObject({ x, width });
-	await resize(749);
-	await farmAt(0, 749);
+	await resize(719);
+	await farmAt(0, 719);
 	await resize(360);
 	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
 	const pane = page.getByRole("dialog", { name: "Add a farewell" });
@@ -137,9 +137,18 @@ test("a pinned inbox leaves a narrow window to the farm and is beside it again i
 	await inbox.click();
 	await expect(over.getByRole("button", { name: "Unpin" })).toBeVisible();
 
-	await resize(750);
+	await resize(720);
 	await expect(beside).toBeVisible();
-	await farmAt(360, 390);
+	await farmAt(360, 360);
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	await expect(pane).toBeVisible();
+	expect(await pane.boundingBox()).toMatchObject({ x: 360, width: 360 });
+	for (const at of [pane, pane.getByRole("tablist"), page.locator("html")]) {
+		const hidden = await at.evaluate((e) => e.scrollWidth - e.clientWidth);
+		expect(hidden, `${at}`).toBe(0);
+	}
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
 	await beside.getByRole("button", { name: "Close the inbox" }).click();
 	await expect(beside).toBeHidden();
 	await expect(over).toBeHidden();
