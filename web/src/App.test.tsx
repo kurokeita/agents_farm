@@ -1401,6 +1401,33 @@ test("a planted seed leaves the focus with the seed bag, which skips others' see
 	expect(screen.getByRole("dialog", { name: /^Seed bag/ })).toHaveFocus();
 });
 
+test.each(["Cancel", "Escape", "Start run"])(
+	"the seed bag gets the focus when its seed went away under the Plant dialog, closed by %s",
+	async (end) => {
+		stubFetch(200, { run: 1 });
+		polled([workItem(4, "ready-for-agent")]);
+		const seedBag = toolbarButton("Seed bag · 1");
+		act(() => seedBag.focus());
+		fireEvent.click(seedBag);
+		const bag = screen.getByRole("dialog", { name: /^Seed bag/ });
+		const plant = within(bag).getByRole("button", { name: /^Plant.* #4$/ });
+		act(() => plant.focus());
+		fireEvent.click(plant);
+		const ask = screen.getByRole("dialog", { name: "Start work on #4" });
+		await waitFor(() => expect(ask).toContainElement(focused()));
+
+		pollBrings({ workItems: [] });
+		expect(plant).not.toBeInTheDocument();
+		// A choice draws the dialog again, now that the button is gone.
+		await choose("Reviewers", "2");
+		if (end === "Escape") fireEvent.keyDown(focused(), { key: end });
+		else fireEvent.click(within(ask).getByRole("button", { name: end }));
+		await waitFor(() => expect(ask).not.toBeInTheDocument());
+		await act(async () => {});
+		expect(bag).toHaveFocus();
+	},
+);
+
 test("a Plant that fails shows the error in the seed bag", async () => {
 	stubFetch(502, { error: "HTTP 403: Must have triage rights" });
 	const bag = openSeedBag(workItem(2, "needs-info"));

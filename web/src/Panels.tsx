@@ -1,6 +1,6 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { CommandButton } from "./CommandButton";
 import { FilterBar, useFilter } from "./Filters";
 import { FormError } from "./FormError";
@@ -146,6 +146,7 @@ export function SeedBag({
 }) {
 	const filtering = useFilter(project?.id, "seed-bag", items);
 	const [asking, setAsking] = useState<WorkItem>();
+	const trigger = useRef<HTMLButtonElement>(null);
 	if (asking && !props.open) setAsking(undefined);
 
 	async function start(
@@ -202,7 +203,10 @@ export function SeedBag({
 													<Button
 														className="pixel-button go tiny"
 														aria-label={`${plant} #${seed.number}`}
-														onClick={() => setAsking(seed)}
+														onClick={(event) => {
+															trigger.current = event.currentTarget;
+															setAsking(seed);
+														}}
 													>
 														{plant}
 													</Button>
@@ -226,6 +230,7 @@ export function SeedBag({
 					number={asking.number}
 					command={ONLY_COMMAND[asking.state]}
 					project={project}
+					trigger={trigger}
 					onClose={() => setAsking(undefined)}
 					onStart={(command, settings) =>
 						start(asking.number, command, settings)

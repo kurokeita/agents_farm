@@ -113,7 +113,7 @@ export function RunSettingsDialog({
 	/** Without one, the dev chooses between triage and work. */
 	command?: StartCommand;
 	project: Project;
-	trigger?: RefObject<HTMLButtonElement | null>;
+	trigger: RefObject<HTMLButtonElement | null>;
 	onClose: () => void;
 	onStart: (command: StartCommand, settings: RunSettings) => void;
 }) {
@@ -147,7 +147,7 @@ export function RunSettingsDialog({
 				<Dialog.Backdrop className="dialog-backdrop" forceRender />
 				<Dialog.Popup
 					className="dialog panel run-settings"
-					finalFocus={trigger && triggerOrPane(trigger)}
+					finalFocus={triggerOrPane(trigger)}
 				>
 					<Dialog.Title>
 						{only ? titles[only] : `Plant #${number}: triage or work?`}
