@@ -16213,13 +16213,11 @@ async fn a_done_work_item_with_only_a_left_out_pull_request_gets_no_notice_befor
             wait_for(|| !worktree.exists()).await;
             continue;
         }
-        let snapshot = snapshot_until(host, |s| due(s).is_some()).await;
-        let notice = due(&snapshot).unwrap();
+        let notice = due(&snapshot_until(host, |s| due(s).is_some()).await).unwrap();
         let body = notice["body"].as_str().unwrap();
         assert!(body.contains("not seen every pull request"), "{body}");
         assert!(worktree.exists(), "{in_web}, {listed:?}");
-        let kept = |s: &Value| s["farm"]["polls"]["1"]["worktrees"]["1"].clone();
-        snapshot_until(host, |s| kept(s)["waitsFor"] == Value::Null).await;
+        poll_until(host, |p| p["worktrees"]["1"]["waitsFor"] == Value::Null).await;
     }
 }
 

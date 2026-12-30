@@ -366,7 +366,6 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let listed = items.remove(&number);
         let over = listed.as_ref().is_none_or(WorkItem::is_done);
         let item = listed_or_hidden(state, &tracker, (id, number), listed).await;
-        let counts_none = item.as_ref().is_some_and(|i| i.pull_requests.is_empty());
         let merge = item.as_ref().and_then(merge_of);
         let known = merge
             .as_ref()
@@ -374,12 +373,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let due = known == Some(false);
         // Every teardown that ends with its worktree there leaves a Notice, so a restart cut this off.
         let cut_off = due && !noticed.contains(&number) && !state.is_partly_torn_down(run.id);
-        if let Some(item) = item
+        if let Some(item) = &item
             && merge.is_some()
             && (known.is_none() || cut_off)
         {
             let read_before = poll::held_back(state, id, number);
-            let merged = merged_of(&tracker, &holds, (id, number), &item, &read_before).await;
+            let merged = merged_of(&tracker, &holds, (id, number), item, &read_before).await;
             if let Some(merged) = merged {
                 // A failed read can have raised one of these. What a teardown reported stays.
                 if noticed.contains(&number) {
@@ -418,11 +417,11 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let body = if due {
             ALL_MERGED
         } else if over {
-            // A left-out one that comes to count can make the teardown due, so not even a merged one
-            // settles this before the poll of its project.
-            let none_read = BTreeMap::new();
-            if counts_none && !holds.awaited(id, number, &none_read).is_empty() {
-                held_back.insert(number, none_read);
+            // Even a merged one that is left out can still make the teardown due.
+            if item.is_some_and(|item| item.pull_requests.is_empty())
+                && !holds.guessed(id, number).is_empty()
+            {
+                held_back.insert(number, BTreeMap::new());
                 continue;
             }
             NOT_SEEN_MERGED
