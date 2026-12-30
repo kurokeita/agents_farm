@@ -14,7 +14,7 @@ use super::{git, is_worktree, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::kill_tree;
-use crate::projects::{AppState, run_command};
+use crate::projects::{AppState, run_read_only};
 use crate::stages::Stage;
 
 /// What a run start did so far.
@@ -142,7 +142,15 @@ pub(super) async fn take_back(
 pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> Result<(), Leftover> {
     // On a loaded machine `ps` alone can take longer than a short grace time.
     let limit = state.grace + Duration::from_secs(30);
-    let look = no_git_left(worktree, &state.data_dir);
+    no_git_left_within(limit, worktree, &state.data_dir).await
+}
+
+async fn no_git_left_within(
+    limit: Duration,
+    worktree: &Path,
+    data_dir: &Path,
+) -> Result<(), Leftover> {
+    let look = no_git_left(worktree, data_dir);
     timeout(limit, look).await.unwrap_or(Err(Leftover::Unknown))
 }
 
@@ -167,7 +175,7 @@ async fn no_git_left(worktree: &Path, data_dir: &Path) -> Result<(), Leftover> {
         // Without UTF-8 `ps` escapes a path that is not plain ASCII. The time zone is that of `start_time`.
         let mut list = vec!["TZ=UTC", "LC_ALL=C.UTF-8", "ps", "-A", "-ww"];
         list.extend(["-o", "pid=", "-o", "lstart=", "-o", "ucomm=", "-o", "args="]);
-        let Ok(table) = run_command("env", &list).await else {
+        let Ok(table) = run_read_only("env", &list).await else {
             return Err(Leftover::Unknown);
         };
         if let Some(look) = end_git_in(&table, worktree, data_dir).await {
@@ -255,7 +263,7 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
     // Without UTF-8 `lsof` escapes a path that is not plain ASCII.
     let lsof = ["LC_ALL=C.UTF-8", "/usr/sbin/lsof", "-a", "-d", file];
     let lsof = [&lsof[..], &["-Fn", "-p", &pid]].concat();
-    let fields = run_command("env", &lsof).await.ok()?;
+    let fields = run_read_only("env", &lsof).await.ok()?;
     let path = fields.lines().find_map(|line| line.strip_prefix('n'))?;
     Some(path.into())
 }
@@ -322,6 +330,7 @@ mod tests {
 
     use super::*;
     use crate::processes::start_time;
+    use crate::projects::run_command;
 
     /// A folder with a space in its path, by the path that the system names it by.
     fn data_folder() -> (TempDir, PathBuf) {
@@ -409,6 +418,21 @@ mod tests {
 
         let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
         assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn a_look_that_runs_out_of_time_cannot_tell_whether_a_git_is_alive() {
+        let folder = tempfile::tempdir().unwrap();
+        let ours = folder.path().join(folder.path().file_name().unwrap());
+        let (_data, data) = data_folder();
+        // A look ends one git, then waits 50 ms. So at least one of the five outlives four waits.
+        let mut gits: Vec<_> = (0..5).map(|_| cuts(&data, &ours)).collect();
+
+        let look = no_git_left_within(Duration::from_millis(200), &ours, &data).await;
+
+        assert_eq!(look, Err(Leftover::Unknown));
+        assert!(gits.iter_mut().any(|git| git.try_wait().unwrap().is_none()));
+        assert_eq!(no_git_left(&ours, &data).await, Ok(()), "with more time");
     }
 
     #[tokio::test]

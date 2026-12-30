@@ -1,11 +1,11 @@
-use crate::projects::run_command;
+use crate::projects::{run_command, run_read_only};
 
 /// As `ps` words it, in UTC: the time zone can change before the next look. Empty when no such process
 /// is there.
 pub async fn start_time(pid: u32) -> String {
     let pid = pid.to_string();
     let ps = ["TZ=UTC", "LC_ALL=C", "ps", "-o", "lstart=", "-p", &pid];
-    let started = run_command("env", &ps).await.unwrap_or_default();
+    let started = run_read_only("env", &ps).await.unwrap_or_default();
     started.trim().to_string()
 }
 
@@ -15,7 +15,7 @@ pub async fn kill_tree(pid: u32, started: &str) {
     if started.is_empty() || start_time(pid).await != started {
         return;
     }
-    let table = run_command("ps", &["-A", "-o", "pid=", "-o", "ppid="]).await;
+    let table = run_read_only("ps", &["-A", "-o", "pid=", "-o", "ppid="]).await;
     let mut targets = vec![format!("-{pid}")];
     let tree = with_descendants(pid, &table.unwrap_or_default());
     targets.extend(tree.iter().map(u32::to_string));
