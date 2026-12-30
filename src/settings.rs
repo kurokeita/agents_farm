@@ -60,7 +60,7 @@ pub fn create(db: &Connection) -> rusqlite::Result<()> {
 pub fn get<T: DeserializeOwned>(db: &Connection, key: &str) -> Option<T> {
     let sql = "SELECT value FROM settings WHERE key = ?1";
     let value = db.query_row(sql, [key], |r| r.get::<_, String>(0));
-    serde_json::from_str(&value.optional().ok()??).ok()
+    serde_json::from_str(&value.optional().unwrap()?).ok()
 }
 
 pub fn set(db: &Connection, key: &str, value: impl Serialize) -> rusqlite::Result<usize> {
