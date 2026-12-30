@@ -1,6 +1,6 @@
 //! Takes back what a run start did before it failed or before a factory restart cut it off.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::params;
@@ -83,7 +83,7 @@ async fn no_git_left(worktree: &Path) -> bool {
     loop {
         // Without UTF-8 `ps` escapes a path that is not plain ASCII. The time zone is that of `start_time`.
         let mut list = vec!["TZ=UTC", "LC_ALL=C.UTF-8", "ps", "-A", "-ww"];
-        list.extend(["-o", "pid=", "-o", "lstart=", "-o", "args="]);
+        list.extend(["-o", "pid=", "-o", "lstart=", "-o", "ucomm=", "-o", "args="]);
         let Ok(table) = run_command("env", &list).await else {
             return false;
         };
@@ -94,36 +94,73 @@ async fn no_git_left(worktree: &Path) -> bool {
     }
 }
 
-/// `table` holds one process a line: its id, its start time and its command. `None` after a kill, which
-/// the next table has to confirm.
+/// `table` holds one process a line: its id, its start time, the file name of its program and its
+/// command. `None` when the next table has to tell: after a kill, or without the folder of a checkout.
 async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
     let path = format!(" {} ", worktree.display());
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("/{name} ");
-    let has_the_name = |command: &str| {
-        let program = command.split(' ').next().unwrap_or_default();
+    let has_the_name = |program: &str, command: &str| {
+        let first_word = command.split(' ').next().unwrap_or_default();
         let mut either = [" worktree add ", " worktree remove "].iter();
-        program.ends_with("git")
+        // The command alone does not tell where a program path with a space ends.
+        (program == "git" || first_word.ends_with("git"))
             && either.any(|part| command.contains(part))
             && command.contains(&name)
     };
     let processes = table.lines().filter_map(|line| {
         let (pid, rest) = line.trim().split_once(' ')?;
         // As in `Thu Jan  1 00:00:00 1970`.
-        let (started, command) = rest.trim_start().split_at_checked(24)?;
+        let (started, rest) = rest.trim_start().split_at_checked(24)?;
+        let (program, command) = rest.trim_start().split_once(' ')?;
         // With a space at the end, where a `git worktree remove` has the path.
         let command = format!("{} ", command.trim_start());
-        Some((pid.parse().ok()?, started, command))
+        Some((pid.parse().ok()?, started, program, command))
     });
-    let gits = processes.filter(|(_, _, command)| has_the_name(command));
+    let processes: Vec<_> = processes.collect();
+    let gits = processes.iter();
+    let gits = gits.filter(|(_, _, program, command)| has_the_name(program, command));
     let gits: Vec<_> = gits.collect();
-    let ours = gits.iter().find(|(_, _, command)| command.contains(&path));
-    let Some(&(pid, started, _)) = ours else {
+    let ours = gits.iter().find(|(.., command)| command.contains(&path));
+    if let Some(&&(pid, started, ..)) = ours {
+        kill_tree(pid, started).await;
+        return None;
+    }
+    if !gits.is_empty() {
         // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-        return Some(gits.is_empty());
-    };
-    kill_tree(pid, started).await;
-    None
+        return Some(false);
+    }
+    let mut none_left = Some(true);
+    for &(pid, started, program, ref command) in &processes {
+        if program != "git" || !command.ends_with(CHECKOUT) {
+            continue;
+        }
+        let folder = working_folder(pid).await;
+        if folder.is_none() {
+            // It has most likely ended, which the next table tells.
+            none_left = None;
+        } else if folder == worktree.canonicalize().ok() {
+            kill_tree(pid, started).await;
+            return None;
+        }
+    }
+    none_left
+}
+
+/// What a `git worktree add` starts to fill the worktree. It names no path, but it works in the worktree.
+const CHECKOUT: &str = "git reset --hard --no-recurse-submodules ";
+
+async fn working_folder(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    }
+    let pid = pid.to_string();
+    // Without UTF-8 `lsof` escapes a path that is not plain ASCII.
+    let lsof = ["LC_ALL=C.UTF-8", "/usr/sbin/lsof", "-a", "-d", "cwd"];
+    let lsof = [&lsof[..], &["-Fn", "-p", &pid]].concat();
+    let fields = run_command("env", &lsof).await.ok()?;
+    let folder = fields.lines().find_map(|line| line.strip_prefix('n'))?;
+    Some(folder.into())
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -169,6 +206,7 @@ mod tests {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::processes::start_time;
 
     /// Named as a `git worktree` with these arguments, and waits for good.
     fn git_worktree(args: &[&str]) -> Child {
@@ -185,6 +223,96 @@ mod tests {
 
     fn cuts(worktree: &Path) -> Child {
         git_worktree(&["add", "--detach", worktree.to_str().unwrap(), "HEAD"])
+    }
+
+    /// A real `git worktree add` below `folder`, with a space in the path of the program, the clone and
+    /// the worktree. Its checkout waits until `folder` is gone. Also the id of what waits.
+    async fn real_cut_in(folder: &Path) -> (Child, u32, PathBuf) {
+        let clone = folder.join("my clone");
+        let clone_path = clone.to_str().unwrap();
+        let exec_path = run_command("git", &["--exec-path"]).await.unwrap();
+        std::fs::create_dir_all(folder.join("My Tools")).unwrap();
+        let program = folder.join("My Tools/git");
+        std::os::unix::fs::symlink(Path::new(exec_path.trim()).join("git"), &program).unwrap();
+
+        run_command("git", &["init", "-q", clone_path])
+            .await
+            .unwrap();
+        std::fs::write(clone.join(".gitattributes"), "a.txt filter=waits\n").unwrap();
+        std::fs::write(clone.join("a.txt"), "a\n").unwrap();
+        git(clone_path, &["add", "."]).await.unwrap();
+        let author = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        let commit = [&author[..], &["commit", "-qm", "a"]].concat();
+        git(clone_path, &commit).await.unwrap();
+        let waiting = folder.join("waiting");
+        let file = waiting.display();
+        let waits = format!("echo $$ > '{file}'; while [ -e '{file}' ]; do sleep 0.1; done");
+        git(clone_path, &["config", "filter.waits.smudge", &waits])
+            .await
+            .unwrap();
+
+        // Its own name, since `ps` also lists the gits of the other tests.
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let worktree = clone.join(format!("my {name}"));
+        let cut = Command::new(program)
+            .args(["-C", clone_path, "worktree", "add", "--detach"])
+            .arg(&worktree)
+            .arg("HEAD")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let waits = async {
+            loop {
+                let id = std::fs::read_to_string(&waiting).unwrap_or_default();
+                if let Ok(id) = id.trim().parse() {
+                    return id;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let id = timeout(Duration::from_secs(30), waits).await.unwrap();
+        (cut, id, worktree)
+    }
+
+    #[tokio::test]
+    async fn a_git_in_a_path_with_a_space_is_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut our_git, _, ours) = real_cut_in(folder.path()).await;
+
+        assert!(no_git_left(&ours).await);
+
+        let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
+        assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn a_checkout_that_outlived_its_git_is_ended_and_that_of_another_clone_stays_alive() {
+        let (our_folder, their_folder) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut our_git, our_checkout, ours) = real_cut_in(our_folder.path()).await;
+        let (mut their_git, their_checkout, _) = real_cut_in(their_folder.path()).await;
+        our_git.kill().await.unwrap();
+        their_git.kill().await.unwrap();
+        assert_ne!(start_time(our_checkout).await, "");
+        let mut other_git = Command::new("git")
+            .args(["cat-file", "--batch"])
+            .current_dir(&ours)
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        assert!(no_git_left(&ours).await);
+
+        assert!(other_git.try_wait().unwrap().is_none());
+        let ended = async {
+            while !start_time(our_checkout).await.is_empty() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let ended = timeout(Duration::from_secs(5), ended).await;
+        assert!(ended.is_ok(), "still alive");
+        assert_ne!(start_time(their_checkout).await, "");
     }
 
     #[tokio::test]
@@ -244,7 +372,7 @@ mod tests {
         let pid = reused.id().unwrap();
         let before = "Thu Jan  1 00:00:00 1970";
         let table = format!(
-            "  {pid} {before}     git worktree add {} HEAD\n",
+            "  {pid} {before}     git              git worktree add {} HEAD\n",
             ours.display()
         );
 
@@ -252,5 +380,33 @@ mod tests {
 
         let ended = timeout(Duration::from_millis(500), reused.wait()).await;
         assert!(ended.is_err(), "{ended:?}");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_in_an_unknown_folder_leaves_it_open_and_does_not_hide_our_git() {
+        let ours = Path::new("/clone/worktree");
+        let unknown = "  999999999 Thu Jan  1 00:00:00 1970     git              git reset --hard --no-recurse-submodules\n";
+        let mut our_git = cuts(ours);
+        let pid = our_git.id().unwrap();
+        let started = start_time(pid).await;
+        let table = format!(
+            "{unknown}  {pid} {started}     git              git worktree add {} HEAD\n",
+            ours.display()
+        );
+
+        assert_eq!(end_git_in(&table, ours).await, None);
+
+        let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
+        assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
+        assert_eq!(end_git_in(unknown, ours).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_no_git_does_not_count_when_its_command_quotes_one() {
+        let table = "  999999999 Thu Jan  1 00:00:00 1970     zsh              /bin/zsh -c /My Tools/git worktree add /clone/worktree HEAD\n";
+
+        let none_left = end_git_in(table, Path::new("/clone/worktree")).await;
+
+        assert_eq!(none_left, Some(true));
     }
 }
