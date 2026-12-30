@@ -72,9 +72,11 @@ pub(super) async fn take_back(
 /// The `git worktree add` of a factory that ended can live on, and so can its `git worktree remove`.
 /// The first writes into the folder, and deletes it when it fails. The second deletes it, and then
 /// drops git's record of it. Both do that to a folder that a new start cut too. `false` when nobody can
-/// tell whether one is alive, or when it does not end in the grace time.
+/// tell whether one is alive, or when it does not end in time.
 pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool {
-    timeout(state.grace, no_git_left(worktree)).await == Ok(true)
+    // On a loaded machine `ps` alone can take longer than a short grace time.
+    let limit = state.grace + Duration::from_secs(30);
+    timeout(limit, no_git_left(worktree)).await == Ok(true)
 }
 
 async fn no_git_left(worktree: &Path) -> bool {

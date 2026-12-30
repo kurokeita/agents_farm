@@ -7790,7 +7790,10 @@ async fn a_run_goes_into_a_kept_worktree_only_once_no_git_of_a_cut_off_teardown_
     assert!(error.contains("may still delete"), "{error}");
     assert!(leftover.try_wait().unwrap().is_none());
 
-    std::fs::remove_file(farm.host.fakes.path().join("ps")).unwrap();
+    // As on a loaded machine: the look takes longer than the grace time.
+    let slow = "case \"$*\" in *-ww*) sleep 1.5;; esac";
+    let script = format!("#!/bin/sh\nPATH=${{PATH#*:}}\n{slow}\nexec ps \"$@\"\n");
+    farm.host.replace("ps", &script);
     farm.work_again().await;
 
     assert!(!leftover.wait().unwrap().success());
