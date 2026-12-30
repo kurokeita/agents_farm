@@ -123,12 +123,11 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
             // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
             none_left = false;
             command.contains(&path)
-        } else if program == "git" && command.ends_with(CHECKOUT) {
-            // Without an answer it has most likely ended, which the next table tells.
-            let folder = working_folder(pid).await?;
-            worktree.canonicalize().is_ok_and(|real| real == folder)
         } else {
-            false
+            // Without a folder it has most likely ended, which the next table tells.
+            program == "git"
+                && command.ends_with(CHECKOUT)
+                && Some(working_folder(pid).await?) == worktree.canonicalize().ok()
         };
         if ours {
             kill_tree(pid, started).await;
