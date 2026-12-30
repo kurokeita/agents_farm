@@ -230,9 +230,7 @@ const keepTabStops = ({ currentTarget }: FocusEvent<HTMLElement>) => {
 	for (const stop of currentTarget.querySelectorAll<HTMLElement>(
 		"[data-tabindex]",
 	)) {
-		const { tabindex } = stop.dataset;
-		if (tabindex) stop.setAttribute("tabindex", tabindex);
-		else stop.removeAttribute("tabindex");
+		stop.tabIndex = 0;
 		delete stop.dataset.tabindex;
 	}
 };
@@ -270,38 +268,6 @@ export function InboxPanel({
 	const notifications = useNotifications(onOpen);
 	/** Ahead of the farm, also for the Tab key and a screen reader. */
 	const place = useRef<HTMLDivElement>(null);
-	const contents = (
-		<>
-			<div className="pane-actions">
-				<Dialog.Title>Inbox</Dialog.Title>
-				<Button
-					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
-					onClick={() => onPin(!pinned)}
-				>
-					{pinned ? "Unpin" : "Pin"}
-				</Button>
-				<Button
-					className="pixel-button tiny close"
-					aria-label="Close the inbox"
-					onClick={onClose}
-				>
-					×
-				</Button>
-				<Tick
-					label="Desktop notifications"
-					checked={notifications.checked}
-					onChange={notifications.turn}
-					hint={`${notifications.missing || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
-					disabledBecause={
-						notifications.supported
-							? undefined
-							: "This browser has no desktop notifications."
-					}
-				/>
-			</div>
-			<InboxEntries entries={entries} onOpen={onOpen} />
-		</>
-	);
 	return (
 		<>
 			{/* Announces nothing, but Base UI hides no aria-live element behind an open dialog. */}
@@ -322,7 +288,36 @@ export function InboxPanel({
 						finalFocus={!beside}
 						{...(beside && BESIDE)}
 					>
-						{contents}
+						<div className="pane-actions">
+							<Dialog.Title>Inbox</Dialog.Title>
+							<Button
+								className={
+									pinned ? "pixel-button tiny go" : "pixel-button tiny"
+								}
+								onClick={() => onPin(!pinned)}
+							>
+								{pinned ? "Unpin" : "Pin"}
+							</Button>
+							<Button
+								className="pixel-button tiny close"
+								aria-label="Close the inbox"
+								onClick={onClose}
+							>
+								×
+							</Button>
+							<Tick
+								label="Desktop notifications"
+								checked={notifications.checked}
+								onChange={notifications.turn}
+								hint={`${notifications.missing || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
+								disabledBecause={
+									notifications.supported
+										? undefined
+										: "This browser has no desktop notifications."
+								}
+							/>
+						</div>
+						<InboxEntries entries={entries} onOpen={onOpen} />
 					</Dialog.Popup>
 				</Dialog.Portal>
 			</Dialog.Root>
