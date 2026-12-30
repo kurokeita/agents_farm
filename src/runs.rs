@@ -91,15 +91,6 @@ pub const TABLES: &str = "
         place INTEGER NOT NULL DEFAULT 0
     );";
 
-/// Two factories can share a clone and hold it under the same project id, so the names of their
-/// worktrees carry this id. Made once per data folder.
-pub const FACTORY: &str = "
-    CREATE TABLE IF NOT EXISTS factory (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        factory_id TEXT NOT NULL
-    );
-    INSERT OR IGNORE INTO factory (id, factory_id) VALUES (1, lower(hex(randomblob(4))));";
-
 pub const AGENTS_BY_RUN: &str = "CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
 /// A work item number means another work item under another Tracker URL, so a run belongs to the

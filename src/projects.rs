@@ -20,16 +20,15 @@ use tokio::time::timeout;
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
-use crate::farmhands::{self, Line};
+use crate::farmhands::Line;
 use crate::feedback::{self, Message};
 use crate::filters;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::processes::{kill_tree, start_time};
-use crate::run_settings;
 use crate::runs::{self, Chore, Halt, Planting};
-use crate::tab_title;
+use crate::settings::{self, FACTORY_ID};
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
@@ -46,6 +45,8 @@ static GIT_TIMEOUT: LazyLock<Duration> =
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
+    /// Two factories can share a clone and hold it under the same project id, so the names of
+    /// their worktrees carry this id. Made once per data folder.
     pub factory_id: String,
     pub changes: broadcast::Sender<()>,
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
@@ -95,24 +96,15 @@ impl AppState {
         LazyLock::force(&TRACKER_TIMEOUT);
         LazyLock::force(&GIT_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
-        db.execute_batch(runs::FACTORY)
-            .expect("create factory table");
-        let factory_id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
+        settings::create(&db).expect("create settings table");
+        let factory_id = settings::get(&db, FACTORY_ID);
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         db.execute_batch(feedback::TABLE)
             .expect("create feedback table");
-        db.execute_batch(run_settings::TABLE)
-            .expect("create run defaults table");
-        db.execute_batch(tab_title::TABLE)
-            .expect("create tab title table");
-        db.execute_batch(farmhands::TABLE)
-            .expect("create farmhand limit table");
-        db.execute_batch(filters::TABLES)
-            .expect("create filter tables");
-        db.execute_batch(runs::restart::TABLE)
-            .expect("create data folder table");
+        db.execute_batch(filters::TABLE)
+            .expect("create filters table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use crate::settings;
+
 use super::rework::Rework;
 use super::{
     Run, Start, finish, first_turns, go_on_from_line, next_stage, reported, stage_in,
@@ -32,19 +34,15 @@ struct CutOff {
 }
 
 /// Where the data folder was at the last start.
-pub const TABLE: &str = "
-    CREATE TABLE IF NOT EXISTS data_folder (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        path TEXT NOT NULL
-    );";
+const DATA_FOLDER: &str = "host.data_folder";
 
 /// Before the first request and the first poll, which would find runs at work that are not.
 pub async fn recover(state: &Arc<AppState>) {
     let cut_off = cut_off_agents(state);
     let folder = state.data_dir.to_string_lossy();
-    let before: Vec<String> = state.rows("SELECT path FROM data_folder", [], |r| r.get(0));
+    let before: Option<String> = settings::get(&state.db.lock().unwrap(), DATA_FOLDER);
     // In a copy, the process ids are those of the original's agents, which may be at work.
-    if before.first().is_some_and(|before| *before == folder) {
+    if before.is_some_and(|before| before == folder) {
         for agent in &cut_off {
             if let Some((pid, started)) = &agent.process {
                 kill_tree(*pid, started).await;
@@ -52,8 +50,7 @@ pub async fn recover(state: &Arc<AppState>) {
         }
     }
     let ended = settle(state, cut_off).await;
-    let store = "INSERT OR REPLACE INTO data_folder (id, path) VALUES (1, ?1)";
-    if let Err(e) = state.db.lock().unwrap().execute(store, [folder]) {
+    if let Err(e) = settings::set(&state.db.lock().unwrap(), DATA_FOLDER, &folder) {
         eprintln!("could not store the path of the data folder: {e}");
     }
     state.start_polls();

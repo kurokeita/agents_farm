@@ -385,7 +385,8 @@ Draft state and status:
 
 - `isDraft` is a boolean on the pull request. `status` is `active`, `abandoned` or `completed`.
 - `az repos pr update --id P --draft false` publishes a draft, and `--draft true` returns it to draft.
-- Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. Any other error fails the poll.
+- Each poll lists the active pull requests of every project that a linked pull request is in, 100 per call. Both `az repos pr list` and `az repos pr show` print `isDraft`. A linked pull request that is not in the list is not open. Neither is one in a project that was deleted or that the dev may not read, which `az` reports as `VS800075`. The factory logs such a project once and does not ask about it again until it restarts. Any other error fails the poll.
+- An `az` that crashes prints a Python traceback after the `ERROR:` line that says why. The factory keeps only that line as the error.
 - The list says nothing about a merge. For a work item with a factory worktree and no open pull request, the host runs `az repos pr show --id P` for each linked pull request that the project counts, on every poll, until it has stored the merge. `completed` is merged, and `lastMergeSourceCommit.commitId` is the last commit of its branch. An abandoned one is not merged.
 - **Unverified:** that a completed pull request still has its `lastMergeSourceCommit` after its branch is deleted.
 
@@ -605,6 +606,7 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
 - A GitHub issue with several assignees is mine when I am one of them.
 - An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
+- An unassigned work item that is in progress is shown nowhere, unless it has an unfinished run, a run start on its way or a factory worktree. It stays in the seed bag and the warehouse in the other local states. See Farm view.
 - A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
@@ -1813,15 +1815,16 @@ The SQLite file holds:
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
 - The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. Each has its instruction, its Details tick and its text as the list had it at the start. With them go the dialog-wide instructions, the link of the pull request, the last commit of the branch from before the run and the one after its first Fix, and whether the remote branch has the latter. What became of each row is in the outcome file.
 - Each agent's session id, and its farmhand number until its run pauses.
-- The default run settings, as one row for the whole factory.
-- The tab title prefix, as one row for the whole factory. No run stores a copy of it.
-- Hide others' items, as one row for the whole factory.
-- The farmhand limit, as one row for the whole factory.
+- Each value that is one for the whole factory, as JSON text under its key in one settings table. A `dev.` key is a value that the dev sets, a `host.` key one that the host owns. See [ADR 0004](adr/0004-factory-wide-values-in-one-settings-table.md). A data folder from before that table has its values moved at the first start.
+- The default run settings, under `dev.` in the settings table.
+- The tab title prefix, under `dev.` in the settings table. No run stores a copy of it.
+- Hide others' items, under `dev.` in the settings table.
+- The farmhand limit, under `dev.` in the settings table.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the clone, the factory id, the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry, and the rows and instructions of a rework run. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
-- The path of the data folder at the last start. See Run lifecycle.
-- The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed.
+- The path of the data folder at the last start, under `host.` in the settings table. See Run lifecycle.
+- The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed. Also under `host.` in the settings table.
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
@@ -2184,7 +2187,8 @@ The farm is the v1 view of a project.
 ### Plots and crops
 
 - A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
-- Only a work item of mine or an unassigned one gets a plot. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
+- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
+- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree. Any other is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
 - One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
@@ -2205,7 +2209,7 @@ The farm is the v1 view of a project.
 - A farm starts with one empty plot and always keeps at least one. No other plot is created ahead of time.
 - A plot keeps its place. Other plots never move when a plot is added, emptied or destroyed.
 - A planted seed goes on the first empty plot. With no empty plot, a new plot is created after the last plot and the seed goes there.
-- A work item of mine, or an unassigned one, that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
+- A work item of mine that is already in progress without a Plant in this factory gets a plot by the same placement rule, with no farmhand walk. Examples are a pull request opened by hand and the first poll of a new project.
 - On the first poll of a project, plots are placed in order of work item id.
 - A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties when another project comes to hold the work item and this one does not. See Holding.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.

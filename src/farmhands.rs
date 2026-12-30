@@ -13,14 +13,10 @@ use tokio::sync::oneshot;
 
 use crate::projects::{AppState, Failure, bad_request};
 use crate::runs::not_stored;
+use crate::settings;
 
 const DEFAULT_LIMIT: i64 = 12;
-
-pub const TABLE: &str = "
-    CREATE TABLE IF NOT EXISTS farmhand_limit (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        farmhands INTEGER NOT NULL
-    );";
+const LIMIT: &str = "dev.farmhand_limit";
 
 #[derive(Clone, Copy)]
 pub struct Request {
@@ -94,9 +90,8 @@ pub fn held_by(db: &Connection, run: i64) -> rusqlite::Result<Vec<i64>> {
 
 impl AppState {
     pub fn farmhand_limit(&self) -> i64 {
-        let stored = self.rows("SELECT farmhands FROM farmhand_limit", [], |r| r.get(0));
-        let limit = stored.first().copied().unwrap_or(DEFAULT_LIMIT);
-        limit.min(self.max_farmhands)
+        let stored = settings::get(&self.db.lock().unwrap(), LIMIT);
+        stored.unwrap_or(DEFAULT_LIMIT).min(self.max_farmhands)
     }
 
     pub fn busy_farmhands(&self) -> Vec<BusyFarmhand> {
@@ -211,8 +206,7 @@ pub async fn save_limit(
         let message = format!("The farmhand limit is a whole number from 1 to {max}");
         return Err(bad_request(message));
     }
-    let sql = "INSERT OR REPLACE INTO farmhand_limit (id, farmhands) VALUES (1, ?1)";
-    let saved = state.db.lock().unwrap().execute(sql, [farmhands]);
+    let saved = settings::set(&state.db.lock().unwrap(), LIMIT, farmhands);
     saved.map_err(not_stored)?;
     let _ = state.changes.send(());
     state.deal();

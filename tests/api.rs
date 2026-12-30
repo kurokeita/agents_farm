@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -8,6 +8,17 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 const GRACE: Duration = Duration::from_secs(1);
+
+fn real_fake(name: &str) -> PathBuf {
+    match name {
+        "gh" => env!("CARGO_BIN_EXE_fake_gh").into(),
+        "az" => env!("CARGO_BIN_EXE_fake_az").into(),
+        "claude" => env!("CARGO_BIN_EXE_fake_claude").into(),
+        _ => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fakes")
+            .join(name),
+    }
+}
 
 struct Host {
     child: Child,
@@ -44,10 +55,7 @@ impl Host {
     fn start_with_env(data_dir: &Path, scenario: Value, overrides: &[(&str, u64)]) -> Host {
         let fakes = tempfile::tempdir().unwrap();
         for fake in ["gh", "az", "claude"] {
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fakes")
-                .join(fake);
-            std::os::unix::fs::symlink(source, fakes.path().join(fake)).unwrap();
+            std::os::unix::fs::symlink(real_fake(fake), fakes.path().join(fake)).unwrap();
         }
         let scenario_file = fakes.path().join("scenario.json");
         std::fs::write(&scenario_file, scenario.to_string()).unwrap();
@@ -1307,7 +1315,8 @@ async fn work_items_in_progress_get_plots_that_keep_their_place_across_a_restart
     let data = tempfile::tempdir().unwrap();
     let mut changes = vec![
         (41, facts(&[], &["kurokeita"])),
-        (39, drafted(&[])),
+        (38, drafted(&[])),
+        (39, drafted(&["kurokeita"])),
         (40, drafted(&["someone"])),
         (42, facts(&[], &["someone"])),
     ];
@@ -2460,8 +2469,12 @@ async fn a_waiting_retry_stage_goes_back_to_paused_with_all_it_had() {
 
 impl TriageFarm {
     async fn until_not_started(&self, why: &str) {
-        let notice = self.inbox_of(1).await.remove(0);
-        assert_eq!(notice["reason"], "not started", "{notice}");
+        // A poll that failed before the scenario was there keeps a notice of its own until a good one.
+        let alone = |s: &Value| {
+            let inbox = s["inbox"].as_array().unwrap();
+            inbox.len() == 1 && inbox[0]["reason"] == "not started"
+        };
+        let notice = snapshot_until(&self.host, alone).await["inbox"][0].clone();
         assert_eq!(notice["title"], "Run not started");
         assert_eq!(notice["workItem"], TRIAGED);
         assert_eq!(notice["actions"], json!(["dismiss"]));
@@ -6010,8 +6023,8 @@ async fn a_late_save_that_brings_the_old_area_back_polls_it_again() {
     poll_until(&farm.host, |p| p["status"] == "ok").await;
     let [gate, asked] = ["gate", "asked"].map(|name| farm.host.fakes.path().join(name));
     let hold_the_first_auth_check = format!(
-        "#!/bin/sh\ncase \"$*\" in *'$top=1 '*) test -f '{asked}' || {{ echo > '{asked}'; while ! test -f '{gate}'; do sleep 0.02; done; }};; esac\nexec '{}/fakes/az' \"$@\"\n",
-        env!("CARGO_MANIFEST_DIR"),
+        "#!/bin/sh\ncase \"$*\" in *'$top=1 '*) test -f '{asked}' || {{ echo > '{asked}'; while ! test -f '{gate}'; do sleep 0.02; done; }};; esac\nexec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_fake_az"),
         asked = asked.display(),
         gate = gate.display(),
     );
@@ -6087,6 +6100,24 @@ async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
     let body = notice("poll failed").await;
     assert!(body.contains("unexpected az output"), "{body}");
 
+    // A crashed `az` says why, then prints its traceback.
+    let crashed = "ERROR: The command failed with an unexpected error. Here is the traceback:\n\
+        ERROR: Connection broken\n\
+        Traceback (most recent call last):\n  File \"cli.py\", line 233, in invoke\n\
+        requests.exceptions.ChunkedEncodingError: Connection broken\n\
+        To check existing issues, please visit: https://github.com/Azure/azure-cli/issues";
+    farm.host.script(&failing(1, 1, crashed));
+    let said_why = |s: &Value| {
+        s["inbox"][0]["body"]
+            .to_string()
+            .contains("Connection broken")
+    };
+    let body = snapshot_until(&farm.host, said_why).await["inbox"][0]["body"].to_string();
+    assert!(
+        !body.contains("raceback") && !body.contains("cli.py"),
+        "{body}"
+    );
+
     // What the extension says when the server rejects a stored token.
     let rejected = "ERROR: The requested resource requires user authentication: \
         https://dev.azure.com/acme/agents-farm/_apis/wit/wiql";
@@ -6106,8 +6137,10 @@ async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
 }
 
 #[tokio::test]
-async fn a_pull_request_in_an_unreadable_project_does_not_fail_the_poll() {
-    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+async fn an_unreadable_project_of_a_pull_request_is_asked_about_once() {
+    let planted = format!("{IN_SPRINT}{PLANTED}");
+    let scopes = [IN_SPRINT, &planted];
+    let mut scenario = azure_scenario(&recorded_azure(), &scopes);
     let list = &mut scenario["az"][2];
     list["exit"] = 1.into();
     list["stdout"] = "".into();
@@ -6115,12 +6148,39 @@ async fn a_pull_request_in_an_unreadable_project_does_not_fail_the_poll() {
         '00000000-0000-0000-0000-000000000001' does not exist, or you do not have permission to \
         access it."
         .into();
-    let farm = AzureFarm::start(scenario, 60_000).await;
+    let farm = AzureFarm::start(scenario, 100).await;
 
     let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
 
     assert_eq!(poll["status"], "ok");
     assert_ne!(item(&poll, 2).unwrap()["state"], "drafted");
+
+    // No answer for the list is left, so a poll that asks again fails and never shows the title.
+    let renamed = azure_with(2, json!({"System.Title": "Renamed"}));
+    let mut later = azure_scenario(&renamed, &scopes);
+    later["az"].as_array_mut().unwrap().remove(2);
+    farm.host.script(&later);
+    let is_renamed = |p: &Value| item(p, 2).is_some_and(|w| w["title"] == "Renamed");
+    let poll = poll_until(&farm.host, is_renamed).await;
+
+    assert_eq!(poll["status"], "ok");
+    assert_ne!(item(&poll, 2).unwrap()["state"], "drafted");
+    let errors = farm.host.errors.lock().unwrap();
+    assert_eq!(errors.matches("left out the pull requests").count(), 1);
+}
+
+#[tokio::test]
+async fn another_error_of_the_pull_request_list_fails_the_poll() {
+    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    let list = &mut scenario["az"][2];
+    list["exit"] = 1.into();
+    list["stdout"] = "".into();
+    list["stderr"] = "ERROR: Operation returned a 503 status code.".into();
+    let farm = AzureFarm::start(scenario, 60_000).await;
+
+    let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
+
+    assert_eq!(poll["status"], "failed");
 }
 
 #[tokio::test]
@@ -7039,10 +7099,11 @@ async fn a_run_start_ends_when_the_work_item_is_taken_or_closed_after_the_claim(
 #[tokio::test]
 async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
     let release = [set_field("AssignedTo", "")];
+    let taken = azure_seed("New", "needs-info", "octocat");
     for (before, after, released) in [
         ("", azure_seed("New", "needs-info", "me"), true),
         ("", azure_seed("New", "ready-for-agent", "me"), false),
-        ("", azure_seed("New", "needs-info", "octocat"), false),
+        ("", taken.clone(), false),
         ("", azure_seed("New", "wontfix", "me"), true),
         ("me", azure_seed("New", "needs-info", "me"), false),
     ] {
@@ -7064,7 +7125,15 @@ async fn an_azure_devops_run_releases_its_own_claim_and_no_other() {
 
         assert_eq!(runs.command("triage", &run_settings()).await.0, 200);
 
-        runs.until_run_is("finished").await;
+        // A poll that sees the other assignee before the agent ends stops the run.
+        let over = if after == taken {
+            "stopped"
+        } else {
+            "finished"
+        };
+        let ended =
+            |p: &Value| [json!("finished"), json!(over)].contains(&p["runs"]["1"][0]["state"]);
+        poll_until(&runs.farm.host, ended).await;
         let releases = runs
             .writes()
             .iter()
@@ -9771,9 +9840,7 @@ impl Host {
     /// From here on each call of `fake` adds a line to the file `held` and waits for the file `go`.
     fn hold(&self, fake: &str) {
         let fakes = self.fakes.path();
-        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fakes")
-            .join(fake);
+        let real = real_fake(fake);
         let script = format!(
             "#!/bin/sh\ncd '{}'\necho \"$*\" >> held\nwhile ! test -f go; do sleep 0.02; done\nexec '{}' \"$@\"\n",
             fakes.display(),
@@ -9784,9 +9851,7 @@ impl Host {
 
     /// The next call of `fake` with `write` in it goes through and never ends.
     fn hang_after(&self, fake: &str, write: &str) {
-        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fakes")
-            .join(fake);
+        let real = real_fake(fake);
         let script = format!(
             "#!/bin/sh\n'{}' \"$@\"\ncode=$?\ncase \"$*\" in *'{write}'*) exec sleep 60;; esac\nexit $code\n",
             real.display()
@@ -10197,8 +10262,12 @@ async fn a_file_from_before_ids_were_kept_for_good_keeps_every_row_and_is_change
     let [widgets, gadgets] = ["Widgets", "Gadgets"].map(Value::from);
     assert_eq!(names, [(&2.into(), &widgets), (&5.into(), &gadgets)]);
     assert_eq!(snapshot["farm"]["polls"]["5"]["runs"]["7"][0]["id"], 9);
+    // The host has no scenario, so a poll that failed before the host ended left its own notice.
+    let poll_failed = rusqlite::types::Value::Text("poll failed".into());
+    let poll_failed = ("reason".to_string(), poll_failed);
     for (table, before) in TABLES.into_iter().zip(before) {
-        let after = rows_of(&open(), table);
+        let mut after = rows_of(&open(), table);
+        after.retain(|row| !row.contains(&poll_failed));
         assert_eq!(after.len(), before.len());
         for (after, before) in after.iter().zip(&before) {
             assert_eq!(after[..before.len()], before[..], "{table}");
@@ -10579,7 +10648,8 @@ async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
     assert_eq!(first["inbox"][0]["reason"], "interrupted by a restart");
     assert!(pids.0.iter().all(is_alive), "a copy");
 
-    farm.db().execute("DELETE FROM data_folder", []).unwrap();
+    let forget = "DELETE FROM settings WHERE key = 'host.data_folder'";
+    farm.db().execute(forget, []).unwrap();
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
     farm.restart_notice("implement", "retry").await;
     assert!(pids.0.iter().all(is_alive), "an older one");
@@ -13762,8 +13832,8 @@ const OUR_URL: &str = "https://github.com/kurokeita/agents_farm";
 /// repo and the number.
 fn worktree_in(clone: &Path, data: &Path, kind: &str, item: &str) -> std::path::PathBuf {
     let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
-    let id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
-    let id: String = id.unwrap();
+    let stored = "SELECT value ->> '$' FROM settings WHERE key = 'host.factory_id'";
+    let id: String = db.query_row(stored, [], |r| r.get(0)).unwrap();
     let name = format!("{kind}-{id}-1-{item}");
     let clone = clone.canonicalize().unwrap();
     clone.join(".claude/worktrees").join(name)
@@ -15121,7 +15191,9 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_open_pull_request_was
         let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
         let body = azure_body(web.path(), &body);
         let host = &runs.farm.host;
-        host.script(&with_web(reviewed("before"), Some(&[])));
+        // The first host never sees the pull requests: without Web it would count the open one as its own.
+        let unlinked = azure_linked_to(azure_seed("Committed", "", "me"), &[], &[]);
+        host.script(&with_web(unlinked, Some(&[])));
         let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
         assert_eq!(added.0, 200, "{}", added.1);
         snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
