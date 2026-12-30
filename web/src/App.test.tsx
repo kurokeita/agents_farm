@@ -724,6 +724,24 @@ test("the dialog moves focus inside, closes on Escape and gives focus back", asy
 	await waitFor(() => expect(plus).toHaveFocus());
 });
 
+test("a detail pane that the address names waits, with the focus, until the project dialog is closed", async () => {
+	editWidgets();
+	const dialog = screen.getByRole("dialog");
+	await waitFor(() => expect(dialog).toContainElement(focused()));
+	fill("Name", "Typed");
+
+	// What the browser's Back does to the page.
+	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
+	expect(screen.getAllByRole("dialog", { hidden: true })).toEqual([dialog]);
+	expect(dialog).toContainElement(focused());
+	expect(screen.getByLabelText("Name")).toHaveValue("Typed");
+
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	const pane = await screen.findByRole("dialog", { name: "#7" });
+	expect(dialog).not.toBeInTheDocument();
+	await waitFor(() => expect(pane).toContainElement(focused()));
+});
+
 const removeProject = () =>
 	screen.queryByRole("button", { name: "Remove project" });
 const confirmRemoval = () =>
