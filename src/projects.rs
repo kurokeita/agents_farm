@@ -809,7 +809,7 @@ async fn run_within(
     let run = tokio::spawn(async move {
         // Before the first wait for it, since a program that ended keeps its id until then.
         let started = match pid {
-            Some(pid) => start_time(pid).await,
+            Some(pid) => timeout(limit, start_time(pid)).await.unwrap_or_default(),
             None => String::new(),
         };
         let mut answer = pin!(answer_of(&program, spawned, &input));
