@@ -19,6 +19,7 @@ use super::{
     port_gets, run_chore, worktree_of,
 };
 use crate::farmhands::Farmhand;
+use crate::holds::Holds;
 use crate::inbox;
 use crate::poll::{self, Tracker};
 use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
@@ -135,6 +136,16 @@ impl AppState {
             params![project.id, project.tracker_url, run.number, merge, past],
         )?;
         Ok(())
+    }
+
+    /// Whether it could store that a teardown was due for `merged`.
+    fn store_due(&self, run: &Run, merged: &BTreeMap<String, String>) -> bool {
+        let merge = json!(merged.keys().collect::<Vec<_>>()).to_string();
+        let stored = self.store_merge(run, &merge, false);
+        if let Err(e) = &stored {
+            eprintln!("could not store the merge of #{}: {e}", run.number);
+        }
+        stored.is_ok()
     }
 
     /// For a new run in the worktree: what was merged before it does not end its worktree. `as_read` is
@@ -352,20 +363,9 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let Some(run) = state.last_working_run(id, number) else {
             continue;
         };
-        let not_read = |e: String| eprintln!("could not read the merge of #{number}: {e}");
         let listed = items.remove(&number);
-        // Every poll reads the work items that have a worktree, so one that is not there is Hidden.
         let over = listed.as_ref().is_none_or(WorkItem::is_done);
-        let item = match listed {
-            None => tracker
-                .read_any(number)
-                .await
-                .map_err(not_read)
-                .ok()
-                .flatten()
-                .map(|item| state.own(id, item)),
-            listed => listed,
-        };
+        let item = listed_or_hidden(state, &tracker, (id, number), listed).await;
         let merge = item.as_ref().and_then(merge_of);
         let known = merge
             .as_ref()
@@ -377,34 +377,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             && merge.is_some()
             && (known.is_none() || cut_off)
         {
-            // A merge is final, so a look takes it from the one before while the teardown waits. One
-            // that was closed without a merge can still be merged.
             let read_before = poll::held_back(state, id, number);
-            let head_of = async |pull_request: &LinkedPullRequest| {
-                if let Some(head) = read_before.get(&pull_request.handle) {
-                    return Some(head.clone());
-                }
-                let head = tracker.merge(pull_request).await.map_err(not_read);
-                head.ok().flatten()
-            };
-            let own = async {
-                let mut merged = BTreeMap::new();
-                for closed in item.closed_pull_requests() {
-                    merged.insert(closed.handle.clone(), head_of(closed).await?);
-                }
-                Some(merged)
-            };
-            if let Some(mut merged) = own.await {
+            let merged = merged_of(&tracker, &holds, (id, number), &item, &read_before).await;
+            if let Some(merged) = merged {
                 // A failed read can have raised one of these. What a teardown reported stays.
                 if noticed.contains(&number) {
                     for body in [ALL_MERGED, NOT_SEEN_MERGED, OPEN_AGAIN] {
                         state.close_teardown(id, number, body);
-                    }
-                }
-                for left_out in holds.guessed(id, number) {
-                    // One that cannot be read counts as not merged.
-                    if let Some(head) = head_of(&left_out).await {
-                        merged.insert(left_out.handle, head);
                     }
                 }
                 // All that count are merged, so no Notice below fits. A later poll looks again.
@@ -413,8 +392,6 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                     continue;
                 }
                 poll::let_go(state, id, number);
-                // With the left-out ones, which are no new merge when they count later.
-                let merge = json!(merged.keys().collect::<Vec<_>>()).to_string();
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }
@@ -423,18 +400,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                     state.end_chore(&run);
                     continue;
                 }
-                match state.store_merge(&run, &merge, false) {
-                    // Nothing retries by itself, and that teardown left its own Notice.
-                    Ok(()) if state.is_partly_torn_down(run.id) => state.end_chore(&run),
-                    Ok(()) => {
-                        poll::refresh(state, id);
-                        let heads = merged.into_values().collect();
-                        tokio::spawn(tear_down_unasked(state.clone(), run, heads));
-                    }
-                    Err(e) => {
-                        eprintln!("could not store the merge of #{number}: {e}");
-                        state.end_chore(&run);
-                    }
+                // Nothing retries by itself, and that teardown left its own Notice.
+                if state.is_partly_torn_down(run.id) {
+                    state.store_due(&run, &merged);
+                    state.end_chore(&run);
+                } else {
+                    poll::refresh(state, id);
+                    tokio::spawn(tear_down_unasked(state.clone(), run, merged));
                 }
                 continue;
             }
@@ -457,10 +429,93 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     poll::hold_back(state, id, &tracker, held_back);
 }
 
-async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {
-    // Before the check, since work can come into the worktree while the teardown waits.
+/// As the project counts it. Every poll reads the work items that have a worktree, so one that is not
+/// `listed` is Hidden.
+async fn listed_or_hidden(
+    state: &AppState,
+    tracker: &Tracker,
+    (id, number): (i64, i64),
+    listed: Option<WorkItem>,
+) -> Option<WorkItem> {
+    if listed.is_some() {
+        return listed;
+    }
+    let read = tracker.read_any(number).await;
+    let item = read.unwrap_or_else(|e| {
+        eprintln!("could not read the merge of #{number}: {e}");
+        None
+    });
+    item.map(|item| state.own(id, item))
+}
+
+/// The last commit of each merged pull request, by handle, with the left-out ones, which are no new
+/// merge when they count later. `None` while one that counts is not merged or cannot be read. A
+/// merge is final, so none of `read_before` is read again.
+async fn merged_of(
+    tracker: &Tracker,
+    holds: &Holds,
+    (id, number): (i64, i64),
+    item: &WorkItem,
+    read_before: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let head_of = async |pull_request: &LinkedPullRequest| {
+        if let Some(head) = read_before.get(&pull_request.handle) {
+            return Some(head.clone());
+        }
+        let head = tracker.merge(pull_request).await;
+        head.unwrap_or_else(|e| {
+            eprintln!("could not read the merge of #{number}: {e}");
+            None
+        })
+    };
+    let mut merged = BTreeMap::new();
+    for closed in item.closed_pull_requests() {
+        merged.insert(closed.handle.clone(), head_of(closed).await?);
+    }
+    for left_out in holds.guessed(id, number) {
+        // One that cannot be read counts as not merged.
+        if let Some(head) = head_of(&left_out).await {
+            merged.insert(left_out.handle, head);
+        }
+    }
+    Some(merged)
+}
+
+/// `merged_of` for a teardown that was due and may have waited since. `None` when it is not due by
+/// the latest poll. After a failed poll nobody can tell, so that is `None` too.
+async fn still_due(
+    state: &AppState,
+    run: &Run,
+    read_before: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let of @ (id, number) = run.of();
+    // With a new Tracker URL, the project can have another run of the same number.
+    let latest = run_with_worktree(state, id, number).ok()?;
+    if latest.id != run.id {
+        return None;
+    }
+    let (tracker, mut items, holds) = poll::latest(state, id, &BTreeSet::from([number]))?;
+    let item = listed_or_hidden(state, &tracker, of, items.remove(&number)).await?;
+    if state.known_merge(id, number, &merge_of(&item)?) == Some(true) {
+        return None;
+    }
+    let merged = merged_of(&tracker, &holds, of, &item, read_before).await?;
+    let is_due = holds.awaited(id, number, &merged).is_empty();
+    is_due.then_some(merged)
+}
+
+async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: BTreeMap<String, String>) {
+    // Before the checks, since the pull requests and the worktree can change while the teardown waits.
     let (farmhand, _) = state.farmhand_for_teardown(&mut run, false).await;
-    let unsaved = in_time(unsaved_in(&run, &merged)).await;
+    // Without a Notice: the look after each good poll starts it again once it is due.
+    let Some(merged) = still_due(&state, &run, &merged).await else {
+        return state.end_chore(&run);
+    };
+    if !state.store_due(&run, &merged) {
+        return state.end_chore(&run);
+    }
+    let heads = Vec::from_iter(merged.into_values());
+    let unsaved = in_time(unsaved_in(&run, &heads)).await;
     let not_started = match unsaved {
         Ok(unsaved) if unsaved.is_empty() => match state.start_own_teardown(&mut run, farmhand) {
             Ok(own) => return tear_down(&state, run, own, false).await,
