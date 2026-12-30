@@ -14668,6 +14668,33 @@ async fn no_teardown_waits_for_another_project_once_one_failed_on_the_devs_click
 }
 
 #[tokio::test]
+async fn the_devs_tear_down_goes_through_while_the_unasked_one_waits_for_a_poll_that_keeps_failing()
+{
+    let farm = TriageFarm::drafted(json!({})).await;
+    // Each poll of Web fails, as above.
+    let _web = farm.add_web_on(&OUR_URL.to_uppercase()).await;
+    farm.polled(&farm.reopened_beside("OPEN")).await;
+    let snapshot = snapshot_until(&farm.host, |s| {
+        s["farm"]["polls"]["2"]["status"] == "failed"
+    })
+    .await;
+    let worktree = &snapshot["farm"]["polls"]["1"]["worktrees"][TRIAGED.to_string()];
+    assert_eq!(worktree["waitsFor"], json!(["Web"]));
+    assert!(farm.worktree().exists());
+
+    assert_eq!(farm.tear_down().await.0, 200);
+
+    let snapshot = snapshot_until(&farm.host, |s| {
+        s["farm"]["polls"]["1"]["worktrees"] == json!({})
+    })
+    .await;
+    assert!(!farm.worktree().exists(), "{snapshot}");
+    assert_eq!(snapshot["farm"]["polls"]["2"]["status"], "failed");
+    let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+    assert!(inbox.all(|n| n["reason"] != "teardown due"), "{snapshot}");
+}
+
+#[tokio::test]
 async fn a_teardown_waits_for_no_project_whose_left_out_pull_request_is_merged() {
     let farm = TriageFarm::drafted(json!({})).await;
     // Each poll of Web fails, as above.
@@ -15287,14 +15314,15 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
         }
         scenario
     };
-    // `None` is a pull request whose own read fails.
+    // `None` is a pull request whose own read fails, or a Web whose poll never succeeds.
     for (state, own, in_web, listed, is_kept) in [
-        ("Committed", "completed", Some("active"), &[][..], true),
-        ("Done", "completed", Some("active"), &[SEED], false),
-        ("Done", "completed", Some("abandoned"), &[SEED], false),
-        ("Done", "completed", None, &[SEED], false),
-        ("Done", "completed", Some("completed"), &[], false),
-        ("Done", "abandoned", Some("active"), &[], true),
+        ("Done", "abandoned", Some("active"), Some(&[][..]), true),
+        ("Committed", "completed", Some("active"), Some(&[]), true),
+        ("Done", "completed", Some("active"), Some(&[SEED]), false),
+        ("Done", "completed", Some("abandoned"), Some(&[SEED]), false),
+        ("Done", "completed", None, Some(&[SEED]), false),
+        ("Done", "completed", Some("active"), None, false),
+        ("Done", "completed", Some("completed"), Some(&[]), false),
     ] {
         let push = format!("git push -q -u origin {SEED_BRANCH}");
         let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
@@ -15364,12 +15392,17 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
         if is_told {
             continue;
         }
+        if listed.is_none() {
+            assert_eq!(runs.command("teardown", &json!({})).await.0, 200);
+            wait_for(|| !worktree.exists()).await;
+            continue;
+        }
 
-        host.script(&with_web(reviewed("polled"), Some(listed)));
+        host.script(&with_web(reviewed("polled"), listed));
         snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
         if is_kept {
             until_title("polled").await;
-            host.script(&with_web(reviewed("polled again"), Some(listed)));
+            host.script(&with_web(reviewed("polled again"), listed));
             let poll = until_title("polled again").await;
             assert_eq!(poll["worktrees"]["1"]["tearingDown"], false, "{poll}");
             assert_eq!(poll["worktrees"]["1"]["waitsFor"], Value::Null, "{poll}");
