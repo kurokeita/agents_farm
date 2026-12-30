@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
 	type Farm,
 	ghCalls,
@@ -143,11 +143,10 @@ test("a pinned inbox leaves a narrow window to the farm and is beside it again i
 	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
 	await expect(pane).toBeVisible();
 	expect(await pane.boundingBox()).toMatchObject({ x: 360, width: 360 });
-	const sideways = (at: Locator) =>
-		at.evaluate((e) => e.scrollWidth - e.clientWidth);
-	expect(await sideways(pane)).toBe(0);
-	expect(await sideways(pane.getByRole("tablist"))).toBe(0);
-	expect(await sideways(page.locator("html"))).toBe(0);
+	for (const at of [pane, pane.getByRole("tablist"), page.locator("html")]) {
+		const hidden = await at.evaluate((e) => e.scrollWidth - e.clientWidth);
+		expect(hidden, `${at}`).toBe(0);
+	}
 	await page.keyboard.press("Escape");
 	await expect(pane).toBeHidden();
 	await beside.getByRole("button", { name: "Close the inbox" }).click();
