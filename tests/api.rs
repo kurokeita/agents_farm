@@ -490,6 +490,84 @@ async fn a_request_under_another_host_name_is_refused() {
 }
 
 #[tokio::test]
+async fn a_call_from_a_page_of_another_site_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let own = host.base.as_str();
+    let port = own.rsplit_once(':').unwrap().1;
+    let other_name = format!("http://localhost:{port}");
+    let cases: [(&[(&str, &str)], u16); 13] = [
+        (&[("Sec-Fetch-Site", "same-origin")], 200),
+        (&[("Sec-Fetch-Site", "none")], 200),
+        (&[("Sec-Fetch-Site", "cross-site")], 403),
+        (&[("Sec-Fetch-Site", "same-site")], 403),
+        (&[("Sec-Fetch-Site", "")], 403),
+        // The Vite proxy sends its own name and port as Origin and the factory's as Host.
+        (
+            &[
+                ("Sec-Fetch-Site", "same-origin"),
+                ("Origin", "http://localhost:5433"),
+            ],
+            200,
+        ),
+        (&[("Sec-Fetch-Site", "cross-site"), ("Origin", own)], 403),
+        (&[("Origin", own)], 200),
+        (&[("Origin", &other_name)], 403),
+        (&[("Origin", "http://127.0.0.1:1")], 403),
+        (&[("Origin", "http://127.0.0.1")], 403),
+        (&[("Origin", "null")], 403),
+        (&[], 200),
+    ];
+    for (headers, status) in cases {
+        let mut request = reqwest::Client::new().get(format!("{own}/api/events"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let res = request.send().await.unwrap();
+        assert_eq!(res.status(), status, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_response_forbids_a_frame_and_allows_no_other_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let (get, options) = (reqwest::Method::GET, reqwest::Method::OPTIONS);
+    let from_another_site = ("Sec-Fetch-Site", "cross-site");
+    let cases = [
+        // The page is a 404 while no bundle is built.
+        (&get, "/", from_another_site, None),
+        (&get, "/api/events", ("Accept", "*/*"), Some(200)),
+        (&get, "/api/nope", ("Accept", "*/*"), Some(404)),
+        (&get, "/api/nope", from_another_site, Some(403)),
+        (&get, "/api/events", from_another_site, Some(403)),
+        (&get, "/", ("Host", "rebound.example"), Some(403)),
+        (&options, "/api/runs/1/stop", from_another_site, Some(403)),
+        (&options, "/api/runs/1/stop", ("Accept", "*/*"), Some(405)),
+    ];
+    for (method, path, (name, value), status) in cases {
+        let res = reqwest::Client::new()
+            .request(method.clone(), format!("{}{path}", host.base))
+            .header(name, value)
+            .header("Access-Control-Request-Method", "POST")
+            .send()
+            .await
+            .unwrap();
+        let case = format!("{method} {path} {name}: {value}");
+        match status {
+            Some(status) => assert_eq!(res.status(), status, "{case}"),
+            None => assert_ne!(res.status(), 403, "{case}"),
+        }
+        let headers = res.headers();
+        let policy = headers.get("content-security-policy");
+        assert_eq!(policy.unwrap(), "frame-ancestors 'none'", "{case}");
+        let allowed =
+            |name: &reqwest::header::HeaderName| name.as_str().starts_with("access-control-");
+        assert!(!headers.keys().any(allowed), "{case}: {headers:?}");
+    }
+}
+
+#[tokio::test]
 async fn unknown_api_path_is_404() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
@@ -2912,6 +2990,28 @@ async fn stop_ends_a_running_run_and_releases_its_claim() {
     for command in ["pause", "stop", "retry"] {
         assert_eq!(farm.command(command, &json!({})).await.0, 409, "{command}");
     }
+}
+
+#[tokio::test]
+async fn a_stop_from_a_page_of_another_site_leaves_the_run_going() {
+    let input = json!({"until": "/never"});
+    let writes = [CLAIM, RELEASE];
+    let farm = TriageFarm::start(&triage_scenario(facts(&[], &[]), &writes, input)).await;
+    farm.plant().await;
+    wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+
+    let stop = format!("{}/api/runs/1/stop", farm.host.base);
+    for site in ["cross-site", "same-site"] {
+        // With the body that Stop takes, so that only the origin check can refuse it.
+        let request = reqwest::Client::new().post(&stop).json(&json!({}));
+        let res = request.header("Sec-Fetch-Site", site).send().await.unwrap();
+        assert_eq!(res.status(), 403, "{site}");
+    }
+
+    let poll = poll_until(&farm.host, |_| true).await;
+    let run = &poll["runs"][TRIAGED.to_string()][0];
+    assert_eq!(run["state"], "running", "{run}");
+    assert_eq!(farm.host.tracker_writes(), [CLAIM], "the claim stays");
 }
 
 #[tokio::test]

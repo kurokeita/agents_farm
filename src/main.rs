@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -146,11 +146,16 @@ async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse 
     ([("x-accel-buffering", "no")], Sse::new(stream))
 }
 
-async fn bundle_file(uri: Uri) -> Response {
+fn is_api(uri: &Uri) -> bool {
     let path = uri.path().trim_start_matches('/');
-    if path == "api" || path.starts_with("api/") {
+    path == "api" || path.starts_with("api/")
+}
+
+async fn bundle_file(uri: Uri) -> Response {
+    if is_api(&uri) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let path = uri.path().trim_start_matches('/');
     match Bundle::get(path).or_else(|| Bundle::get("index.html")) {
         Some(file) => (
             [(header::CONTENT_TYPE, file.metadata.mimetype().to_string())],
@@ -177,6 +182,35 @@ async fn local_names_only(request: Request, next: Next) -> Response {
         let message = "the factory answers under localhost and 127.0.0.1 only";
         (StatusCode::FORBIDDEN, message).into_response()
     }
+}
+
+/// A page of another site can send calls to this machine too. The browser says where a call comes from,
+/// in headers that no page can set. A call with neither header comes from no page.
+async fn own_page_only(request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let from_own_page = match (headers.get("sec-fetch-site"), headers.get(header::ORIGIN)) {
+        (Some(site), _) => site == "same-origin" || site == "none",
+        // Both leave out port 80, so equal text is an equal name and port.
+        (None, Some(origin)) => {
+            let origin = origin.as_bytes().strip_prefix(b"http://");
+            origin.is_some() && origin == headers.get(header::HOST).map(|host| host.as_bytes())
+        }
+        (None, None) => true,
+    };
+    if from_own_page || !is_api(request.uri()) {
+        next.run(request).await
+    } else {
+        let message = "the factory takes calls from its own page only";
+        (StatusCode::FORBIDDEN, message).into_response()
+    }
+}
+
+/// A page of another site could show the farm in a frame and lead the dev to click in it.
+async fn never_in_a_frame(mut response: Response) -> Response {
+    let policy = HeaderValue::from_static("frame-ancestors 'none'");
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    response
 }
 
 #[tokio::main]
@@ -272,7 +306,10 @@ async fn main() {
         .route("/api/inbox/{id}/post", post(reply::post))
         .route("/api/inbox/{id}/skip", post(reply::skip))
         .fallback(bundle_file)
+        .layer(middleware::from_fn(own_page_only))
         .layer(middleware::from_fn(local_names_only))
+        // Last, so it is on the refusals of the two checks too.
+        .layer(middleware::map_response(never_in_a_frame))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
