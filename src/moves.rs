@@ -57,6 +57,7 @@ impl AppState {
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         holds.check(project_id, number)?;
+        poll::check_guess(&polls, &holds, key)?;
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(project_id, *p);
         if moving.keys().any(is_same) {
             let message = format!("#{number} is being moved already");
@@ -86,9 +87,11 @@ async fn carry_out(
     // Again, since the read can bring the first pull request of another project.
     let holds = state.holds(&state.polls.lock().unwrap());
     holds.check(project_id, number)?;
+    let had_worktree = holds.has_worktree(project_id, number);
+    let own = |item: &WorkItem| state.own_unless_held(project_id, had_worktree, item);
+    let item = item.as_ref().map(own).transpose()?;
     let (item, target) = item
         .and_then(|item| {
-            let item = holds.own(project_id, item);
             let target = item.target_of(action)?;
             Some((item, target))
         })
@@ -99,11 +102,11 @@ async fn carry_out(
     let key = (project_id, number);
     state.moving.lock().unwrap().insert(key, Some(target));
     poll::refresh(state, project_id);
-    let had_worktree = holds.has_worktree(project_id, number);
-    let own = |item: &WorkItem| state.own_unless_held(project_id, had_worktree, item).ok();
     let written = match tracker {
         Tracker::GitHub(repo) => write(repo, &item, action).await,
-        Tracker::AzureDevOps(board) => done(board.make_move(&item, action, own).await),
+        Tracker::AzureDevOps(board) => {
+            done(board.make_move(&item, action, |item| own(item).ok()).await)
+        }
     };
     // After a failure too, since some of the writes may be through.
     poll::reread(state, project_id, tracker, number).await;
