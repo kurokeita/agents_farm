@@ -669,7 +669,16 @@ test("the toolbar gets the focus when a narrow window takes a pinned inbox away 
 	const unsaved = { uncommitted: [], lost: [], commits: [] };
 	fetchMock.mockResolvedValueOnce(Response.json(unsaved));
 	show([{ ...paused, reason: "teardown due", actions: ["teardown"] }]);
-	fireEvent.click(screen.getByRole("button", { name: "Tear down" }));
+	const seedBag = screen.getAllByRole("button", { name: /^Seed bag/ })[0];
+	act(() => seedBag.focus());
+	fireEvent.click(seedBag);
+	const bag = await screen.findByRole("dialog", { name: /^Seed bag/ });
+	await waitFor(() => expect(bag).toContainElement(focused()));
+	fireEvent.keyDown(focused(), { key: "Escape" });
+	await waitFor(() => expect(seedBag).toHaveFocus());
+	const tearDown = screen.getByRole("button", { name: "Tear down" });
+	act(() => tearDown.focus());
+	fireEvent.click(tearDown);
 	const confirm = await screen.findByRole("dialog", { name: /^Tear down/ });
 	await waitFor(() => expect(confirm).toContainElement(focused()));
 	resize("narrow");
