@@ -11,15 +11,24 @@ export const passFocusOn = (element: HTMLElement | null) => () => {
 
 /**
  * For the `finalFocus` of a dialog whose button can go away while it is open: then the inbox that
- * the button was in, or else the detail pane.
- * With no pane either, a focus that has moved on already stays there.
+ * the button was in, or else the open seed bag or detail pane.
+ * With none of them, a focus that has moved on already stays there.
  */
 export const triggerOrPane = (trigger: RefObject<HTMLElement | null>) => {
 	// Read while the dialog is open: a button that is gone no longer tells where it was.
 	const inbox = trigger.current?.closest<HTMLElement>(".inbox");
-	return () =>
-		trigger.current ??
-		(inbox?.isConnected ? inbox : null) ??
-		document.querySelector<HTMLElement>(".pane:not(.inbox)") ??
-		(document.activeElement === document.body ? null : false);
+	return () => {
+		if (trigger.current?.isConnected) return trigger.current;
+		if (inbox?.isConnected) return inbox;
+		const bag = document.querySelector<HTMLElement>(".seed-bag");
+		if (bag) {
+			// Returned, it would pass the focus on to its first filter.
+			bag.focus();
+			return false;
+		}
+		return (
+			document.querySelector<HTMLElement>(".pane:not(.inbox)") ??
+			(document.activeElement === document.body ? null : false)
+		);
+	};
 };

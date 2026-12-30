@@ -271,6 +271,26 @@ test.each(["menu", "dialog"])(
 	},
 );
 
+test.each([
+	["leaves the bag", { state: "done" }],
+	["is taken away", { owner: "other" }],
+] as [string, Partial<WorkItem>][])(
+	"the bag gets the focus when its seed %s under the open confirm",
+	async (_, changes) => {
+		const seed: Partial<WorkItem> = { state: "needs-info", inProgress: true };
+		const bag = showInBag(seed);
+		await choose("Send back to the bag");
+		const confirm = await screen.findByRole("dialog", { name: /^Send #7/ });
+		await waitFor(() =>
+			expect(confirm).toContainElement(document.activeElement as HTMLElement),
+		);
+		act(() => brings(item({ ...seed, ...changes })));
+		expect(confirm).not.toBeInTheDocument();
+		await act(async () => {});
+		expect(bag).toHaveFocus();
+	},
+);
+
 test("a failed move of a seed shows in the bag, and on the farm once the bag is closed", async () => {
 	answer.mockImplementation(() =>
 		Response.json({ error: "gh: HTTP 502" }, { status: 502 }),
