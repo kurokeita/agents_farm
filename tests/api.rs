@@ -7771,11 +7771,11 @@ async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_s
 
 #[tokio::test]
 async fn a_run_goes_into_a_kept_worktree_only_once_no_git_of_a_cut_off_teardown_removes_it() {
+    use std::os::unix::process::CommandExt;
     let farm = TriageFarm::stopped().await;
-    let mut removes = Command::new("sh");
-    std::os::unix::process::CommandExt::arg0(&mut removes, "git");
-    removes.args(["-c", "read _", "worktree", "remove"]);
-    let mut leftover = removes
+    let mut leftover = Command::new("sh")
+        .arg0("git")
+        .args(["-c", "read _", "worktree", "remove"])
         .arg(farm.worktree())
         .stdin(Stdio::piped())
         .spawn()
