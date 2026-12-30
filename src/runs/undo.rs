@@ -117,23 +117,29 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
         let command = format!("{} ", command.trim_start());
         Some((pid.parse().ok()?, started, program, command))
     });
+    let processes: Vec<_> = processes.collect();
+    let gits = processes.iter();
+    let gits = gits.filter(|(_, _, program, command)| has_the_name(program, command));
+    let gits: Vec<_> = gits.collect();
+    let ours = gits.iter().find(|(.., command)| command.contains(&path));
+    if let Some(&&(pid, started, ..)) = ours {
+        kill_tree(pid, started).await;
+        return None;
+    }
+    if !gits.is_empty() {
+        // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
+        return Some(false);
+    }
     let mut none_left = Some(true);
-    for (pid, started, program, command) in processes {
-        let ours = if has_the_name(program, &command) {
-            // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-            none_left = none_left.and(Some(false));
-            command.contains(&path)
-        } else if program == "git" && command.ends_with(CHECKOUT) {
-            let folder = working_folder(pid).await;
-            if folder.is_none() {
-                // It has most likely ended, which the next table tells.
-                none_left = None;
-            }
-            folder.is_some() && folder == worktree.canonicalize().ok()
-        } else {
-            false
-        };
-        if ours {
+    for &(pid, started, program, ref command) in &processes {
+        if program != "git" || !command.ends_with(CHECKOUT) {
+            continue;
+        }
+        let folder = working_folder(pid).await;
+        if folder.is_none() {
+            // It has most likely ended, which the next table tells.
+            none_left = None;
+        } else if folder == worktree.canonicalize().ok() {
             kill_tree(pid, started).await;
             return None;
         }
