@@ -15721,7 +15721,10 @@ async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_
         if is_cut_off {
             let path = worktree.to_str().unwrap();
             git(clone, &["worktree", "add", "-q", "-b", "earlier", path]);
-            let cut = json!({"clone_path": clone, "branch": null});
+            let made = worktree.metadata().unwrap();
+            let inode = std::os::unix::fs::MetadataExt::ino(&made);
+            let folder = json!({"inode": inode, "created": made.created().ok()});
+            let cut = json!({"clone_path": clone, "branch": null, "folder": folder});
             let written = json!({"claimed": false, "untagged": [], "moved": null});
             let begun = json!({"cut": cut, "written": written}).to_string();
             db.execute("UPDATE runs SET begun = ?1", [begun]).unwrap();
