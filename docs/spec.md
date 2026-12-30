@@ -1420,7 +1420,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Run lifecycle
 
-A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
+A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below, the end of a plain teardown that a restart cut off, and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
 
 ### Run states
 
@@ -1539,7 +1539,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 ### Factory restart
 
-- Nothing starts unasked after a restart, with two exceptions: the clean teardown, and the waiting line.
+- Nothing starts unasked after a restart, with three exceptions: the clean teardown, the end of a plain teardown that the restart cut off, and the waiting line. See Teardown.
 - **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
 - **A copied, moved or older data folder:** the host kills no agent and no script at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. Give the projects of a copy other clones before you start a run there. At no start on it does a copy end a git of the original, nor the original one of the copy. See the next point.
 - **A git of another factory in the worktree:** the host ends a `git worktree add`, its checkout or a `git worktree remove` only when its own factory started it. Each such git gets the data folder as its stdin, which the checkout inherits. The host reads that stdin before a kill, with `lsof` on macOS and in `/proc` on Linux. The system names the folder by its present path, so the host still knows its own git after a move of the data folder on the same volume. A git with another stdin stays alive: one of the factory on the original or on a copy, one that the dev or an agent started, and one from a factory before this rule. While it lives, a run start for the same work item is refused, or ends in the "not started" Notice when it waited in the line. The message names the worktree. It says to leave the work item to the other factory, and to try again later only when the git is not that of another factory. Once that git has ended, a triage start, a start into a kept worktree and a take-back take the worktree of the other factory for their own. While such a git lives, the take-back of a cut-off start changes nothing, in the clone or on the tracker. An un-plant answers with the error and leaves the run waiting. A Plant whose turn came ends in the "not started" Notice, and no later start takes back what it left.
@@ -1640,6 +1640,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **The folder is still there after a script or skill that ended well:** the teardown Notice says so. The host deletes nothing.
 - **The folder is gone after a script or skill that failed:** no Notice, since there is nothing left to tear down. The outcome stays in the stage's transcript.
 - **A restart ends a teardown under way:** at startup the host kills a teardown script or agent that is left over, by the kill rule in Agent runner. It raises the teardown Notice when the folder is still there, merged or not. It leaves the `git worktree remove` of a plain teardown alone, and so does the next teardown, since both want the folder gone. Only a run start ends that git. See Worktree and branch reuse.
+- **The branch of a plain teardown that a restart cut off** in its `git worktree remove`: that git can still get done, or the dev's next click deletes what it left. Once the worktree folder is gone, the host deals with the local branch after the project's next good poll, unasked. It checks again, in the clone, that every commit of the branch is on the remote or merged, by the rules above. Then it deletes the branch. When a commit is missing from the remote, when the host cannot check, or when git refuses, the branch stays and the inbox gets a Notice that names it and says why. The host looks once and does not try again. A run that starts on the work item before that look goes on in the branch, as after any teardown that left it, and the host then leaves the branch alone. So it does once the project's own teardown script or skill ran. While the clone's folder is not there, the look waits. Two limits when the dev saves the project before that look: after a new Tracker URL there is no look and no Notice until the old URL is back, and after a new clone path the host looks in the new clone.
 - See Inbox for when the teardown Notice closes.
 - An unfinished run or an existing factory worktree blocks removal of the project. See Projects.
 
@@ -1732,6 +1733,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
+| The worktree of a plain teardown that a factory restart cut off is gone, and its local branch stays | branch left | the name of the branch, and the commits missing from the remote or the error | Dismiss | the dev dismisses it |
 | A final browser check passed without a usable clip, the upload of the clip fails, or the factory ended during the upload | clip failed | the reason, with the tracker's own error for a failed upload | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run, or a run whose worktree folder is gone, it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
@@ -1836,6 +1838,7 @@ The SQLite file holds:
 - The path of the data folder at the last start, under `host.` in the settings table. See Run lifecycle.
 - The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed. Also under `host.` in the settings table.
 - Whether the dev asked for a teardown that waits or runs.
+- Whether the `git worktree remove` of a plain teardown is under way or was cut off by a restart, until the branch is dealt with. See Teardown.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
 - For each work item, the merged pull requests that a teardown was due for or that a run start stored, and whether a run start stored them, which makes them old. See Teardown.
