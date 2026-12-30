@@ -641,6 +641,11 @@ Several projects can read one tracker, each for its own repo. A hold keeps two o
 
 - Each project goes by its own last poll. A run start and a move read the work item again first, so they refuse one whose pull request no poll has seen yet. For a waiting Plant that ends in a "not started" Notice. A refused move also takes the work item off the farm at once, and a refused run start leaves it there until the next poll.
 - A project lists a work item when its last good poll had it. Until the first good poll after a start, or after a new Tracker URL or scope, the factory takes it that the project lists every work item. No unasked teardown starts on that guess. See Teardown.
+- No run start and no move goes by that guess either, when a linked pull request can still count after that poll and the work item could be planted, started or moved without it. An open one can still take the work item out for review. A closed or merged one changes nothing, unless it is what holds the work item for the other project.
+  - A click on Plant, Start work, Send back or a triage tag move is refused at once: "#41 waits for the first good poll of Web: until then nobody knows whether a linked pull request counts for this project". It gets no place in the waiting line and writes nothing. A work item that is hidden on the guess keeps the refusal of a held one.
+  - A waiting Plant keeps waiting and holds no farmhand. After that poll it gets in line again and starts, or ends with a "not started" Notice that gives the reason. The dev can un-plant it at any time. When only the read just before its start brings the pull request, it ends with a Notice at once, as above.
+  - Like the wait of a teardown, this one has no time limit. The other project needs a good poll, or has to be removed.
+  - Fix, Publish and Un-publish do not wait: they are for a work item that is out for review by a pull request that counts in any case.
 - So with two area paths on one Tracker URL, a work item of one area with a pull request in the other project's repo is hidden after a start until the other project's first good poll. It can come back on another plot.
 - An Azure DevOps project that does not know the id of its own repo yet hides no work item because of a pull request. See Trackers.
 - While that id stays unknown because `az repos show` keeps failing, the factory keeps working and refuses no run start, Publish or Un-publish for that reason. Until the id is known, the pull requests of that project's repo count in every project on the Tracker URL that lists the work item. So another project can publish them, or start a run on a work item that the project holds only by a pull request, and a merge of one of them counts for that other project's teardown.
@@ -1444,7 +1449,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The farmhand limit is a whole number from 1 to 24 and starts at 12. An override sets another highest number. See Backend.
 - A new limit applies at once. A higher one starts the requests that wait.
 - A lower limit interrupts nobody. No agent starts until fewer than the new limit run, and that includes the next stage of a run that is at work.
-- When a farmhand frees up, the oldest request starts first, across every farm.
+- When a farmhand frees up, the oldest request starts first, across every farm. A Plant that waits for the first good poll of another project lets the others go ahead. See Holding.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
 - Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.

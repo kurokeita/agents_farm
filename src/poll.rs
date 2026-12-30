@@ -87,6 +87,12 @@ impl PollResult {
         self.plots.contains(&Some(number))
     }
 
+    /// As the last good poll had it, with the pull requests of every project.
+    pub fn listed(&self, number: i64) -> Option<&WorkItem> {
+        let mut items = self.work_items.as_ref()?.iter();
+        items.find(|item| item.number == number)
+    }
+
     /// The pull requests of every work item that the last good poll listed. `None` before that one.
     pub fn linked(&self) -> Option<BTreeMap<i64, Vec<LinkedPullRequest>>> {
         let items = self.work_items.as_ref()?.iter();
@@ -461,9 +467,8 @@ pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
     if holds.elsewhere(id, number).is_some() {
         return None;
     }
-    let mut items = polls.get(&id)?.work_items.as_ref()?.iter();
-    let item = items.find(|item| item.number == number).cloned();
-    item.map(|item| holds.own(id, item))
+    let item = polls.get(&id)?.listed(number)?;
+    Some(holds.own(id, item.clone()))
 }
 
 pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {

@@ -368,6 +368,10 @@ impl AppState {
         }
         let holds = self.holds(&polls);
         holds.check(of.0, number)?;
+        // Here too, so that a click with no free farmhand gets no place in the line.
+        if let Some(item) = polls.get(&of.0).and_then(|p| p.listed(number)) {
+            holds.check_guess(of.0, item)?;
+        }
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(of.0, *p);
         if self.moving.lock().unwrap().keys().any(is_same) {
             let message = format!("#{number} is being moved");
@@ -1405,6 +1409,13 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
     Ok(project)
 }
 
+/// By the last good poll of its project. See `Holds::check_guess`.
+fn waits_for_a_poll(state: &AppState, (project, number): (i64, i64)) -> bool {
+    let polls = state.polls.lock().unwrap();
+    let item = polls.get(&project).and_then(|poll| poll.listed(number));
+    item.is_some_and(|item| state.holds(&polls).check_guess(project, item).is_err())
+}
+
 /// `tracker_url` is the project's at the time of the Plant.
 async fn start_from_line(
     state: Arc<AppState>,
@@ -1412,11 +1423,23 @@ async fn start_from_line(
     of: (i64, i64),
     tracker_url: String,
     start: Start,
-    farmhand: oneshot::Receiver<Farmhand>,
+    mut farmhand: oneshot::Receiver<Farmhand>,
 ) {
-    // Nobody gives one to a run that the dev took out of the line.
-    let Ok(farmhand) = farmhand.await else {
-        return;
+    let farmhand = loop {
+        // Nobody gives one to a run that the dev took out of the line.
+        let Ok(given) = farmhand.await else {
+            return;
+        };
+        let mut changes = state.changes.subscribe();
+        if !waits_for_a_poll(&state, of) {
+            break given;
+        }
+        // The next in the line gets it, since the wait has no end in sight.
+        drop(given);
+        while waits_for_a_poll(&state, of) {
+            let _ = changes.recv().await;
+        }
+        farmhand = restart::ask_for_farmhand(&state, run, of, false);
     };
     let turn = state.turn.lock().await;
     let planting = state.plant_waiting(of, run, start.stage, &farmhand);

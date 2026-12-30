@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 
 use crate::poll::PollResult;
 use crate::projects::{AppState, Failure, Project, refuse};
+use crate::stages::Stage;
 use crate::work_items::{LinkedPullRequest, WorkItem};
 
 /// What one project holds. Tracker URLs are in lowercase here, since both trackers ignore case.
@@ -103,36 +104,78 @@ impl Holds {
     /// The pull requests that `own` leaves out but that can count here after all, each with the
     /// projects that it can belong to: none of them has had a good poll, so nobody knows yet whether
     /// one lists the work item.
-    fn guesses(&self, project: i64, number: i64) -> Vec<(&LinkedPullRequest, Vec<&Holder>)> {
-        let Some(here) = self.of(project) else {
-            return vec![];
-        };
-        let linked = here.linked(number).iter();
+    fn guesses<'a>(
+        &'a self,
+        here: &'a Holder,
+        number: i64,
+        linked: &'a [LinkedPullRequest],
+    ) -> impl Iterator<Item = (&'a LinkedPullRequest, Vec<&'a Holder>)> {
         linked
-            .map(|pr| (pr, Vec::from_iter(self.owners_besides(here, number, pr))))
+            .iter()
+            .map(move |pr| (pr, Vec::from_iter(self.owners_besides(here, number, pr))))
             .filter(|(_, owners)| !owners.is_empty() && owners.iter().all(|o| o.listed.is_none()))
-            .collect()
     }
 
     /// See `guesses`.
     pub fn guessed(&self, project: i64, number: i64) -> Vec<LinkedPullRequest> {
-        let guesses = self.guesses(project, number).into_iter();
+        let Some(here) = self.of(project) else {
+            return vec![];
+        };
+        let guesses = self.guesses(here, number, here.linked(number));
         guesses.map(|(pr, _)| pr.clone()).collect()
     }
 
-    /// The names of the projects of `guesses`, without the pull requests in `merged`: with those, a
-    /// teardown is due whether they count or not.
+    /// The names of the projects of `guesses`, for the pull requests that make a difference.
+    fn awaited_for(
+        &self,
+        here: &Holder,
+        number: i64,
+        linked: &[LinkedPullRequest],
+        matters: impl Fn(&LinkedPullRequest) -> bool,
+    ) -> BTreeSet<String> {
+        let guesses = self.guesses(here, number, linked);
+        let owners = guesses.filter(|(pr, _)| matters(pr)).flat_map(|(_, o)| o);
+        owners.map(|owner| owner.name.clone()).collect()
+    }
+
+    /// What a teardown waits for. Not for the pull requests in `merged`: with those, it is due
+    /// whether they count or not.
     pub fn awaited(
         &self,
         project: i64,
         number: i64,
         merged: &BTreeMap<String, String>,
     ) -> BTreeSet<String> {
-        let guesses = self.guesses(project, number).into_iter();
-        let open = guesses.filter(|(pr, _)| !merged.contains_key(&pr.handle));
-        open.flat_map(|(_, owners)| owners)
-            .map(|owner| owner.name.clone())
-            .collect()
+        let Some(here) = self.of(project) else {
+            return BTreeSet::new();
+        };
+        let is_open = |pr: &LinkedPullRequest| !merged.contains_key(&pr.handle);
+        self.awaited_for(here, number, here.linked(number), is_open)
+    }
+
+    /// Refuses a run start or a move that only a guess allows, or that only a guess keeps from the
+    /// work item.
+    pub fn check_guess(&self, project: i64, item: &WorkItem) -> Result<(), Failure> {
+        let number = item.number;
+        let own = self.own(project, item.clone());
+        let can_start = own.can_start(Stage::Triage) || own.can_start(Stage::Verify);
+        let Some(here) = self.of(project).filter(|_| can_start) else {
+            return Ok(());
+        };
+        let linked = &item.pull_requests;
+        let is_kept_out = !here.worktrees.contains(&number)
+            && self.linked_elsewhere(here, number, linked).is_some();
+        // A closed one that counts lets go of the work item, but changes nothing about its state.
+        let matters = |pr: &LinkedPullRequest| is_kept_out || !pr.is_closed();
+        let awaited = Vec::from_iter(self.awaited_for(here, number, linked, matters));
+        if awaited.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "#{number} waits for the first good poll of {}: until then nobody knows whether a linked pull request counts for this project",
+            awaited.join(", ")
+        );
+        Err(refuse(StatusCode::CONFLICT, message))
     }
 
     /// The project that a pull request holds the work item for, when none holds it for `here`.
@@ -234,6 +277,7 @@ impl AppState {
         if !had_worktree {
             holds.check_links(project, item)?;
         }
+        holds.check_guess(project, item)?;
         Ok(holds.own(project, item.clone()))
     }
 
@@ -510,6 +554,78 @@ mod tests {
             assert_eq!(found.into_iter().collect::<Vec<_>>(), awaited, "{case}");
             let merged = BTreeMap::from([(pull_request("web").handle, "c1".into())]);
             assert_eq!(holds.awaited(1, 7, &merged), BTreeSet::new(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_start_or_a_move_waits_only_for_a_poll_that_can_change_what_the_dev_may_do() {
+        use PullRequestStatus::{Closed, Draft, Published};
+        let merged = || Closed {
+            merged: Some("c1".into()),
+        };
+        let (mine, closed) = (Category::InProgress, Closed { merged: None });
+        for (case, category, own, in_web, worktrees, is_polled, waits) in [
+            ("open", mine, Some(&closed), Published, &[][..], false, true),
+            ("a draft", mine, Some(&closed), Draft, &[], false, true),
+            ("polled", mine, Some(&closed), Published, &[], true, false),
+            ("merged", mine, Some(&closed), merged(), &[], false, false),
+            ("held by it", mine, None, merged(), &[], false, true),
+            ("a worktree", mine, None, merged(), &[7], false, false),
+            ("both", mine, None, Published, &[7], false, true),
+            (
+                "in review",
+                mine,
+                Some(&Draft),
+                Published,
+                &[],
+                false,
+                false,
+            ),
+            (
+                "done",
+                Category::Completed,
+                Some(&closed),
+                Published,
+                &[],
+                false,
+                false,
+            ),
+        ] {
+            let linked = |name: &str, status: &PullRequestStatus| LinkedPullRequest {
+                status: status.clone(),
+                ..pull_request(name)
+            };
+            let own = own.map(|status| linked("api", status));
+            let pull_requests: Vec<_> = own.into_iter().chain([linked("web", &in_web)]).collect();
+            let item = derive_shown(Facts {
+                number: 7,
+                title: String::new(),
+                url: String::new(),
+                kind: String::new(),
+                body: String::new(),
+                body_format: Format::Markdown,
+                labels: vec![],
+                assignees: vec![],
+                owner: Owner::Mine,
+                category,
+                pull_requests: pull_requests.clone(),
+                place: None,
+            });
+            let listed = || Some(BTreeMap::from([(7, pull_requests.clone())]));
+            let holds = Holds(vec![
+                Holder {
+                    repository: Some(repo("api")),
+                    listed: listed(),
+                    ..holder(1, BOARD, &[], worktrees)
+                },
+                Holder {
+                    repository: Some(repo("web")),
+                    listed: listed().filter(|_| is_polled),
+                    ..holder(2, BOARD, &[], &[])
+                },
+            ]);
+
+            assert_eq!(holds.check_guess(1, &item).is_err(), waits, "{case}");
         }
     }
 

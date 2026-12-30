@@ -234,7 +234,7 @@ fn start_line(state: &Arc<AppState>) {
     tokio::spawn(queue_plants(state.clone(), plants));
 }
 
-fn ask_for_farmhand(
+pub(super) fn ask_for_farmhand(
     state: &Arc<AppState>,
     run: i64,
     of: (i64, i64),
