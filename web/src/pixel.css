@@ -643,6 +643,7 @@ textarea.pixel-input {
 	display: flex;
 	flex-direction: column;
 	width: min(500px, 100%);
+	container-type: inline-size;
 	padding: 10px;
 	overflow: auto;
 	background: #e6cf8f;
@@ -806,7 +807,8 @@ button.chip {
 	transform: translateY(4px);
 }
 
-@media (max-width: 385px) {
+/* The width inside a pane of 385px: beside a pinned inbox the pane is narrower than the window. */
+@container (max-width: 361px) {
 	.pane-tab-list {
 		gap: 2px;
 	}
