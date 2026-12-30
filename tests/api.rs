@@ -9949,15 +9949,20 @@ impl TriageFarm {
             pid.display(),
             go.display()
         );
-        let script = format!(
-            "#!/bin/sh\nPATH=${{PATH#*:}}\ncase \"$*\" in *'worktree remove'*) {waits};; esac\nexec git \"$@\"\n"
-        );
-        self.host.replace("git", &script);
+        self.before_each_removal(&waits);
         start(self).await;
         let remover = || std::fs::read_to_string(&pid).unwrap_or_default();
         wait_for(|| remover().ends_with('\n')).await;
         self.kill_the_factory();
         (Sleepers(vec![remover().trim().parse().unwrap()]), go)
+    }
+
+    /// From here on each `git worktree remove` of the factory runs the shell command `first`.
+    fn before_each_removal(&self, first: &str) {
+        let script = format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\ncase \"$*\" in *'worktree remove'*) {first};; esac\nexec git \"$@\"\n"
+        );
+        self.host.replace("git", &script);
     }
 
     async fn clicked(&self) {
@@ -10057,10 +10062,7 @@ async fn a_branch_that_a_cut_off_teardown_cannot_delete_stays_and_is_named_once(
 #[tokio::test]
 async fn a_branch_stays_when_the_dev_deletes_the_worktree_of_a_teardown_that_failed() {
     let farm = TriageFarm::drafted(json!({})).await;
-    farm.host.replace(
-        "git",
-        "#!/bin/sh\nPATH=${PATH#*:}\ncase \"$*\" in *'worktree remove'*) exit 1;; esac\nexec git \"$@\"\n",
-    );
+    farm.before_each_removal("exit 1");
     farm.clicked().await;
     farm.teardown_notice().await;
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
