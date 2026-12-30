@@ -11423,6 +11423,28 @@ async fn an_un_plant_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_
 }
 
 #[tokio::test]
+async fn a_folder_that_was_made_by_hand_stays_after_the_tracker_refused_an_un_plant() {
+    let farm = TriageFarm::hangs_after_the_claim("triage").await;
+    let [checkout, _] = farm.make_by_hand("triage");
+    std::fs::remove_dir_all(checkout).unwrap();
+    let [_, notes] = farm.make_by_hand("triage");
+    let farm = farm.restarted(in_line("triage", &["kurokeita"], &[]));
+    farm.until_agents_started(1).await;
+
+    let (status, body) = farm.command_of(2, "stop", &json!({})).await;
+
+    assert_eq!(status, 502, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("could not be taken back"), "{error}");
+    assert!(error.contains("Move or remove it"), "{error}");
+
+    farm.host.script(&in_line("triage", &[], &START_WRITES));
+    farm.stop_run(1).await;
+    farm.until_not_started("Move or remove it").await;
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+}
+
+#[tokio::test]
 async fn a_folder_that_was_made_by_hand_during_the_fetch_of_a_start_stays() {
     for (command, labels) in [("work", &["ready-for-agent"][..]), ("triage", &[])] {
         let scenario = triage_scenario(facts(labels, &[]), &START_WRITES, json!({}));

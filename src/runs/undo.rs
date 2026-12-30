@@ -109,7 +109,7 @@ pub(super) async fn take_back(
     mut begun: Begun,
 ) -> Result<(), String> {
     let not_stored = |e| format!("not saved: {e}");
-    if let Some(cut) = begun.cut.take() {
+    if let Some(cut) = &mut begun.cut {
         let made = cut.made(worktree);
         // Without a folder, git still has to drop its record.
         if made || !worktree.exists() {
@@ -119,12 +119,12 @@ pub(super) async fn take_back(
             // Git leaves it empty when it refuses the cut.
             let _ = tokio::fs::remove_dir(worktree).await;
         }
-        if let Some(branch) = cut.branch
+        if let Some(branch) = cut.branch.take()
             && let Err(e) = git(&cut.clone_path, &["branch", "-D", &branch]).await
         {
             eprintln!("could not delete the new branch {branch}: {e}");
         }
-        // The next try must not delete a branch that came since.
+        // The next try must not delete a branch that came since, but it needs to know the folder.
         state
             .remember_start(run, Some(&begun))
             .map_err(not_stored)?;
@@ -302,7 +302,11 @@ pub(super) async fn take_back_cut_off(
             eprintln!("could not delete {}: {e}", worktree.display());
         }
     }
-    take_back(state, run, &tracker, number, &worktree, begun).await?;
+    let undone = take_back(state, run, &tracker, number, &worktree, begun).await;
+    undone.map_err(|e| match &not_made {
+        Some(folder) => format!("{e}\n\n{}", may_hold_work(folder)),
+        None => e,
+    })?;
     poll::reread(state, project, &tracker, number).await;
     Ok(not_made)
 }
