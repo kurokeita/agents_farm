@@ -41,6 +41,11 @@ pub const TABLE: &str = "
 
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
 
+const ALL_MERGED: &str =
+    "Every pull request of this work item is merged, and its worktree is still there.";
+const NOT_SEEN_MERGED: &str = "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down.";
+const OPEN_AGAIN: &str = "This work item is open again. Its worktree is still there.";
+
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
@@ -140,7 +145,7 @@ impl AppState {
         item: &WorkItem,
         as_read: &WorkItem,
     ) -> rusqlite::Result<()> {
-        inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number)?;
+        inbox::close_teardown_notice(&self.db.lock().unwrap(), run.project.id, run.number, "")?;
         if item.has_open_pull_request() {
             return Ok(());
         }
@@ -291,9 +296,9 @@ impl AppState {
         }
     }
 
-    fn close_teardown(&self, project_id: i64, number: i64) {
-        let closed = inbox::close_teardown_notice(&self.db.lock().unwrap(), project_id, number);
-        if let Err(e) = closed {
+    fn close_teardown(&self, project_id: i64, number: i64, ending: &str) {
+        let db = self.db.lock().unwrap();
+        if let Err(e) = inbox::close_teardown_notice(&db, project_id, number, ending) {
             eprintln!("could not close the teardown notice of #{number}: {e}");
         }
         let _ = self.changes.send(());
@@ -332,7 +337,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     let worktrees = state.worktrees(id);
     let noticed = state.teardown_notices(id);
     for number in noticed.difference(&worktrees) {
-        state.close_teardown(id, *number);
+        state.close_teardown(id, *number, "");
     }
     let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
@@ -390,6 +395,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 Some(merged)
             };
             if let Some(mut merged) = own.await {
+                // A failed read can have raised one of these. What a teardown reported stays.
+                if noticed.contains(&number) {
+                    for body in [ALL_MERGED, NOT_SEEN_MERGED, OPEN_AGAIN] {
+                        state.close_teardown(id, number, body);
+                    }
+                }
                 for left_out in holds.guessed(id, number) {
                     // One that cannot be read counts as not merged.
                     if let Some(head) = head_of(&left_out).await {
@@ -432,11 +443,11 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             continue;
         }
         let body = if due {
-            "Every pull request of this work item is merged, and its worktree is still there."
+            ALL_MERGED
         } else if over {
-            "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down."
+            NOT_SEEN_MERGED
         } else if state.stopped_by(run.id).is_some() {
-            "This work item is open again. Its worktree is still there."
+            OPEN_AGAIN
         } else {
             continue;
         };
@@ -490,7 +501,7 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
     if run.worktree.exists() {
         state.report_teardown(run, &problem);
     } else {
-        state.close_teardown(run.project.id, run.number);
+        state.close_teardown(run.project.id, run.number, "");
     }
     state.end_chore(run);
     for halt in halts {
