@@ -7890,9 +7890,13 @@ async fn a_run_start_leaves_the_git_of_another_factory_in_its_worktree_alive_and
     let item = format!("kurokeita_agents_farm-{TRIAGED}");
     let old = worktree_in(triages.clone.path(), triages.data.path(), "triage", &item);
     std::fs::create_dir_all(&old).unwrap();
-    for (farm, start, command, worktree) in [
-        (&works, "work", "remove", kept),
-        (&triages, "triage", "add", old),
+    let never_worked = TriageFarm::held(json!({})).await;
+    let theirs_alone = never_worked.worktree();
+    std::fs::create_dir_all(&theirs_alone).unwrap();
+    for (farm, start, command, worktree, once_it_ended) in [
+        (&works, "work", "remove", kept, 200),
+        (&triages, "triage", "add", old, 200),
+        (&never_worked, "work", "add", theirs_alone, 409),
     ] {
         let mut theirs = git_worktree_of(other.path(), command, &worktree);
         let _ends_with_the_test = Sleepers(vec![theirs.id().into()]);
@@ -7909,7 +7913,7 @@ async fn a_run_start_leaves_the_git_of_another_factory_in_its_worktree_alive_and
         theirs.kill().unwrap();
         theirs.wait().unwrap();
         let (status, body) = farm.start_run(start, &run_settings()).await;
-        assert_eq!(status, 200, "{body}");
+        assert_eq!(status, once_it_ended, "{body}");
     }
 }
 

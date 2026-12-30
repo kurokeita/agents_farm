@@ -1586,18 +1586,19 @@ async fn prepare_run(
         state.last_working_run(project.id, number)
     };
     // Of a teardown that a restart cut off. Before the look at the folder, which that git changes.
-    if earlier.is_some()
-        && worktree.exists()
-        && let Err(left) = end_leftover_git(state, &worktree).await
-    {
+    if !triages && worktree.exists() {
         let path = worktree.display();
-        let message = match left {
-            Leftover::NotOurs => not_ours(&worktree),
-            Leftover::Unknown => format!(
+        let message = match end_leftover_git(state, &worktree).await {
+            Err(Leftover::NotOurs) => Some(not_ours(&worktree)),
+            // Without an earlier run, the refusal below says what to do about the folder.
+            Err(Leftover::Unknown) if earlier.is_some() => Some(format!(
                 "a git of an earlier start or teardown may still delete the worktree {path}. End that git before you start a run"
-            ),
+            )),
+            _ => None,
         };
-        return Err(refuse(StatusCode::CONFLICT, message));
+        if let Some(message) = message {
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
     }
     let kept = !triages && worktree.exists();
     if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
