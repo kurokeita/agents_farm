@@ -687,6 +687,38 @@ test("the toolbar gets the focus when a narrow window takes a pinned inbox away 
 	expect(screen.getByRole("button", { name: "Inbox (1)" })).toHaveFocus();
 });
 
+test.each([
+	["beside an open pane", "/projects/1/work-items/7", true],
+	["beside the farm", "/projects/1", true],
+	["over the farm", "/projects/1", false],
+])(
+	"the inbox %s gets the focus when its entry goes away under the confirm",
+	async (_, path, pinned) => {
+		if (pinned) localStorage.setItem("inboxPinned", "true");
+		show(
+			[{ ...paused, reason: "teardown due", actions: ["teardown"] }, farewell],
+			path,
+		);
+		if (!pinned) openInbox(2);
+		const role = pinned ? "complementary" : "dialog";
+		const inbox = screen.getByRole(role, { name: "Inbox" });
+		const pane = screen.queryByRole("dialog", { name: "Add a farewell" });
+		if (pane) await waitFor(() => expect(pane).toContainElement(focused()));
+		const tearDown = within(inbox).getByRole("button", { name: "Tear down" });
+		const unsaved = { uncommitted: [], lost: [], commits: [] };
+		fetchMock.mockResolvedValueOnce(Response.json(unsaved));
+		act(() => tearDown.focus());
+		fireEvent.click(tearDown);
+		const confirm = await screen.findByRole("dialog", { name: /^Tear down/ });
+		await waitFor(() => expect(confirm).toContainElement(focused()));
+
+		act(() => useFarm.setState({ inbox: [farewell] }));
+		expect(confirm).not.toBeInTheDocument();
+		await act(async () => {});
+		expect(inbox).toContainElement(focused());
+	},
+);
+
 test("a teardown Notice asks the same confirm as the pane", async () => {
 	fetchMock.mockResolvedValueOnce(
 		Response.json({ uncommitted: ["?? notes.md"], lost: [], commits: [] }),
