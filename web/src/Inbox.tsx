@@ -1,7 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
-import { type RefObject, useState } from "react";
+import { type FocusEvent, useRef, useState } from "react";
 import { CommandButton, SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -225,13 +225,32 @@ const passFocusBack = (inbox: HTMLElement | null) => () => {
 		});
 };
 
+/** Base UI takes the Tab stops of a closed dialog out when the focus leaves it. This puts them back. */
+const keepTabStops = ({ currentTarget }: FocusEvent<HTMLElement>) => {
+	for (const stop of currentTarget.querySelectorAll<HTMLElement>(
+		"[data-tabindex]",
+	)) {
+		const { tabindex } = stop.dataset;
+		if (tabindex) stop.setAttribute("tabindex", tabindex);
+		else stop.removeAttribute("tabindex");
+		delete stop.dataset.tabindex;
+	}
+};
+
+/** To Base UI the inbox beside the farm is a closed dialog, so the farm stays usable. */
+const BESIDE = {
+	className: "pane inbox pinned",
+	role: "complementary",
+	hidden: false,
+	onBlur: keepTabStops,
+} as const;
+
 export function InboxPanel({
 	open,
 	beside,
 	pinned,
 	onPin,
 	entries,
-	container,
 	focusEntry,
 	onClose,
 	onOpen,
@@ -243,17 +262,18 @@ export function InboxPanel({
 	pinned: boolean;
 	onPin: (pinned: boolean) => void;
 	entries: InboxEntry[];
-	container: RefObject<HTMLElement | null>;
 	/** The entry that gets the focus when the panel returns from the detail pane. */
 	focusEntry: number | undefined;
 	onClose: () => void;
 	onOpen: OpenEntry;
 }) {
 	const notifications = useNotifications(onOpen);
+	/** Ahead of the farm, also for the Tab key and a screen reader. */
+	const place = useRef<HTMLDivElement>(null);
 	const contents = (
 		<>
 			<div className="pane-actions">
-				{beside ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
+				<Dialog.Title>Inbox</Dialog.Title>
 				<Button
 					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
 					onClick={() => onPin(!pinned)}
@@ -282,34 +302,30 @@ export function InboxPanel({
 			<InboxEntries entries={entries} onOpen={onOpen} />
 		</>
 	);
-	if (beside) {
-		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
-		return (
-			<aside
-				ref={passFocusBack}
-				className="pane inbox pinned"
-				aria-label="Inbox"
-				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
-				aria-live="off"
-				tabIndex={-1}
-			>
-				{contents}
-			</aside>
-		);
-	}
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
-			<Dialog.Portal container={container}>
-				<Dialog.Backdrop className="pane-backdrop" />
-				<Dialog.Popup
-					className="pane inbox"
-					initialFocus={() =>
-						document.getElementById(openId(focusEntry)) ?? true
-					}
+		<>
+			{/* Announces nothing, but Base UI hides no aria-live element behind an open dialog. */}
+			<div ref={place} aria-live={open ? undefined : "off"} />
+			<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+				<Dialog.Portal
+					ref={beside ? passFocusBack : undefined}
+					container={place}
+					keepMounted={beside}
 				>
-					{contents}
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+					{!beside && <Dialog.Backdrop className="pane-backdrop" />}
+					{/* One popup for both, so what is in it outlives a move with its focus. */}
+					<Dialog.Popup
+						className="pane inbox"
+						initialFocus={() =>
+							document.getElementById(openId(focusEntry)) ?? true
+						}
+						finalFocus={!beside}
+						{...(beside && BESIDE)}
+					>
+						{contents}
+					</Dialog.Popup>
+				</Dialog.Portal>
+			</Dialog.Root>
+		</>
 	);
 }

@@ -385,6 +385,21 @@ test.each([
 	},
 );
 
+test("the focus stays where it is in an inbox that moves beside the farm", async () => {
+	localStorage.setItem("inboxPinned", "true");
+	const resize = stubWindow();
+	resize("narrow");
+	show([farewell]);
+	const answer = within(openInbox(1)).getByRole("textbox");
+	await waitFor(() => expect(focused()).not.toBe(document.body));
+	act(() => answer.focus());
+	resize("wide");
+	await act(async () => {});
+	const beside = screen.getByRole("complementary", { name: "Inbox" });
+	expect(within(beside).getByRole("textbox")).toHaveFocus();
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("the keyboard still reaches a pinned inbox after its work item closes", async () => {
 	show([farewell]);
 	fireEvent.click(within(openInbox(1)).getByRole("button", { name: "Pin" }));

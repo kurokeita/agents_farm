@@ -247,7 +247,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						setPanel("inbox");
 					}}
 					entries={inbox}
-					container={main}
 					focusEntry={lastOpened}
 					onClose={() => {
 						// Pinned, it leaves `panel` alone: another one may wait behind the detail pane.

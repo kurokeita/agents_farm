@@ -272,6 +272,39 @@ test("the dev answers an agent's question in the inbox, by keyboard, and the run
 	);
 });
 
+test("a half-typed answer keeps the focus and the caret when a wider window puts the inbox beside the farm", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]), claude: triage }));
+	await farm.addProject();
+	await page.addInitScript(() => localStorage.setItem("inboxPinned", "true"));
+	await page.setViewportSize({ width: 719, height: 740 });
+	await page.goto(farm.host.base);
+	await toolbarButton(page, "Seed bag · 1").click();
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	await page.getByRole("button", { name: "Start run" }).click();
+	await page.getByRole("button", { name: "Close the bag" }).click();
+	const button = toolbarButton(page, "Inbox (1)");
+	await button.click();
+	const answer = page.getByRole("textbox", { name: "Your own answer" });
+	await answer.click();
+	await page.keyboard.type("Cio");
+	await page.keyboard.press("ArrowLeft");
+
+	await page.setViewportSize({ width: 720, height: 740 });
+	const beside = page.getByRole("complementary", { name: "Inbox" });
+	await expect(beside).toBeVisible();
+	await expect(page.getByRole("dialog")).toBeHidden();
+	await expect(answer).toBeFocused();
+	await page.keyboard.type("a");
+	await expect(answer).toHaveValue("Ciao");
+
+	await page.getByRole("button", { name: "Add project" }).focus();
+	await page.keyboard.press("Tab");
+	const unpin = beside.getByRole("button", { name: "Unpin" });
+	await expect(unpin).toBeFocused();
+});
+
 const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
 const unready =
 	"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
