@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, WORKTREES, git, is_worktree, port_gets,
-    run_chore, worktree_of,
+    Chore, OF_ITS_TRACKER, OwnChore, Planting, Run, WORKTREES, git, git_worktree, is_worktree,
+    port_gets, run_chore, worktree_of,
 };
 use crate::farmhands::Farmhand;
 use crate::inbox;
@@ -483,7 +483,7 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
         };
         (problem, halts)
     } else {
-        let removed = remove(run, asked).await;
+        let removed = remove(state, run, asked).await;
         let e = removed.err().unwrap_or_default();
         (format!("The teardown failed. {e}"), vec![])
     };
@@ -519,7 +519,7 @@ async fn check_port(state: &AppState, run: &Run) {
 }
 
 /// The branch stays when a commit of it would be lost, or when nobody can tell.
-async fn remove(run: &Run, asked: bool) -> Result<(), String> {
+async fn remove(state: &AppState, run: &Run, asked: bool) -> Result<(), String> {
     let loses_commits = if asked {
         unsaved_now(run).await.map(|u| !u.commits.is_empty())
     } else {
@@ -527,7 +527,7 @@ async fn remove(run: &Run, asked: bool) -> Result<(), String> {
     };
     let clone = &run.project.clone_path;
     let path = run.worktree.to_string_lossy();
-    let mut remove = vec!["worktree", "remove"];
+    let mut remove = vec!["remove"];
     // Without force git refuses work that came after the check, but also every submodule.
     if asked
         || run.worktree.join(".gitmodules").exists()
@@ -536,7 +536,7 @@ async fn remove(run: &Run, asked: bool) -> Result<(), String> {
         remove.push("--force");
     }
     remove.push(&path);
-    if let Err(e) = git(clone, &remove).await {
+    if let Err(e) = git_worktree(state, clone, &remove).await {
         if !asked || is_worktree(&run.worktree).await {
             return Err(e);
         }

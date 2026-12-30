@@ -7869,17 +7869,58 @@ async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_s
     assert!(draft_pr.contains("already has an open pull request, use that one"));
 }
 
+/// Named as the git that the factory on `data` starts for the worktree, and waits for good.
+fn git_worktree_of(data: &Path, command: &str, worktree: &Path) -> Child {
+    use std::os::unix::process::CommandExt;
+    Command::new("sh")
+        .arg0("git")
+        .args(["-c", "while :; do sleep 1; done", "worktree", command])
+        .arg(worktree)
+        .stdin(std::fs::File::open(data).unwrap())
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_start_leaves_the_git_of_another_factory_in_its_worktree_alive_and_is_refused() {
+    let other = tempfile::tempdir().unwrap();
+    let works = TriageFarm::stopped().await;
+    let kept = works.worktree();
+    let triages = TriageFarm::claimed(json!({"result": done()})).await;
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let old = worktree_in(triages.clone.path(), triages.data.path(), "triage", &item);
+    std::fs::create_dir_all(&old).unwrap();
+    let never_worked = TriageFarm::held(json!({})).await;
+    let theirs_alone = never_worked.worktree();
+    std::fs::create_dir_all(&theirs_alone).unwrap();
+    for (farm, start, command, worktree, once_it_ended) in [
+        (&works, "work", "remove", kept, 200),
+        (&triages, "triage", "add", old, 200),
+        (&never_worked, "work", "add", theirs_alone, 409),
+    ] {
+        let mut theirs = git_worktree_of(other.path(), command, &worktree);
+        let _ends_with_the_test = Sleepers(vec![theirs.id().into()]);
+
+        let (status, body) = farm.start_run(start, &run_settings()).await;
+
+        assert!(theirs.try_wait().unwrap().is_none(), "{start}");
+        assert_ne!(status, 200, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("another factory"), "{error}");
+        assert!(error.contains(worktree.to_str().unwrap()), "{error}");
+        assert!(worktree.exists());
+
+        theirs.kill().unwrap();
+        theirs.wait().unwrap();
+        let (status, body) = farm.start_run(start, &run_settings()).await;
+        assert_eq!(status, once_it_ended, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_run_goes_into_a_kept_worktree_only_once_no_git_of_a_cut_off_teardown_removes_it() {
-    use std::os::unix::process::CommandExt;
     let farm = TriageFarm::stopped().await;
-    let mut leftover = Command::new("sh")
-        .arg0("git")
-        .args(["-c", "read _", "worktree", "remove"])
-        .arg(farm.worktree())
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut leftover = git_worktree_of(farm.data.path(), "remove", &farm.worktree());
     let _ends_with_the_test = Sleepers(vec![leftover.id().into()]);
     farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
 
@@ -10757,16 +10798,21 @@ async fn a_second_factory_on_the_same_data_folder_ends_and_touches_nothing() {
     farm.inbox_of(0).await;
 }
 
-#[tokio::test]
-async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
-    let (farm, pids) = TriageFarm::stuck().await;
+fn copy_of(data: &Path) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
     let copied = Command::new("cp")
         .arg("-R")
-        .arg(farm.data.path().join("."))
+        .arg(data.join("."))
         .arg(copy.path())
         .status();
     assert!(copied.unwrap().success());
+    copy
+}
+
+#[tokio::test]
+async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
+    let (farm, pids) = TriageFarm::stuck().await;
+    let copy = copy_of(farm.data.path());
 
     let other = Host::start_with(copy.path(), TriageFarm::held_scenario(json!({})));
 
@@ -11120,7 +11166,15 @@ impl TriageFarm {
     /// The factory is gone, and the git that cuts the worktree of run 2 lives on in `checkout`, a
     /// shell command. With the process ids of that git and of what it started.
     async fn cut_off_in_its_checkout(command: &str, checkout: &str) -> (TriageFarm, Vec<Value>) {
-        let mut farm = TriageFarm::waits_to(command).await;
+        let (mut farm, pids) = TriageFarm::in_its_checkout(command, checkout).await;
+        farm.kill_the_factory();
+        git(farm.clone.path(), &["config", "filter.slow.smudge", "cat"]);
+        (farm, pids)
+    }
+
+    /// The same with the factory alive.
+    async fn in_its_checkout(command: &str, checkout: &str) -> (TriageFarm, Vec<Value>) {
+        let farm = TriageFarm::waits_to(command).await;
         let clone = farm.clone.path();
         std::fs::write(clone.join(".gitattributes"), "* filter=slow\n").unwrap();
         git(clone, &["add", "."]);
@@ -11142,9 +11196,50 @@ impl TriageFarm {
             .unwrap();
         let parent = String::from_utf8(parent.stdout).unwrap();
         pids.insert(0, parent.trim().parse().unwrap());
-        farm.kill_the_factory();
-        git(farm.clone.path(), &["config", "filter.slow.smudge", "cat"]);
         (farm, pids.into_iter().map(Value::from).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_factory_on_a_copied_data_folder_ends_no_git_of_the_original() {
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        let hold = tempfile::NamedTempFile::new().unwrap();
+        let held = format!(
+            "while [ -e '{}' ]; do sleep 0.1; done; cat",
+            hold.path().display()
+        );
+        let (farm, pids) = TriageFarm::in_its_checkout(command, &held).await;
+        let gits = Sleepers(pids);
+        let copy = copy_of(farm.data.path());
+
+        // Without a tracker no Plant starts, so the run waits for the un-plant.
+        for start in ["first", "second"] {
+            let other = Host::start_with(copy.path(), json!({}));
+            let (status, body) = send(
+                reqwest::Method::POST,
+                &other,
+                "/api/runs/2/stop",
+                &json!({}),
+            )
+            .await;
+            assert!(gits.0.iter().all(is_alive), "{command}, {start} start");
+            assert_eq!(status, 502, "{body}");
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains("another factory"), "{error}");
+        }
+
+        let other = Host::start_with(copy.path(), in_line(command, &[], &START_WRITES));
+        let not_started = |s: &Value| s["inbox"][0]["reason"] == "not started";
+        let notice = snapshot_until(&other, not_started).await["inbox"][0].clone();
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains("another factory"), "{notice}");
+        assert_eq!(other.tracker_writes(), [""; 0]);
+        assert!(gits.0.iter().all(is_alive), "{command}");
+
+        drop(hold);
+        farm.until_run_is_at("running", stage).await;
+        farm.inbox_of(0).await;
+        assert_eq!(farm.worktrees(), 1);
     }
 }
 
