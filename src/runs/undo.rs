@@ -1,6 +1,6 @@
 //! Takes back what a run start did before it failed or before a factory restart cut it off.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::params;
@@ -117,15 +117,41 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
         let command = format!("{} ", command.trim_start());
         Some((pid.parse().ok()?, started, program, command))
     });
-    let gits = processes.filter(|(_, _, program, command)| has_the_name(program, command));
-    let gits: Vec<_> = gits.collect();
-    let ours = gits.iter().find(|(.., command)| command.contains(&path));
-    let Some(&(pid, started, ..)) = ours else {
-        // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-        return Some(gits.is_empty());
-    };
-    kill_tree(pid, started).await;
-    None
+    let mut none_left = true;
+    for (pid, started, program, command) in processes {
+        let ours = if has_the_name(program, &command) {
+            // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
+            none_left = false;
+            command.contains(&path)
+        } else if program == "git" && command.ends_with(CHECKOUT) {
+            // Without an answer it has most likely ended, which the next table tells.
+            let folder = working_folder(pid).await?;
+            worktree.canonicalize().is_ok_and(|real| real == folder)
+        } else {
+            false
+        };
+        if ours {
+            kill_tree(pid, started).await;
+            return None;
+        }
+    }
+    Some(none_left)
+}
+
+/// What a `git worktree add` starts to fill the worktree. It names no path, but it works in the worktree.
+const CHECKOUT: &str = "git reset --hard --no-recurse-submodules ";
+
+async fn working_folder(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    }
+    let pid = pid.to_string();
+    // Without UTF-8 `lsof` escapes a path that is not plain ASCII.
+    let lsof = ["LC_ALL=C.UTF-8", "/usr/sbin/lsof", "-a", "-d", "cwd"];
+    let lsof = [&lsof[..], &["-Fn", "-p", &pid]].concat();
+    let fields = run_command("env", &lsof).await.ok()?;
+    let folder = fields.lines().find_map(|line| line.strip_prefix('n'))?;
+    Some(folder.into())
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -166,12 +192,12 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
-    use std::path::PathBuf;
     use std::process::Stdio;
 
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::processes::start_time;
 
     /// Named as a `git worktree` with these arguments, and waits for good.
     fn git_worktree(args: &[&str]) -> Child {
@@ -246,6 +272,36 @@ mod tests {
 
         let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
         assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
+    }
+
+    #[tokio::test]
+    async fn a_checkout_that_outlived_its_git_is_ended_and_that_of_another_clone_stays_alive() {
+        let (our_folder, their_folder) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut our_git, our_checkout, ours) = real_cut_in(our_folder.path()).await;
+        let (mut their_git, their_checkout, _) = real_cut_in(their_folder.path()).await;
+        our_git.kill().await.unwrap();
+        their_git.kill().await.unwrap();
+        assert_ne!(start_time(our_checkout).await, "");
+        let mut other_git = Command::new("git")
+            .args(["cat-file", "--batch"])
+            .current_dir(&ours)
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        assert!(no_git_left(&ours).await);
+
+        assert!(other_git.try_wait().unwrap().is_none());
+        let ended = async {
+            while !start_time(our_checkout).await.is_empty() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let ended = timeout(Duration::from_secs(5), ended).await;
+        assert!(ended.is_ok(), "still alive");
+        assert_ne!(start_time(their_checkout).await, "");
     }
 
     #[tokio::test]
