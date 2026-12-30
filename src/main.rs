@@ -1,6 +1,7 @@
 use std::convert::Infallible;
+use std::fs::File;
 use std::num::NonZeroU16;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,8 +12,9 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use rusqlite::{Connection, ErrorCode, OpenFlags};
 use rust_embed::RustEmbed;
+use rustix::fs::{FlockOperation, fcntl_lock};
+use rustix::io::Errno;
 use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
@@ -90,25 +92,20 @@ impl Config {
     }
 }
 
-/// Through SQLite, whose POSIX lock belongs to this process alone. The lock of `File::lock` is shared with
-/// each child until its program starts, so it can outlive a factory that was killed.
-fn lock(file: &Path) -> rusqlite::Result<Connection> {
-    // The default VFS can fall back to a lock file on macOS, which stays after a kill.
-    let lock = Connection::open_with_flags_and_vfs(file, OpenFlags::default(), "unix-excl")
-        .expect("open lock file");
-    lock.busy_timeout(Duration::ZERO)?;
-    // In memory, since a journal file would stay in the folder after a kill.
-    lock.execute_batch("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE")?;
-    Ok(lock)
+/// A lock of this process alone. That of `File::try_lock` is shared with each child until its program
+/// starts, so it can outlive a factory that was killed.
+fn try_lock(file: &File) -> rustix::io::Result<()> {
+    fcntl_lock(file, FlockOperation::NonBlockingLockExclusive)
 }
 
-/// Holds the data folder until the connection is closed: a second factory on it would take the agents of
-/// the first one for orphans and kill them.
-fn lock_data_dir(config: &Config) -> Option<Connection> {
+/// Holds the data folder until the file is closed: a second factory on it would take the agents of the
+/// first one for orphans and kill them.
+fn lock_data_dir(config: &Config) -> File {
     std::fs::create_dir_all(&config.data_dir).expect("create data folder");
-    match lock(&config.data_dir.join("lock")) {
-        Ok(lock) => Some(lock),
-        Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+    let lock = File::create(config.data_dir.join("lock")).expect("open lock file");
+    match try_lock(&lock) {
+        Ok(()) => {}
+        Err(Errno::AGAIN | Errno::ACCESS) => {
             let folder = config.data_dir.display();
             eprintln!(
                 "Another factory already runs on the data folder {folder}. Stop it, or set AGENTS_FARM_DATA_DIR to another folder"
@@ -116,15 +113,14 @@ fn lock_data_dir(config: &Config) -> Option<Connection> {
             std::process::exit(1);
         }
         // Not every file system has locks.
-        Err(e) => {
-            eprintln!("could not lock the data folder: {e}");
-            None
-        }
+        Err(e) => eprintln!("could not lock the data folder: {e}"),
     }
+    lock
 }
 
-fn open_db(config: &Config) -> Connection {
-    Connection::open(config.data_dir.join("agents_farm.sqlite")).expect("open SQLite file")
+fn open_db(config: &Config) -> rusqlite::Connection {
+    rusqlite::Connection::open(config.data_dir.join("agents_farm.sqlite"))
+        .expect("open SQLite file")
 }
 
 fn snapshot_event(state: &AppState) -> Event {
@@ -301,8 +297,9 @@ mod tests {
     #[test]
     fn a_child_whose_program_has_not_started_does_not_keep_the_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("lock");
-        let held = lock(&file).unwrap();
+        let open = || File::create(dir.path().join("lock")).unwrap();
+        let held = open();
+        try_lock(&held).unwrap();
         let (mut forked, tell) = pipe().unwrap();
         let (wait, mut go_on) = pipe().unwrap();
         let mut child = std::process::Command::new("true");
@@ -316,7 +313,7 @@ mod tests {
         forked.read_exact(&mut [0]).unwrap();
 
         drop(held);
-        let again = lock(&file);
+        let again = try_lock(&open());
 
         go_on.write_all(b"x").unwrap();
         assert!(child.join().unwrap().unwrap().success());
