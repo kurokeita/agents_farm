@@ -528,6 +528,58 @@ test("a project's name of one long word wraps on a phone wherever it shows", asy
 	await fits(page.getByRole("dialog", { name: "Add a farewell" }));
 });
 
+const focusShows = (page: Page) =>
+	page.evaluate(() => {
+		const focused = document.activeElement as Element;
+		const { x, y, width, height } = focused.getBoundingClientRect();
+		const top = document.elementFromPoint(x + width / 2, y + height / 2);
+		return focused.contains(top);
+	});
+
+test("a refused save is in view on a phone, wherever the project dialog is scrolled to", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await page.getByRole("button", { name: "Edit project" }).click();
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	const name = dialog.getByLabel("Name", { exact: true });
+	await name.press("Enter");
+
+	const refusal = dialog.getByRole("alert");
+	await expect(refusal).toContainText("origin remote is not a URL");
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(name).toBeFocused();
+	const save = dialog.getByRole("button", { name: "Save" });
+	while (!(await save.evaluate((e) => e === document.activeElement))) {
+		await page.keyboard.press("Tab");
+		expect(await focusShows(page)).toBe(true);
+	}
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+});
+
+test("the reason for a refused Plant is in view on a phone, at the seed", async ({
+	page,
+}) => {
+	// The label is not scripted, so the start of work fails.
+	farm = await startFarm(() => ({ gh: ghCalls([ready]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await toolbarButton(page, "Seed bag · 1").click();
+	const plant = page.getByRole("button", { name: "Plant and start work #7" });
+	await plant.press("Enter");
+	await page.getByRole("button", { name: "Start run" }).press("Enter");
+
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	const refusal = bag.getByRole("alert");
+	await expect(refusal).toContainText("Plant failed. #7: ");
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(plant).toBeInViewport({ ratio: 1 });
+});
+
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
 	page,
 }) => {

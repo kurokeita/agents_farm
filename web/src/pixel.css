@@ -498,6 +498,22 @@ textarea.pixel-input {
 	padding: 8px;
 }
 
+/* In view wherever the panel is scrolled to. */
+.seed-bag > .form-error,
+.project-form > :is(.form-error, .form-warning) {
+	position: sticky;
+	top: 0;
+	bottom: 0;
+	max-height: 25vh;
+	overflow-y: auto;
+}
+
+/* Keeps a focused control out from under it. */
+.seed-bag:has(> .form-error),
+.panel:has(> .project-form > :is(.form-error, .form-warning)) {
+	scroll-padding-block: 25vh;
+}
+
 .warehouse {
 	width: min(520px, 94vw);
 	padding: 8px;

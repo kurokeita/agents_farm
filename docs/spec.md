@@ -2336,6 +2336,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - A work item that stands on a plot never shows in the seed bag, whatever its local state is. Neither does one that another project holds.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
+- The error of a failed Plant or move stays in view while the panel scrolls.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
@@ -2448,6 +2449,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Iteration | Azure DevOps projects |
 | Team | Azure DevOps projects with the team's current iteration |
 
+- The error of a refused save or removal, and the warning of a save whose auth check failed, stay in view while the dialog scrolls.
 - The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
 - The browser's Back and Forward leave the open dialog alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once the dialog is closed without a save. A save shows the project's farm.
 - The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.

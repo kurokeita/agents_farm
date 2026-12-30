@@ -386,6 +386,7 @@ function ProjectForm({
 	async function remove() {
 		onSaving(true);
 		setError(undefined);
+		setWarning(undefined);
 		const url = `/api/projects/${project?.id}/remove`;
 		const { error } = await request(url, "POST", {});
 		onSaving(false);
