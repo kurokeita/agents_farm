@@ -683,21 +683,21 @@ impl Tracker {
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
         for pull_request in item.closed_pull_requests() {
-            merges.push(match (self, &pull_request.status) {
-                (Tracker::AzureDevOps(board), _) => board.merged(&pull_request.handle).await?,
-                (_, PullRequestStatus::Closed { merged }) => merged.clone(),
-                _ => None,
-            });
+            merges.push(self.merge(pull_request).await?);
         }
         Ok(merges)
     }
 
-    /// The handles of the merged ones among the closed pull requests.
-    pub async fn merged(&self, item: &WorkItem) -> Result<BTreeSet<String>, String> {
-        let heads = self.merges(item).await?;
-        let merged = item.closed_pull_requests().zip(heads);
-        let merged = merged.filter(|(_, head)| head.is_some());
-        Ok(merged.map(|(pr, _)| pr.handle.clone()).collect())
+    /// The last commit of a merged pull request. `None` is one that is open or was closed without a
+    /// merge.
+    pub async fn merge(&self, pull_request: &LinkedPullRequest) -> Result<Option<String>, String> {
+        match (self, &pull_request.status) {
+            (Tracker::AzureDevOps(board), PullRequestStatus::Closed { .. }) => {
+                board.merged(&pull_request.handle).await
+            }
+            (_, PullRequestStatus::Closed { merged }) => Ok(merged.clone()),
+            _ => Ok(None),
+        }
     }
 }
 
