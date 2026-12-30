@@ -125,12 +125,11 @@ impl PollResult {
         self.runs = state.listed_runs(id, &worktrees);
         let torn_down = state.torn_down(id);
         let in_line = state.numbers_in_line(id);
-        let unfinished = state.unfinished_runs(id);
         let listed = worktrees.union(&torn_down).map(|number| {
             let tearing_down = torn_down.contains(number);
             let is_held_back = self.held_back.contains(number)
                 && !tearing_down
-                && !unfinished.contains_key(number);
+                && !state.unfinished_runs(id).contains_key(number);
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),
