@@ -11094,15 +11094,17 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
 
 /// With a file in the folder of the cut-off start. As a git that is killed while it deletes: it drops
 /// the record first.
-async fn forgotten_by_git() -> (TriageFarm, std::path::PathBuf) {
-    let (farm, pids) = TriageFarm::cut_off_in_its_checkout("work", "exec sleep 60").await;
+async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
+    let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, "exec sleep 60").await;
     let gits = Sleepers(pids);
     for pid in &gits.0 {
         let kill = ["-KILL", &pid.to_string()];
         let _ = Command::new("kill").args(kill).status();
     }
     wait_for(|| !gits.0.iter().any(is_alive)).await;
-    let left = farm.worktree().join("left");
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), command, &item);
+    let left = worktree.join("left");
     std::fs::write(&left, "").unwrap();
     std::fs::remove_dir_all(farm.clone.path().join(".git/worktrees")).unwrap();
     assert_eq!(farm.worktrees(), 0);
@@ -11111,7 +11113,7 @@ async fn forgotten_by_git() -> (TriageFarm, std::path::PathBuf) {
 
 #[tokio::test]
 async fn a_cut_off_checkout_stays_when_the_host_cannot_see_whether_its_git_is_alive() {
-    let (farm, left) = forgotten_by_git().await;
+    let (farm, left) = forgotten_by_git("work").await;
     // No Plant starts before a good poll, so `ps` is broken in time.
     let farm = farm.restarted(json!({}));
     farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
@@ -11124,8 +11126,29 @@ async fn a_cut_off_checkout_stays_when_the_host_cannot_see_whether_its_git_is_al
 }
 
 #[tokio::test]
+async fn a_triage_start_deletes_an_old_folder_only_when_the_host_can_see_that_no_git_is_alive() {
+    let (farm, left) = forgotten_by_git("triage").await;
+    // No Plant starts before a good poll, so `ps` is broken in time.
+    let farm = farm.restarted(json!({}));
+    farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
+    farm.host.script(&in_line("triage", &[], &START_WRITES));
+
+    farm.until_not_started("could not remove the old worktree")
+        .await;
+
+    assert!(left.exists());
+
+    std::fs::remove_file(farm.host.fakes.path().join("ps")).unwrap();
+    let (status, body) = farm.start_run("triage", &run_settings()).await;
+    assert_eq!(status, 200, "{body}");
+    farm.until_run_is_at("running", "triage").await;
+    assert!(!left.exists());
+    assert_eq!(farm.worktrees(), 1);
+}
+
+#[tokio::test]
 async fn a_cut_off_checkout_that_git_has_forgotten_is_deleted_and_starts_afresh() {
-    let (farm, left) = forgotten_by_git().await;
+    let (farm, left) = forgotten_by_git("work").await;
 
     let farm = farm.restarted(in_line("work", &[], &START_WRITES));
 
