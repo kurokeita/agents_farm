@@ -18,6 +18,7 @@ import { ProjectDialog } from "./ProjectDialog";
 import { variant } from "./prototype/data";
 import { Meters, Switcher } from "./prototype/Meters";
 import { PlotList, TabBar } from "./prototype/Phone";
+import { Settings, SettingsSwitcher, useSettings } from "./prototype/Settings";
 import { useRemembered } from "./remembered";
 import {
 	activeProject,
@@ -236,7 +237,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					<Button
 						className="pixel-button"
 						aria-label="Edit project"
-						onClick={() => setDialog(active.id)}
+						onClick={() => useSettings.setState({ open: "project" })}
 					>
 						⚙
 					</Button>
@@ -344,7 +345,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						onShow={(tab) => (tab === "farm" ? setPanel(null) : openPanel(tab))}
 					/>
 				)}
-				<Switcher />				<footer className="toolbar">
+				<Switcher />
+				<SettingsSwitcher />
+				<Settings />
+				<footer className="toolbar">
 					<Button
 						className="pixel-button"
 						// A pinned inbox shows from the first snapshot on.
@@ -374,7 +378,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					<Button
 						className="pixel-button"
 						disabled={!wasLive}
-						onClick={() => openPanel("farmhands")}
+						onClick={() => useSettings.setState({ open: "factory" })}
 					>
 						<span aria-hidden="true">🧑‍🌾 </span>
 						Farmhands

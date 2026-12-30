@@ -1,0 +1,221 @@
+/* PROTOTYPE, never merge. The settings pane in tabs. */
+
+.proto-settings-switcher {
+	bottom: 116px;
+	/* Above the dialog and its backdrop, so the variant flips while the pane is open. */
+	z-index: 9999;
+}
+
+.proto-settings .proto-settings-switcher {
+	position: static;
+	margin-right: auto;
+}
+
+.proto-settings-switcher button:last-child {
+	font-size: 13px;
+	text-decoration: underline;
+}
+
+.dialog.proto-settings {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	width: min(860px, 94vw);
+	height: min(640px, 86vh);
+}
+
+@media (width >= 750px) {
+	.dialog.proto-settings.as-twin {
+		width: min(640px, 94vw);
+	}
+
+	.dialog.proto-settings.as-fold {
+		width: min(560px, 94vw);
+	}
+}
+
+.proto-settings h2,
+.proto-settings h3 {
+	margin: 0;
+}
+
+.proto-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+}
+
+.proto-body > .proto-fields,
+.proto-railed > .proto-fields {
+	flex: 1;
+	min-height: 0;
+	padding-right: 6px;
+	overflow-y: auto;
+}
+
+.proto-fields {
+	display: grid;
+	gap: 12px;
+	align-content: start;
+}
+
+.proto-desk {
+	font-size: 0.8em;
+	opacity: 0.6;
+}
+
+.proto-add {
+	justify-self: start;
+}
+
+/* rail */
+.proto-railed {
+	display: flex;
+	flex: 1;
+	gap: 14px;
+	min-height: 0;
+}
+
+.proto-rail {
+	display: grid;
+	flex: 0 0 180px;
+	gap: 4px;
+	align-content: start;
+	overflow-y: auto;
+}
+
+.proto-rail h3 {
+	margin-top: 8px;
+	font-size: 9px;
+	text-transform: uppercase;
+	opacity: 0.7;
+}
+
+.proto-rail button,
+.proto-strip button,
+.proto-stages [role="option"] {
+	display: flex;
+	gap: 8px;
+	justify-content: space-between;
+	padding: 6px 8px;
+	font: inherit;
+	color: var(--ink);
+	text-align: left;
+	background: none;
+	border: 3px solid transparent;
+	cursor: pointer;
+}
+
+.proto-settings [aria-selected="true"] {
+	background: var(--go);
+	border-color: var(--ink);
+}
+
+/* twin and fold: the strip on top */
+.proto-strip {
+	display: flex;
+	gap: 4px;
+	overflow-x: auto;
+	border-bottom: 3px solid var(--ink);
+}
+
+.proto-strip button {
+	flex-shrink: 0;
+	border-bottom: 0;
+}
+
+.proto-fold {
+	border: 3px solid var(--ink);
+}
+
+.proto-fold.inner {
+	border-width: 0 0 2px;
+}
+
+.proto-fold summary {
+	display: flex;
+	gap: 8px;
+	justify-content: space-between;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+
+.proto-fold[open] > summary {
+	background: var(--wood);
+}
+
+.proto-fold > .proto-fields {
+	padding: 10px;
+}
+
+.proto-fold small,
+.proto-rail small {
+	opacity: 0.7;
+}
+
+/* the stage settings */
+.proto-stages {
+	display: flex;
+	gap: 12px;
+}
+
+.proto-stages [role="listbox"] {
+	display: grid;
+	flex: 0 0 170px;
+	align-content: start;
+}
+
+.proto-stages [role="option"] {
+	padding: 2px 8px;
+}
+
+.proto-stages > .proto-fields {
+	flex: 1;
+}
+
+.proto-stage-table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+.proto-stage-table th {
+	text-align: left;
+	white-space: nowrap;
+}
+
+.proto-stage-table td {
+	padding: 2px 0 2px 8px;
+}
+
+.proto-stage-table td:nth-child(2) {
+	width: 110px;
+}
+
+.proto-stage-table .pixel-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+@media (width < 750px) {
+	.dialog.proto-settings {
+		z-index: 7;
+		width: auto;
+		height: 86dvh;
+	}
+
+	.proto-rail {
+		flex: 1;
+	}
+
+	.proto-stages {
+		flex-direction: column;
+	}
+
+	.proto-stages [role="listbox"] {
+		display: flex;
+		flex: none;
+		flex-wrap: wrap;
+	}
+}
