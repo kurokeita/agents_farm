@@ -149,6 +149,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
+        // And for one from before a cut-off teardown dealt with its branch.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN removal TEXT", []);
         // And for one from before projects of several repositories shared a tracker.
         let _ = db.execute("ALTER TABLE projects ADD COLUMN repo_id TEXT", []);
         db.execute_batch(

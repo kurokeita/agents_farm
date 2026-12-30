@@ -9815,6 +9815,143 @@ async fn a_restart_that_ends_a_clicked_plain_teardown_says_so() {
     wait_for(|| !is_asked()).await;
 }
 
+impl TriageFarm {
+    /// From here on the `git worktree remove` of a teardown waits. Returns once one does, after `start`,
+    /// and the factory is killed. Also what ends that git, and the file that lets it go on.
+    async fn cut_off_in_its_removal(
+        &mut self,
+        start: impl AsyncFnOnce(&TriageFarm),
+    ) -> (Sleepers, std::path::PathBuf) {
+        let [pid, go] = ["remover", "go"].map(|name| self.data.path().join(name));
+        let waits = format!(
+            "echo $$ > '{}'; while ! test -f '{}'; do sleep 0.02; done",
+            pid.display(),
+            go.display()
+        );
+        let script = format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\ncase \"$*\" in *'worktree remove'*) {waits};; esac\nexec git \"$@\"\n"
+        );
+        self.host.replace("git", &script);
+        start(self).await;
+        let remover = || std::fs::read_to_string(&pid).unwrap_or_default();
+        wait_for(|| remover().ends_with('\n')).await;
+        self.kill_the_factory();
+        (Sleepers(vec![remover().trim().parse().unwrap()]), go)
+    }
+
+    async fn clicked(&self) {
+        assert_eq!(self.tear_down().await.0, 200);
+    }
+}
+
+#[tokio::test]
+async fn a_plain_teardown_that_a_restart_cut_off_takes_the_branch_away_once_git_got_done() {
+    for order in [
+        "git ends before the restart",
+        "git ends after the restart",
+        "git is killed halfway, and the dev clicks again",
+        "the merge is squashed",
+    ] {
+        let mut farm = TriageFarm::drafted(json!({})).await;
+        let head = farm.head_commit();
+        let mut facts = TriageFarm::held_scenario(json!({}));
+        let (git, go) = if order == "the merge is squashed" {
+            facts = triage_scenario(merged(&head), &[], json!({}));
+            let merge = async |farm: &TriageFarm| farm.squash_merge(json!({}));
+            farm.cut_off_in_its_removal(merge).await
+        } else {
+            farm.cut_off_in_its_removal(TriageFarm::clicked).await
+        };
+        let let_go = || std::fs::write(&go, "").unwrap();
+        let halfway = order.starts_with("git is killed");
+        let after = order == "git ends after the restart";
+        if halfway {
+            drop(git);
+            forget_the_worktree(&farm, "work");
+        } else if !after {
+            let_go();
+            wait_for(|| !farm.worktree().exists()).await;
+        }
+        assert!(farm.has_branch(BRANCH), "{order}");
+
+        let farm = farm.restarted(facts);
+
+        if halfway || after {
+            farm.teardown_notice().await;
+            assert!(farm.has_branch(BRANCH), "{order}");
+        }
+        if halfway {
+            farm.clicked().await;
+        } else if after {
+            let_go();
+        }
+        wait_for(|| !farm.has_branch(BRANCH)).await;
+        assert!(!farm.worktree().exists(), "{order}");
+        farm.inbox_of(0).await;
+    }
+}
+
+#[tokio::test]
+async fn a_branch_that_a_cut_off_teardown_cannot_delete_stays_and_is_named_once() {
+    for (why, names) in [
+        ("a commit is nowhere else", "half done"),
+        ("the remote is gone", "could not check"),
+        ("the clone has it checked out", "git could not delete it"),
+    ] {
+        let mut farm = if why == "a commit is nowhere else" {
+            TriageFarm::stopped().await
+        } else {
+            TriageFarm::drafted(json!({})).await
+        };
+        let head = farm.head_commit();
+        let (_git, go) = farm.cut_off_in_its_removal(TriageFarm::clicked).await;
+        std::fs::write(go, "").unwrap();
+        wait_for(|| farm.worktrees() == 0).await;
+        let clone = farm.clone.path();
+        if why == "the remote is gone" {
+            git(clone, &["remote", "set-url", "origin", "/nowhere"]);
+        } else if why == "the clone has it checked out" {
+            git(clone, &["checkout", "-q", BRANCH]);
+        }
+
+        let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+        let notice = farm.inbox_of(1).await.remove(0);
+        assert_eq!(notice["reason"], "branch left", "{notice}");
+        assert_eq!(notice["workItem"], TRIAGED);
+        assert_eq!(notice["actions"], json!(["dismiss"]));
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains(BRANCH) && body.contains(names), "{body}");
+        let dismiss = format!("/api/inbox/{}/dismiss", notice["id"]);
+        let answer = send(reqwest::Method::POST, &farm.host, &dismiss, &json!({})).await;
+        assert_eq!(answer.0, 200);
+
+        farm.polled(&facts(&[], &["kurokeita"])).await;
+
+        farm.inbox_of(0).await;
+        assert_eq!(git(farm.clone.path(), &["rev-parse", BRANCH]), head);
+    }
+}
+
+#[tokio::test]
+async fn a_branch_stays_when_the_dev_deletes_the_worktree_of_a_teardown_that_failed() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    farm.host.replace(
+        "git",
+        "#!/bin/sh\nPATH=${PATH#*:}\ncase \"$*\" in *'worktree remove'*) exit 1;; esac\nexec git \"$@\"\n",
+    );
+    farm.clicked().await;
+    farm.teardown_notice().await;
+    let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+
+    farm.inbox_of(0).await;
+    farm.polled(&facts(&[], &["kurokeita"])).await;
+    assert!(farm.has_branch(BRANCH));
+    farm.inbox_of(0).await;
+}
+
 #[tokio::test]
 async fn a_run_after_a_failed_teardown_sets_its_worktree_up_again() {
     let farm = TriageFarm::stopped().await;
