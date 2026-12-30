@@ -1421,29 +1421,32 @@ async fn start_from_line(
     start: Start,
     mut farmhand: oneshot::Receiver<Farmhand>,
 ) {
-    let farmhand = loop {
+    let (farmhand, planting, taken_back) = loop {
         // Nobody gives one to a run that the dev took out of the line.
         let Ok(given) = farmhand.await else {
             return;
         };
+        let turn = state.turn.lock().await;
+        let planting = state.plant_waiting(of, run, start.stage, &given);
+        drop(turn);
+        let Some(planting) = planting else {
+            return;
+        };
+        // Before the look, which would take a cut-off worktree for one that holds the work item.
+        let taken_back = take_back_cut_off(&state, run).await;
         let mut changes = state.changes.subscribe();
-        if !waits_for_a_poll(&state, of) {
-            break given;
+        if taken_back.is_err() || !waits_for_a_poll(&state, of) {
+            break (given, planting, taken_back);
         }
+        state.planting.lock().unwrap().remove(&of);
         // The next in the line gets it, since the wait has no end in sight.
         drop(given);
+        poll::refresh(&state, of.0);
         while waits_for_a_poll(&state, of) {
             let _ = changes.recv().await;
         }
         farmhand = restart::ask_for_farmhand(&state, run, of, false);
     };
-    let turn = state.turn.lock().await;
-    let planting = state.plant_waiting(of, run, start.stage, &farmhand);
-    drop(turn);
-    let Some(planting) = planting else {
-        return;
-    };
-    let taken_back = take_back_cut_off(&state, run).await;
     let taken_back = taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e));
     let project = taken_back.and_then(|()| {
         let project = project_to_plant(&state, of.0, &start.settings)?;

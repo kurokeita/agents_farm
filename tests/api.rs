@@ -15317,14 +15317,20 @@ fn with_web(mut scenario: Value, listed: Option<&[i64]>) -> Value {
 async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_was_polled() {
     let present_state = "#1 cannot be worked on in its present state";
     let in_web = "The project Web holds #1: a linked pull request";
-    // `None` is a Plant that starts.
-    for (pull_requests, listed, ends_with) in [
-        (&[(3, None)][..], &[][..], None),
-        (&[(3, None)], &[SEED], Some(in_web)),
-        (&[(3, Some(false))], &[], Some(present_state)),
+    // `None` is a Plant that starts. A cut-off one left the worktree of its start behind.
+    for (pull_requests, listed, is_cut_off, ends_with) in [
+        (&[(3, None)][..], &[][..], false, None),
+        (&[(3, None)], &[], true, None),
+        (&[(3, None)], &[SEED], false, Some(in_web)),
+        (&[(3, Some(false))], &[], false, Some(present_state)),
         // Its own one is closed, so only the open one of Web can keep it from the start.
-        (&[(2, None), (3, Some(false))], &[SEED], None),
-        (&[(2, None), (3, Some(false))], &[], Some(present_state)),
+        (&[(2, None), (3, Some(false))], &[SEED], false, None),
+        (
+            &[(2, None), (3, Some(false))],
+            &[],
+            false,
+            Some(present_state),
+        ),
     ] {
         let mut runs = AzureRuns::start(with_web(azure_linked(&[], &[]), Some(&[]))).await;
         let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
@@ -15342,6 +15348,19 @@ async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_
                 run_settings, requested_at) VALUES (1, 1, 'verify', 'waiting', 0, ?1, ?2, 1)";
         db.execute(waiting, [AZURE_URL, &run_settings().to_string()])
             .unwrap();
+        let clone = runs.farm.clone.path();
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        if is_cut_off {
+            let path = worktree.to_str().unwrap();
+            git(clone, &["worktree", "add", "-q", "-b", "earlier", path]);
+            let cut = json!({"clone_path": clone, "branch": null});
+            let written = json!({"claimed": false, "untagged": [], "moved": null});
+            let begun = json!({"cut": cut, "written": written}).to_string();
+            db.execute("UPDATE runs SET begun = ?1", [begun]).unwrap();
+            let earlier = "INSERT INTO runs (id, project_id, work_item, stage, state, claimed,
+                    tracker_url, branch) VALUES (0, 1, 1, 'verify', 'stopped', 0, ?1, 'earlier')";
+            db.execute(earlier, [AZURE_URL]).unwrap();
+        }
         let linked = |title: &str| {
             let mut seed = azure_seed("Committed", "", "me");
             seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
@@ -15355,15 +15374,25 @@ async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_
         let host = &runs.farm.host;
         snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "failed").await;
         // The second title comes a poll later, so a Plant that does not wait is through by then.
-        let run_in = |poll: &Value| poll["runs"]["1"][0]["state"].clone();
+        let run_in = |poll: &Value| {
+            let mut listed = poll["runs"]["1"].as_array().into_iter().flatten();
+            listed
+                .find(|run| run["id"] == 1)
+                .map(|r| r["state"].clone())
+        };
         for title in ["restarted", "one more"] {
             host.script(&with_web(linked(title), None));
             let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
-            poll_until(host, |p| is_shown(p) || run_in(p) == "stopped").await;
+            poll_until(host, |p| is_shown(p) || run_in(p) == Some(json!("stopped"))).await;
         }
-        let snapshot = snapshot_until(host, |_| true).await;
+        wait_for(|| !worktree.exists()).await;
+        // While it starts, or only takes back what the cut-off start left, it is not listed.
+        let is_listed = |s: &Value| run_in(&s["farm"]["polls"]["1"]).is_some();
+        let snapshot = snapshot_until(host, is_listed).await;
         let run = run_in(&snapshot["farm"]["polls"]["1"]);
-        assert_eq!(run, "waiting", "{pull_requests:?}: {}", snapshot["inbox"]);
+        let case = format!("{pull_requests:?}, cut off: {is_cut_off}");
+        let waiting = Some(json!("waiting"));
+        assert_eq!(run, waiting, "{case}: {}", snapshot["inbox"]);
         assert_eq!(snapshot["farm"]["farmhands"]["busy"], json!([]));
         let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
         assert!(inbox.all(|n| n["reason"] == "poll failed"), "{snapshot}");
