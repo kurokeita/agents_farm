@@ -176,7 +176,7 @@ pub fn set_teardown_notice(
     body: &str,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
-    close_teardown_notice(&tx, project, work_item)?;
+    close_teardown_notice(&tx, project, work_item, "")?;
     let title = "Worktree teardown due";
     insert_without_run(&tx, project, work_item, title, body, TEARDOWN_DUE)?;
     tx.commit()
@@ -231,14 +231,17 @@ fn insert_without_run(
     Ok(())
 }
 
+/// Only when its body ends with `ending`. An empty one closes any.
 pub fn close_teardown_notice(
     db: &Connection,
     project: i64,
     work_item: i64,
+    ending: &str,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM inbox WHERE project_id = ?1 AND work_item = ?2 AND reason = ?3",
-        params![project, work_item, TEARDOWN_DUE],
+        "DELETE FROM inbox WHERE project_id = ?1 AND work_item = ?2 AND reason = ?3
+             AND body LIKE '%' || ?4",
+        params![project, work_item, TEARDOWN_DUE, ending],
     )?;
     Ok(())
 }
