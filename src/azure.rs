@@ -656,8 +656,10 @@ impl Board {
                 let page: Vec<PullRequest> = match az(&self.organization, &args, None).await {
                     // The linked project was deleted, or the dev may not read it.
                     Err(e) if e.contains("VS800075") => {
-                        eprintln!("left out the pull requests of a linked project: {e}");
-                        UNREADABLE.lock().unwrap().insert(asked);
+                        // Two polls that start together can both get here.
+                        if UNREADABLE.lock().unwrap().insert(asked) {
+                            eprintln!("left out the pull requests of a linked project: {e}");
+                        }
                         break;
                     }
                     page => page?,
