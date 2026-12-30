@@ -241,7 +241,9 @@ mod tests {
             .await
             .unwrap();
 
-        let worktree = clone.join("my worktree");
+        // Its own name, since `ps` also lists the gits of the other tests.
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let worktree = clone.join(format!("my {name}"));
         let cut = Command::new(program)
             .args(["-C", clone_path, "worktree", "add", "--detach"])
             .arg(&worktree)
