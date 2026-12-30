@@ -699,6 +699,18 @@ test("Tear down waits for an unfinished run and for a teardown under way", () =>
 	expect(screen.queryByRole("textbox", { name: "Feedback" })).toBeNull();
 });
 
+test("the header says which projects an unasked teardown waits for", () => {
+	show(item({ state: "done" }));
+	pollBrings({ worktrees: { "7": { ...idle, waitsFor: ["Web", "Docs"] } } });
+	const chip = within(pane()).getByText(
+		"Teardown waits for the first good poll of Web, Docs",
+	);
+	expect(chip).toHaveRole("status");
+	expect(tearDown()).toBeEnabled();
+	pollBrings(idleWorktree);
+	expect(within(pane()).queryByText(/first good poll/)).toBeNull();
+});
+
 const DELETE_TRANSCRIPTS = "Delete transcripts";
 const deleteTranscripts = () =>
 	screen.getByRole("button", { name: DELETE_TRANSCRIPTS });

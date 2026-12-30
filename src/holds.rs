@@ -100,16 +100,21 @@ impl Holds {
         self.owners_besides(here, number, pull_request).next()
     }
 
-    /// Whether `own` leaves out a pull request that can count here after all: no project that it can
-    /// belong to has had a good poll, so nobody knows yet whether one lists the work item.
-    pub fn is_own_a_guess(&self, project: i64, number: i64) -> bool {
+    /// The names of the projects for which `own` leaves out a pull request that can count here after
+    /// all: no project that it can belong to has had a good poll, so nobody knows yet whether one
+    /// lists the work item.
+    pub fn awaited(&self, project: i64, number: i64) -> BTreeSet<String> {
+        let mut awaited = BTreeSet::new();
         let Some(here) = self.of(project) else {
-            return false;
+            return awaited;
         };
-        here.linked(number).iter().any(|pr| {
-            let mut owners = self.owners_besides(here, number, pr).peekable();
-            owners.peek().is_some() && owners.all(|owner| owner.listed.is_none())
-        })
+        for pr in here.linked(number) {
+            let owners: Vec<_> = self.owners_besides(here, number, pr).collect();
+            if owners.iter().all(|owner| owner.listed.is_none()) {
+                awaited.extend(owners.iter().map(|owner| owner.name.clone()));
+            }
+        }
+        awaited
     }
 
     /// The project that a pull request holds the work item for, when none holds it for `here`.
@@ -450,16 +455,27 @@ mod tests {
     #[test]
     fn what_a_project_counts_is_a_guess_until_a_project_that_can_own_a_pull_request_was_polled() {
         let (none, seven, eight) = (None, Some(&[7][..]), Some(&[8][..]));
-        for (case, here, others, is_guess) in [
-            ("not polled yet", seven, &[("web", none)][..], true),
-            ("listed there", seven, &[("web", seven)], false),
-            ("areas apart", seven, &[("web", eight)], false),
-            ("one of two", seven, &[("web", none), ("web", seven)], false),
-            ("neither yet", seven, &[("web", none), ("web", eight)], true),
-            ("no linked one", seven, &[("tool", none)], false),
-            ("the same repo", seven, &[("api", none)], false),
-            ("a Hidden one", eight, &[("web", none)], false),
-            ("alone", seven, &[], false),
+        for (case, here, others, awaited) in [
+            ("not polled yet", seven, &[("web", none)][..], &["P2"][..]),
+            ("listed there", seven, &[("web", seven)], &[]),
+            ("areas apart", seven, &[("web", eight)], &[]),
+            ("one of two", seven, &[("web", none), ("web", seven)], &[]),
+            (
+                "neither yet",
+                seven,
+                &[("web", none), ("web", eight)],
+                &["P2"],
+            ),
+            (
+                "two yet",
+                seven,
+                &[("web", none), ("web", none)],
+                &["P2", "P3"],
+            ),
+            ("no linked one", seven, &[("tool", none)], &[]),
+            ("the same repo", seven, &[("api", none)], &[]),
+            ("a Hidden one", eight, &[("web", none)], &[]),
+            ("alone", seven, &[], &[]),
         ] {
             let linked = || ["api", "web"].map(pull_request).to_vec();
             let project = |id, name: &str, listed: Option<&[i64]>| Holder {
@@ -472,7 +488,8 @@ mod tests {
             let mut holds = Holds(vec![project(1, "api", here)]);
             holds.0.extend(others);
 
-            assert_eq!(holds.is_own_a_guess(1, 7), is_guess, "{case}");
+            let found: Vec<_> = holds.awaited(1, 7).into_iter().collect();
+            assert_eq!(found, awaited, "{case}");
         }
     }
 

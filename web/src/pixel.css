@@ -775,6 +775,10 @@ button.chip {
 	box-shadow: 0 3px 0 var(--ink);
 }
 
+.pane-actions .chip {
+	overflow-wrap: anywhere;
+}
+
 .pane-tabs {
 	display: flex;
 	flex: 1;
