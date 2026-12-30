@@ -1815,15 +1815,16 @@ The SQLite file holds:
 - Whether the post of each run's clip has begun, and how it ended. See Pipeline.
 - The rows that a rework run was started with. A finding is named by its run and its place in that run's Judge list, and a review thread by the tracker's id. Each has its instruction, its Details tick and its text as the list had it at the start. With them go the dialog-wide instructions, the link of the pull request, the last commit of the branch from before the run and the one after its first Fix, and whether the remote branch has the latter. What became of each row is in the outcome file.
 - Each agent's session id, and its farmhand number until its run pauses.
-- The default run settings, as one row for the whole factory.
-- The tab title prefix, as one row for the whole factory. No run stores a copy of it.
-- Hide others' items, as one row for the whole factory.
-- The farmhand limit, as one row for the whole factory.
+- Each value that is one for the whole factory, as JSON text under its key in one settings table. A `dev.` key is a value that the dev sets, a `host.` key one that the host owns. See [ADR 0004](adr/0004-factory-wide-values-in-one-settings-table.md). A data folder from before that table has its values moved at the first start.
+- The default run settings, under `dev.` in the settings table.
+- The tab title prefix, under `dev.` in the settings table. No run stores a copy of it.
+- Hide others' items, under `dev.` in the settings table.
+- The farmhand limit, under `dev.` in the settings table.
 - The process id and start time of each agent and each script the host starts. Orphan cleanup at startup needs both. See Run lifecycle.
 - With each working run: its branch, the port of its worktree and the setup entry it started with. A kept worktree has those of the work item's latest working run, and its path follows from the clone, the factory id, the project and the work item number. See Pipeline.
 - The waiting line, with the request time and the run settings of each entry, and the rows and instructions of a rework run. For a waiting Plant also what its start is about to do, before it does it: the worktree and the branch it makes, its claim, the ready tags it removes and the Azure DevOps state from before.
-- The path of the data folder at the last start. See Run lifecycle.
-- The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed.
+- The path of the data folder at the last start, under `host.` in the settings table. See Run lifecycle.
+- The factory id: eight random hexadecimal digits, made at the first start on the data folder and never changed. Also under `host.` in the settings table.
 - Whether the dev asked for a teardown that waits or runs.
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.

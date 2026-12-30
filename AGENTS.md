@@ -36,6 +36,8 @@ Set up once, with the places in `.env` (see `.env.example`):
 
 When the user asks you to start implementing an issue, always load the `work-pipeline` skill before the first edit, even when the user does not name it.
 
+Always claim the issue before the first edit: `gh issue edit <issue> --add-assignee @me`. This holds with or without the pipeline. An agent of a factory run skips it, since the factory claims the work item at the start of the run.
+
 Exception: when your prompt says that you are an agent of a factory run, never load `work-pipeline`. The factory runs those stages itself, so do only your own.
 
 ### Verifying before a pull request
