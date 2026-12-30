@@ -9965,6 +9965,12 @@ impl TriageFarm {
         self.host.replace("git", &script);
     }
 
+    /// Once a poll has seen that the worktree is gone. A look at its branch holds the work item.
+    async fn until_no_branch_is_looked_at(&self) {
+        self.polled(&facts(&[], &["kurokeita"])).await;
+        poll_until(&self.host, |poll| poll["worktrees"] == json!({})).await;
+    }
+
     async fn clicked(&self) {
         assert_eq!(self.tear_down().await.0, 200);
     }
@@ -10079,7 +10085,7 @@ async fn a_cut_off_teardown_leaves_the_branch_to_a_later_run_and_to_a_teardown_s
             wait_for(|| !farm.worktree().exists()).await;
         }
 
-        farm.polled(&facts(&[], &["kurokeita"])).await;
+        farm.until_no_branch_is_looked_at().await;
         assert!(farm.has_branch(BRANCH), "{later}");
         let snapshot = snapshot_until(&farm.host, |_| true).await;
         let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
@@ -10098,7 +10104,7 @@ async fn a_branch_stays_when_the_dev_deletes_the_worktree_of_a_teardown_that_fai
     std::fs::remove_dir_all(farm.worktree()).unwrap();
 
     farm.inbox_of(0).await;
-    farm.polled(&facts(&[], &["kurokeita"])).await;
+    farm.until_no_branch_is_looked_at().await;
     assert!(farm.has_branch(BRANCH));
     farm.inbox_of(0).await;
 }

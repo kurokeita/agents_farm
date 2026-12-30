@@ -48,7 +48,7 @@ const NOT_SEEN_MERGED: &str = "This work item is done or closed, but the factory
 const OPEN_AGAIN: &str = "This work item is open again. Its worktree is still there.";
 
 /// What becomes of `runs.removal`, which a plain teardown has from its `git worktree remove` to its end.
-/// `cut off` outlives a later teardown, until `settle_left_branch` has dealt with the branch.
+/// `cut off` outlives a later plain teardown, until `settle_left_branch` has dealt with the branch.
 const BEGUN: &str = "COALESCE(removal, 'under way')";
 const ENDED: &str = "NULLIF(removal, 'under way')";
 const SETTLED: &str = "NULL";
