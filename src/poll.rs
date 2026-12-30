@@ -129,13 +129,13 @@ impl PollResult {
         let listed = worktrees.union(&torn_down).map(|number| {
             let tearing_down = torn_down.contains(number);
             let held_back = self.held_back.get(number);
-            let held_back = held_back
+            let waits_for = held_back
                 .filter(|_| !tearing_down && state.can_tear_down_unasked(id, *number))
                 .map(|merged| holds.awaited(id, *number, merged));
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),
-                waits_for: held_back.unwrap_or_default(),
+                waits_for: waits_for.unwrap_or_default(),
             };
             (*number, listed)
         });

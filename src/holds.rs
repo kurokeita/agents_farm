@@ -109,12 +109,7 @@ impl Holds {
         };
         let linked = here.linked(number).iter();
         linked
-            .map(|pr| {
-                (
-                    pr,
-                    self.owners_besides(here, number, pr).collect::<Vec<_>>(),
-                )
-            })
+            .map(|pr| (pr, Vec::from_iter(self.owners_besides(here, number, pr))))
             .filter(|(_, owners)| !owners.is_empty() && owners.iter().all(|o| o.listed.is_none()))
             .collect()
     }
