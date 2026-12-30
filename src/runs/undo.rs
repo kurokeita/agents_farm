@@ -36,12 +36,16 @@ pub(super) struct Cut {
 
 impl Cut {
     fn made(&self, worktree: &Path) -> bool {
-        self.folder.is_some() && self.folder == Folder::at(worktree)
+        let (Some(made), Some(now)) = (&self.folder, Folder::at(worktree)) else {
+            return false;
+        };
+        // Earlier is the same folder too: macOS takes it back with an older modification time.
+        now.inode == made.inode && now.created <= made.created
     }
 }
 
 /// Tells a folder from a later one at the same path, which can get the same inode.
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct Folder {
     inode: u64,
     /// Not every file system has it.
