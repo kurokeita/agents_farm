@@ -677,6 +677,7 @@ export function DetailPane({
 	const shown = reached && { ...reached, place: choice?.place ?? 0 };
 	const agent = shown?.agents[shown.place];
 	const port = runs.find((r) => r.port !== null)?.port;
+	const waitsFor = poll?.worktrees[number]?.waitsFor;
 	useEffect(() => {
 		openTranscript(agent);
 		return () => openTranscript(undefined);
@@ -735,6 +736,11 @@ export function DetailPane({
 								{item.unresolvedThreads === 1
 									? "1 unresolved thread"
 									: `${item.unresolvedThreads} unresolved threads`}
+							</span>
+						)}
+						{waitsFor && (
+							<span className="chip" role="status">
+								Teardown waits for the first good poll of {waitsFor.join(", ")}
 							</span>
 						)}
 						<StartWork

@@ -148,9 +148,13 @@ export type Poll = {
 	runs: Record<string, Run[]>;
 	/**
 	 * The work items that have a worktree of a working run, or a teardown that is not over.
-	 * `waiting` is that teardown's wait for a farmhand.
+	 * `waiting` is that teardown's wait for a farmhand. `waitsFor` names the projects whose first
+	 * good poll an unasked teardown waits for.
 	 */
-	worktrees: Record<string, { tearingDown: boolean; waiting: boolean }>;
+	worktrees: Record<
+		string,
+		{ tearingDown: boolean; waiting: boolean; waitsFor?: string[] }
+	>;
 	/** Why the project cannot be removed yet, one line each. */
 	removalBlockers: string[];
 	/** The project is being polled now, on its timer or for a press of Refresh. */
