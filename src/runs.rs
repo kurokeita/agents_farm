@@ -48,7 +48,9 @@ pub mod teardown;
 mod undo;
 
 use rework::Rework;
-use undo::{Begun, Cut, Leftover, end_leftover_git, not_ours, take_back, take_back_cut_off};
+use undo::{
+    Begun, Cut, Leftover, end_leftover_git, may_hold_work, not_ours, take_back, take_back_cut_off,
+};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -1309,7 +1311,8 @@ fn add_ignore_rule(file: &Path) -> std::io::Result<()> {
 
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
-/// `branch_exists` is for the clone. After an error the caller takes back what is there.
+/// `branch_exists` is for the clone. `make_folder` runs right before git fills the folder. After an
+/// error the caller takes back what is there.
 async fn cut_worktree(
     state: &AppState,
     clone_path: &str,
@@ -1317,6 +1320,7 @@ async fn cut_worktree(
     branch: Option<&str>,
     branch_exists: bool,
     earlier: bool,
+    make_folder: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     ignore_worktrees(clone_path).await?;
     let path = worktree.to_string_lossy();
@@ -1326,6 +1330,7 @@ async fn cut_worktree(
     let mut source = "HEAD".to_string();
     if let Some(branch) = branch.filter(|_| earlier) {
         if branch_exists {
+            make_folder()?;
             return git_worktree(state, clone_path, &["add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
@@ -1341,7 +1346,10 @@ async fn cut_worktree(
         None => add.push("--detach"),
     }
     add.extend([&*path, &head]);
-    let added = git_worktree(state, clone_path, &add).await;
+    let added = match make_folder() {
+        Ok(()) => git_worktree(state, clone_path, &add).await,
+        not_made => not_made,
+    };
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
     added
 }
@@ -1446,7 +1454,11 @@ async fn start_from_line(
             return;
         };
         // Before the look, which would take a cut-off worktree for one that holds the work item.
-        let taken_back = take_back_cut_off(&state, run).await;
+        let taken_back = match take_back_cut_off(&state, run).await {
+            // A triage start would delete it.
+            Ok(Some(folder)) => Err(may_hold_work(&folder)),
+            other => other.map(drop),
+        };
         let mut changes = state.changes.subscribe();
         if taken_back.is_err() || !waits_for_a_poll(&state, of) {
             break (given, planting, taken_back);
@@ -1602,11 +1614,7 @@ async fn prepare_run(
     }
     let kept = !triages && worktree.exists();
     if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
-        let path = worktree.display();
-        let message = format!(
-            "{path} is not a git worktree of an earlier run, and it may hold work. Move or remove it before you start a run"
-        );
-        return Err(refuse(StatusCode::CONFLICT, message));
+        return Err(refuse(StatusCode::CONFLICT, may_hold_work(&worktree)));
     }
     let in_kept = earlier.as_ref().filter(|_| kept);
     // One whose setup never got done is set up as the project has it now: the old way may be broken.
@@ -1653,7 +1661,7 @@ async fn prepare_run(
                 }
                 None => false,
             };
-            // Of an earlier triage. Before the cut is stored: a restart deletes the folder of a cut.
+            // Of an earlier triage.
             if worktree.exists() {
                 if let Err(left) = end_leftover_git(state, &worktree).await {
                     let path = worktree.display();
@@ -1671,6 +1679,7 @@ async fn prepare_run(
             begun.cut = Some(Cut {
                 clone_path: clone_path.clone(),
                 branch: branch.filter(|_| !branch_exists).map(String::from),
+                folder: None,
             });
             remember(&begun)?;
             cut_worktree(
@@ -1680,6 +1689,7 @@ async fn prepare_run(
                 branch,
                 branch_exists,
                 earlier.is_some(),
+                || state.make_folder(planting.run, &mut begun, &worktree),
             )
             .await
             .map_err(failed)?;
