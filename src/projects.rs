@@ -149,6 +149,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
+        // And for one from before a cut-off teardown dealt with its branch.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN removal TEXT", []);
         // And for one from before projects of several repositories shared a tracker.
         let _ = db.execute("ALTER TABLE projects ADD COLUMN repo_id TEXT", []);
         db.execute_batch(
@@ -785,6 +787,13 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     output_of(program, ran)
 }
 
+/// For a program that changes nothing: it is killed when the caller stops waiting, as at a time limit.
+pub async fn run_read_only(program: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new(program);
+    let ran = command.args(args).kill_on_drop(true).output().await;
+    output_of(program, ran)
+}
+
 /// Runs `gh` or `az`.
 pub async fn run_tracker(program: &str, args: &[&str], input: &str) -> Result<String, String> {
     run_within(*TRACKER_TIMEOUT, program, args, input).await
@@ -1052,8 +1061,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+    async fn assert_ends_without_its_caller(
+        call: impl AsyncFnOnce(&str) -> Result<String, String>,
+    ) {
         let folder = tempfile::tempdir().unwrap();
         let mark = folder.path().join("pid");
         let script = format!("echo $$ > '{}'; exec sleep 60", mark.display());
@@ -1066,9 +1076,8 @@ mod tests {
                 sleep(Duration::from_millis(10)).await;
             }
         };
-        let (limit, args) = (Duration::from_secs(2), ["-c", &script]);
         let pid = tokio::select! {
-            answer = run_within(limit, "sh", &args, "") => panic!("{answer:?}"),
+            answer = call(&script) => panic!("{answer:?}"),
             pid = pid => pid,
         };
 
@@ -1078,5 +1087,18 @@ mod tests {
             }
         };
         timeout(Duration::from_secs(10), ended).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+        let limit = Duration::from_secs(2);
+        let call = async |script: &str| run_within(limit, "sh", &["-c", script], "").await;
+        assert_ends_without_its_caller(call).await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_only_reads_is_ended_as_soon_as_its_caller_stops_waiting() {
+        let call = async |script: &str| run_read_only("sh", &["-c", script]).await;
+        assert_ends_without_its_caller(call).await;
     }
 }

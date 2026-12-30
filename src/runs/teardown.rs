@@ -47,6 +47,12 @@ const ALL_MERGED: &str =
 const NOT_SEEN_MERGED: &str = "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down.";
 const OPEN_AGAIN: &str = "This work item is open again. Its worktree is still there.";
 
+/// What becomes of `runs.removal`, which a plain teardown has from its `git worktree remove` to its end.
+/// `cut off` outlives a later plain teardown, until `settle_left_branch` has dealt with the branch.
+const BEGUN: &str = "COALESCE(removal, 'under way')";
+const ENDED: &str = "NULLIF(removal, 'under way')";
+const SETTLED: &str = "NULL";
+
 /// The work that is on no remote.
 #[derive(Serialize)]
 pub struct Unsaved {
@@ -267,6 +273,14 @@ impl AppState {
         }
     }
 
+    /// `removal` is `BEGUN`, `ENDED` or `SETTLED`.
+    fn mark_removal(&self, run: i64, removal: &str) {
+        let mark = format!("UPDATE runs SET removal = {removal} WHERE id = ?1");
+        if let Err(e) = self.db.lock().unwrap().execute(&mark, [run]) {
+            eprintln!("could not store the worktree removal of run {run}: {e}");
+        }
+    }
+
     /// None in a plain folder, which a teardown that was cut off can leave: git there acts on the clone.
     async fn take_latest_teardown(&self, run: &mut Run) {
         let is_worktree = is_worktree(&run.worktree).await;
@@ -339,8 +353,16 @@ pub(super) fn drop_waiting(state: &AppState) {
     }
 }
 
+/// After a restart: git can still be at work on them, or got done, or was killed too.
+pub(super) fn mark_cut_off_removals(state: &AppState) {
+    let mark = "UPDATE runs SET removal = 'cut off' WHERE removal = 'under way'";
+    if let Err(e) = state.db.lock().unwrap().execute(mark, []) {
+        eprintln!("could not store which worktree removals were cut off: {e}");
+    }
+}
+
 /// Runs after each poll. Closes the Notices of folders that are gone, starts the teardowns that
-/// are due and raises a Notice for each worktree that is left behind.
+/// are due, ends those that a restart cut off and raises a Notice for each worktree that is left behind.
 // shortcut: with a worktree left behind, each poll reads a Hidden work item once more, and on Azure
 // DevOps its closed pull requests, except the merged ones while its teardown waits; keep all answers
 // once dozens of worktrees stay behind.
@@ -353,6 +375,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
     };
+    settle_left_branches(state, id);
     let mut held_back = BTreeMap::new();
     for number in worktrees {
         let busy = state.unfinished_runs(id).contains_key(&number)
@@ -373,12 +396,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let due = known == Some(false);
         // Every teardown that ends with its worktree there leaves a Notice, so a restart cut this off.
         let cut_off = due && !noticed.contains(&number) && !state.is_partly_torn_down(run.id);
-        if let Some(item) = item
+        if let Some(item) = &item
             && merge.is_some()
             && (known.is_none() || cut_off)
         {
             let read_before = poll::held_back(state, id, number);
-            let merged = merged_of(&tracker, &holds, (id, number), &item, &read_before).await;
+            let merged = merged_of(&tracker, &holds, (id, number), item, &read_before).await;
             if let Some(merged) = merged {
                 // A failed read can have raised one of these. What a teardown reported stays.
                 if noticed.contains(&number) {
@@ -417,6 +440,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let body = if due {
             ALL_MERGED
         } else if over {
+            // Even a merged one that is left out can still make the teardown due.
+            if item.is_some_and(|item| item.pull_requests.is_empty())
+                && !holds.guessed(id, number).is_empty()
+            {
+                held_back.insert(number, BTreeMap::new());
+                continue;
+            }
             NOT_SEEN_MERGED
         } else if state.stopped_by(run.id).is_some() {
             OPEN_AGAIN
@@ -538,6 +568,8 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
     let run = &Arc::new(run);
     poll::refresh(state, run.project.id);
     let (problem, halts) = if let Some(own) = own {
+        // It decides for itself what goes, also after a plain one that was cut off.
+        state.mark_removal(run.id, SETTLED);
         let (outcome, halts) = run_chore(state, run, own).await;
         let problem = match outcome.status {
             Status::Done => format!(
@@ -550,6 +582,7 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
         (problem, halts)
     } else {
         let removed = remove(state, run, asked).await;
+        state.mark_removal(run.id, ENDED);
         let e = removed.err().unwrap_or_default();
         (format!("The teardown failed. {e}"), vec![])
     };
@@ -602,6 +635,7 @@ async fn remove(state: &AppState, run: &Run, asked: bool) -> Result<(), String> 
         remove.push("--force");
     }
     remove.push(&path);
+    state.mark_removal(run.id, BEGUN);
     if let Err(e) = git_worktree(state, clone, &remove).await {
         if !asked || is_worktree(&run.worktree).await {
             return Err(e);
@@ -623,16 +657,82 @@ async fn remove(state: &AppState, run: &Run, asked: bool) -> Result<(), String> 
     Ok(())
 }
 
-/// `merged` is the last commit of each merged pull request. A squash merge leaves those commits on
-/// no branch, but their work is on the default branch.
-async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
-    let worktree = run.worktree.to_string_lossy();
-    if !is_worktree(&run.worktree).await {
-        return Err(format!("{worktree} is not a git worktree"));
+/// Once git got done with the worktree of a plain teardown that a restart cut off, its branch is left.
+fn settle_left_branches(state: &Arc<AppState>, id: i64) {
+    let cut_off = || -> Vec<i64> {
+        let cut_off = "SELECT id FROM runs WHERE project_id = ?1 AND removal = 'cut off'";
+        state.rows(cut_off, [id], |r| r.get(0))
+    };
+    for run in cut_off().into_iter().filter_map(|run| state.run(run)) {
+        // A later run went on in the branch, so it is not this teardown's any more.
+        let latest = state.last_working_run(id, run.number);
+        let is_latest = latest.is_some_and(|latest| latest.id == run.id);
+        // Without the clone, as on a disk that is not mounted, nobody can tell what is gone.
+        let is_gone = Path::new(&run.project.clone_path).exists() && !run.worktree.exists();
+        if !is_latest || !is_gone || state.claim_worktree(&run).is_err() {
+            continue;
+        }
+        // The look after the poll before can have ended since the first read.
+        if cut_off().contains(&run.id) {
+            tokio::spawn(settle_left_branch(state.clone(), run));
+        } else {
+            state.end_chore(&run);
+        }
     }
-    let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
+}
+
+async fn settle_left_branch(state: Arc<AppState>, run: Run) {
+    // While git has the worktree on record, it refuses to delete the branch.
+    let path = run.worktree.to_string_lossy();
+    let _ = git_worktree(&state, &run.project.clone_path, &["remove", &path]).await;
+    if let Err(why) = delete_saved_branch(&run).await {
+        let branch = run.branch.as_deref().unwrap_or_default();
+        let body = format!(
+            "The factory restarted during a teardown. The worktree is gone, but its local branch `{branch}` is still in the clone: {why}\n\nThe next run on this work item goes on in that branch. If you need none of its commits, delete it with `git branch -D {branch}`."
+        );
+        let db = state.db.lock().unwrap();
+        if let Err(e) = inbox::insert_branch_notice(&db, run.project.id, run.number, &body) {
+            eprintln!("could not store the branch notice of #{}: {e}", run.number);
+        }
+    }
+    state.mark_removal(run.id, SETTLED);
+    state.end_chore(&run);
+}
+
+/// An error says why the branch stays. The worktree is gone, so only the clone can tell.
+async fn delete_saved_branch(run: &Run) -> Result<(), String> {
     let clone = &run.project.clone_path;
-    let branch = format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default());
+    let branch = run.branch.as_deref().unwrap_or_default();
+    let not_checked = |e| format!("the factory could not check its commits: {e}");
+    let list = ["-C", clone, "branch", "--list", branch];
+    let listed = run_command("git", &list).await.map_err(not_checked)?;
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let check = async {
+        let saved = saved_heads(run, &merged_heads(run).await?).await?;
+        not_saved_in(clone, &[&local_branch(run), "--not"], &saved).await
+    };
+    let not_saved = in_time(check).await.map_err(not_checked)?;
+    if !not_saved.is_empty() {
+        let commits = not_saved.join("\n");
+        return Err(format!(
+            "it has commits that are not on the remote.\n\n```text\n{commits}\n```"
+        ));
+    }
+    let deleted = git(clone, &["branch", "-D", branch]).await;
+    deleted.map_err(|e| format!("git could not delete it: {e}"))
+}
+
+fn local_branch(run: &Run) -> String {
+    format!("refs/heads/{}", run.branch.as_deref().unwrap_or_default())
+}
+
+/// The commits that hold saved work: those of the remote's default branch and of the run's own remote
+/// branch, which the clone has after this, and `merged`.
+async fn saved_heads(run: &Run, merged: &[String]) -> Result<Vec<String>, String> {
+    let clone = &run.project.clone_path;
+    let branch = local_branch(run);
     let on_remote = run_git_remote(clone, &["ls-remote", "origin", "HEAD", &branch]).await?;
     let (mut saved, refs): (Vec<&str>, Vec<&str>) =
         on_remote.lines().filter_map(|l| l.split_once('\t')).unzip();
@@ -646,11 +746,34 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
         let _ = run_git_remote(clone, &[&fetch[..], &[head]].concat()).await;
         saved.push(head);
     }
-    let log = ["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
-    let on_no_branch = [&log[..], &["HEAD", "--not", "--branches"], &saved].concat();
-    let mut lost = lines(run_command("git", &on_no_branch).await?);
-    let not_saved = [&log[..], &["HEAD", &branch, "--not"], &saved].concat();
-    let mut commits = lines(run_command("git", &not_saved).await?);
+    Ok(saved.into_iter().map(String::from).collect())
+}
+
+/// The commits of `range`, which ends with what to leave out, without those that `saved` holds.
+async fn not_saved_in(
+    folder: &str,
+    range: &[&str],
+    saved: &[String],
+) -> Result<Vec<String>, String> {
+    let mut log = vec!["-C", folder, "log", "--ignore-missing", "--format=%h %s"];
+    log.extend(range);
+    log.extend(saved.iter().map(String::as_str));
+    let commits = run_command("git", &log).await?;
+    Ok(commits.lines().map(String::from).collect())
+}
+
+/// `merged` is the last commit of each merged pull request. A squash merge leaves those commits on
+/// no branch, but their work is on the default branch.
+async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
+    let worktree = run.worktree.to_string_lossy();
+    if !is_worktree(&run.worktree).await {
+        return Err(format!("{worktree} is not a git worktree"));
+    }
+    let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
+    let branch = local_branch(run);
+    let saved = saved_heads(run, merged).await?;
+    let mut lost = not_saved_in(&worktree, &["HEAD", "--not", "--branches"], &saved).await?;
+    let mut commits = not_saved_in(&worktree, &["HEAD", &branch, "--not"], &saved).await?;
     commits.retain(|commit| !lost.contains(commit));
     for repository in submodule_repositories(&worktree).await? {
         let repository = repository.to_string_lossy();
@@ -760,15 +883,15 @@ fn repositories_in(folder: &Path, found: &mut BTreeSet<PathBuf>) -> std::io::Res
 
 /// What the dev would lose with a Tear down right now.
 async fn unsaved_now(run: &Run) -> Result<Unsaved, String> {
-    in_time(async {
-        let merges = match run.tracker.read_any(run.number).await? {
-            Some(item) => run.tracker.merges(&item).await?,
-            None => vec![],
-        };
-        let merged: Vec<String> = merges.into_iter().flatten().collect();
-        unsaved_in(run, &merged).await
-    })
-    .await
+    in_time(async { unsaved_in(run, &merged_heads(run).await?).await }).await
+}
+
+async fn merged_heads(run: &Run) -> Result<Vec<String>, String> {
+    let merges = match run.tracker.read_any(run.number).await? {
+        Some(item) => run.tracker.merges(&item).await?,
+        None => vec![],
+    };
+    Ok(merges.into_iter().flatten().collect())
 }
 
 async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), String> {
@@ -789,7 +912,7 @@ async fn nothing_new_since(run: &Run, agreed: Option<Unsaved>) -> Result<(), Str
 }
 
 /// The dev waits for the check, so it gives up long before a `git` or `gh` call reaches its limit.
-async fn in_time(check: impl Future<Output = Result<Unsaved, String>>) -> Result<Unsaved, String> {
+async fn in_time<T>(check: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     timeout(CHECK_LIMIT, check).await.unwrap_or_else(|_| {
         let limit = CHECK_LIMIT.as_secs();
         Err(format!("The check took longer than {limit} seconds."))
