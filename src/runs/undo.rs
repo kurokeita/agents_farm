@@ -165,8 +165,10 @@ mod tests {
     #[tokio::test]
     async fn a_git_that_cuts_the_same_folder_name_in_another_clone_stays_alive() {
         let folder = tempfile::tempdir().unwrap();
-        let ours = folder.path().join("my cloné/work-1-1-acme-41");
-        let theirs = folder.path().join("other/work-1-1-acme-41");
+        // Its own name, since `ps` also lists the gits of another run of this test.
+        let name = folder.path().file_name().unwrap();
+        let ours = folder.path().join("my cloné").join(name);
+        let theirs = folder.path().join("other").join(name);
         let (mut our_git, mut their_git) = (cuts(&ours), cuts(&theirs));
 
         assert!(!no_git_cuts(&ours).await, "theirs can be ours to `ps`");
