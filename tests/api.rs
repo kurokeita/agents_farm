@@ -2963,6 +2963,37 @@ async fn an_unasked_teardown_that_waited_leaves_the_line_once_it_is_not_due_any_
     }
 }
 
+#[tokio::test]
+async fn a_teardown_that_waited_is_not_due_by_the_same_number_of_another_tracker() {
+    let farm = TriageFarm::full_with_a_worktree().await;
+    let merged = triage_scenario(merged(&farm.head_commit()), &[], working(json!({})));
+    farm.host.script(&with_widgets_too(merged));
+    farm.until_teardown_is(true).await;
+    let (clone, theirs) = (farm.clone.path(), "https://github.com/acme/widgets");
+    let their_run = format!(
+        "CREATE TEMP TABLE their AS SELECT * FROM runs WHERE id = 1;
+         UPDATE their SET id = NULL, tracker_url = '{theirs}';
+         INSERT INTO runs SELECT * FROM their;
+         INSERT INTO agents (run_id, stage, place, session_id)
+             SELECT MAX(id), 'summary', 0, 'theirs' FROM runs;"
+    );
+    farm.db().execute_batch(&their_run).unwrap();
+    let their_folder = worktree_in(clone, farm.data.path(), "work", "acme_widgets-41");
+    std::fs::create_dir(&their_folder).unwrap();
+    git(clone, &["remote", "set-url", "origin", theirs]);
+    assert_eq!(edit_project(&farm.host, 1, clone, theirs).await.0, 200);
+    let local = farm.remote.path().to_str().unwrap();
+    git(clone, &["remote", "set-url", "origin", local]);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+    farm.stop_run(2).await;
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("acme_widgets-41 is not a git"), "{body}");
+    assert!(farm.worktree().exists());
+}
+
 /// An agent that shows nothing until it is paused.
 fn silent(farm: &TriageFarm) -> Value {
     let replay = farm.host.fakes.path().join("silent");

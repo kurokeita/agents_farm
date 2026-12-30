@@ -485,16 +485,16 @@ async fn merged_of(
 /// the latest poll. After a failed poll nobody can tell, so that is `None` too.
 async fn still_due(
     state: &AppState,
-    of: (i64, i64),
+    run: &Run,
     read_before: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
-    let (id, number) = of;
-    // Without a worktree under the project's Tracker URL, the poll says nothing about this one.
-    let worktrees = state.worktrees(id);
-    if !worktrees.contains(&number) {
+    let of @ (id, number) = run.of();
+    // With a new Tracker URL, the project can have another run of the same number.
+    let latest = run_with_worktree(state, id, number).ok()?;
+    if latest.id != run.id {
         return None;
     }
-    let (tracker, mut items, holds) = poll::latest(state, id, &worktrees)?;
+    let (tracker, mut items, holds) = poll::latest(state, id, &BTreeSet::from([number]))?;
     let item = listed_or_hidden(state, &tracker, of, items.remove(&number)).await?;
     if state.known_merge(id, number, &merge_of(&item)?) == Some(true) {
         return None;
@@ -508,7 +508,7 @@ async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: BTreeMap<
     // Before the checks, since the pull requests and the worktree can change while the teardown waits.
     let (farmhand, _) = state.farmhand_for_teardown(&mut run, false).await;
     // Without a Notice: the look after each good poll starts it again once it is due.
-    let Some(merged) = still_due(&state, run.of(), &merged).await else {
+    let Some(merged) = still_due(&state, &run, &merged).await else {
         return state.end_chore(&run);
     };
     if !state.store_due(&run, &merged) {
