@@ -14066,12 +14066,16 @@ struct OneBoard {
 
 impl TriageFarm {
     async fn add_web(&self) -> tempfile::TempDir {
+        self.add_web_on(OUR_URL).await
+    }
+
+    async fn add_web_on(&self, tracker_url: &str) -> tempfile::TempDir {
         let web = clone_with_origin(Some("https://github.com/acme/web.git"));
         git(
             web.path(),
             &["commit", "-q", "--allow-empty", "-m", "first"],
         );
-        let mut body = project_body(web.path(), OUR_URL);
+        let mut body = project_body(web.path(), tracker_url);
         body["name"] = "Web".into();
         let (status, body) = send(reqwest::Method::POST, &self.host, "/api/projects", &body).await;
         assert_eq!(status, 200, "{body}");
@@ -14581,6 +14585,26 @@ impl TriageFarm {
         assert_eq!(worktree["tearingDown"], false, "{poll}");
         assert_eq!(self.inbox_of(1).await[0]["reason"], "run finished");
     }
+}
+
+#[tokio::test]
+async fn no_teardown_waits_for_another_project_once_one_failed_on_the_devs_click() {
+    let farm = TriageFarm::drafted(teardown_script("exit 1")).await;
+    // The same tracker to the factory, but no call of the scenario, so each poll of Web fails.
+    let _web = farm.add_web_on(&OUR_URL.to_uppercase()).await;
+    let merged = farm.reopened_beside("OPEN");
+    let awaited = async || {
+        farm.polled(&merged).await;
+        let poll = poll_until(&farm.host, |_| true).await;
+        poll["worktrees"][TRIAGED.to_string()]["waitsFor"].clone()
+    };
+    assert_eq!(awaited().await, json!(["Web"]));
+
+    assert_eq!(farm.tear_down().await.0, 200);
+    let inbox = farm.inbox_of(2).await;
+    assert!(inbox.iter().any(|n| n["reason"] == "teardown due"));
+
+    assert_eq!(awaited().await, Value::Null);
 }
 
 #[tokio::test]

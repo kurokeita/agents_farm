@@ -367,7 +367,10 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 // All that count are merged, so no Notice below fits. A later poll looks again.
                 if !holds.awaited(id, number).is_empty() {
-                    held_back.insert(number);
+                    // Nothing retries by itself, so no teardown follows this wait.
+                    if !state.is_partly_torn_down(run.id) {
+                        held_back.insert(number);
+                    }
                     continue;
                 }
                 if state.claim_worktree(&run).is_err() {
