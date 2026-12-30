@@ -490,6 +490,84 @@ async fn a_request_under_another_host_name_is_refused() {
 }
 
 #[tokio::test]
+async fn a_call_from_a_page_of_another_site_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let own = host.base.as_str();
+    let port = own.rsplit_once(':').unwrap().1;
+    let other_name = format!("http://localhost:{port}");
+    let cases: [(&[(&str, &str)], u16); 13] = [
+        (&[("Sec-Fetch-Site", "same-origin")], 200),
+        (&[("Sec-Fetch-Site", "none")], 200),
+        (&[("Sec-Fetch-Site", "cross-site")], 403),
+        (&[("Sec-Fetch-Site", "same-site")], 403),
+        (&[("Sec-Fetch-Site", "")], 403),
+        // The Vite proxy sends its own name and port as Origin and the factory's as Host.
+        (
+            &[
+                ("Sec-Fetch-Site", "same-origin"),
+                ("Origin", "http://localhost:5433"),
+            ],
+            200,
+        ),
+        (&[("Sec-Fetch-Site", "cross-site"), ("Origin", own)], 403),
+        (&[("Origin", own)], 200),
+        (&[("Origin", &other_name)], 403),
+        (&[("Origin", "http://127.0.0.1:1")], 403),
+        (&[("Origin", "http://127.0.0.1")], 403),
+        (&[("Origin", "null")], 403),
+        (&[], 200),
+    ];
+    for (headers, status) in cases {
+        let mut request = reqwest::Client::new().get(format!("{own}/api/events"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let res = request.send().await.unwrap();
+        assert_eq!(res.status(), status, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_response_forbids_a_frame_and_allows_no_other_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let (get, options) = (reqwest::Method::GET, reqwest::Method::OPTIONS);
+    let from_another_site = ("Sec-Fetch-Site", "cross-site");
+    let cases = [
+        // The page is a 404 while no bundle is built.
+        (&get, "/", from_another_site, None),
+        (&get, "/api/events", ("Accept", "*/*"), Some(200)),
+        (&get, "/api/nope", ("Accept", "*/*"), Some(404)),
+        (&get, "/api/nope", from_another_site, Some(403)),
+        (&get, "/api/events", from_another_site, Some(403)),
+        (&get, "/", ("Host", "rebound.example"), Some(403)),
+        (&options, "/api/runs/1/stop", from_another_site, Some(403)),
+        (&options, "/api/runs/1/stop", ("Accept", "*/*"), Some(405)),
+    ];
+    for (method, path, (name, value), status) in cases {
+        let res = reqwest::Client::new()
+            .request(method.clone(), format!("{}{path}", host.base))
+            .header(name, value)
+            .header("Access-Control-Request-Method", "POST")
+            .send()
+            .await
+            .unwrap();
+        let case = format!("{method} {path} {name}: {value}");
+        match status {
+            Some(status) => assert_eq!(res.status(), status, "{case}"),
+            None => assert_ne!(res.status(), 403, "{case}"),
+        }
+        let headers = res.headers();
+        let policy = headers.get("content-security-policy");
+        assert_eq!(policy.unwrap(), "frame-ancestors 'none'", "{case}");
+        let allowed =
+            |name: &reqwest::header::HeaderName| name.as_str().starts_with("access-control-");
+        assert!(!headers.keys().any(allowed), "{case}: {headers:?}");
+    }
+}
+
+#[tokio::test]
 async fn unknown_api_path_is_404() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
@@ -2912,6 +2990,28 @@ async fn stop_ends_a_running_run_and_releases_its_claim() {
     for command in ["pause", "stop", "retry"] {
         assert_eq!(farm.command(command, &json!({})).await.0, 409, "{command}");
     }
+}
+
+#[tokio::test]
+async fn a_stop_from_a_page_of_another_site_leaves_the_run_going() {
+    let input = json!({"until": "/never"});
+    let writes = [CLAIM, RELEASE];
+    let farm = TriageFarm::start(&triage_scenario(facts(&[], &[]), &writes, input)).await;
+    farm.plant().await;
+    wait_for(|| !farm.host.calls("stdin").is_empty()).await;
+
+    let stop = format!("{}/api/runs/1/stop", farm.host.base);
+    for site in ["cross-site", "same-site"] {
+        // With the body that Stop takes, so that only the origin check can refuse it.
+        let request = reqwest::Client::new().post(&stop).json(&json!({}));
+        let res = request.header("Sec-Fetch-Site", site).send().await.unwrap();
+        assert_eq!(res.status(), 403, "{site}");
+    }
+
+    let poll = poll_until(&farm.host, |_| true).await;
+    let run = &poll["runs"][TRIAGED.to_string()][0];
+    assert_eq!(run["state"], "running", "{run}");
+    assert_eq!(farm.host.tracker_writes(), [CLAIM], "the claim stays");
 }
 
 #[tokio::test]
@@ -15330,21 +15430,177 @@ async fn each_azure_devops_project_counts_only_the_pull_requests_of_its_own_repo
     assert_eq!(runs.writes(), written);
 }
 
-#[tokio::test]
-async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request_was_polled() {
+/// `scenario` with what a poll of Web finds, which has an area of its own. `None` is a poll that fails.
+fn with_web(mut scenario: Value, listed: Option<&[i64]>) -> Value {
     let cellar = "([System.AreaPath] UNDER 'agents-farm\\Cellar' \
         AND [System.IterationPath] = @CurrentIteration)";
-    // `None` is a poll that fails.
-    let with_web = |mut scenario: Value, listed: Option<&[i64]>| {
-        let of_me = format!("{cellar} AND [System.AssignedTo] = @Me");
-        let calls = scenario["az"].as_array_mut().unwrap();
-        if let Some(found) = listed {
-            calls.push(wiql(cellar, 0, 1, found));
-            calls.push(wiql(cellar, 0, 5_000, found));
-            calls.push(wiql(&of_me, 0, 5_000, found));
+    let of_me = format!("{cellar} AND [System.AssignedTo] = @Me");
+    let calls = scenario["az"].as_array_mut().unwrap();
+    if let Some(found) = listed {
+        calls.push(wiql(cellar, 0, 1, found));
+        calls.push(wiql(cellar, 0, 5_000, found));
+        calls.push(wiql(&of_me, 0, 5_000, found));
+    }
+    scenario
+}
+
+#[tokio::test]
+async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_was_polled() {
+    let present_state = "#1 cannot be worked on in its present state";
+    let in_web = "The project Web holds #1: a linked pull request";
+    // `None` is a Plant that starts. A cut-off one left the worktree of its start behind.
+    for (pull_requests, listed, is_cut_off, ends_with) in [
+        (&[(3, None)][..], &[][..], false, None),
+        (&[(3, None)], &[], true, None),
+        (&[(3, None)], &[SEED], false, Some(in_web)),
+        (&[(3, Some(false))], &[], false, Some(present_state)),
+        // Its own one is closed, so only the open one of Web can keep it from the start.
+        (&[(2, None), (3, Some(false))], &[SEED], false, None),
+        (
+            &[(2, None), (3, Some(false))],
+            &[],
+            false,
+            Some(present_state),
+        ),
+    ] {
+        let mut runs = AzureRuns::start(with_web(azure_linked(&[], &[]), Some(&[]))).await;
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
+        let body = azure_body(web.path(), &body);
+        let host = &runs.farm.host;
+        let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+        runs.farm.host.child.kill().unwrap();
+        runs.farm.host.child.wait().unwrap();
+        let data = runs.farm.data.path();
+        let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
+        let waiting = "INSERT INTO runs (project_id, work_item, stage, state, claimed, tracker_url,
+                run_settings, requested_at) VALUES (1, 1, 'verify', 'waiting', 0, ?1, ?2, 1)";
+        db.execute(waiting, [AZURE_URL, &run_settings().to_string()])
+            .unwrap();
+        let clone = runs.farm.clone.path();
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        if is_cut_off {
+            let path = worktree.to_str().unwrap();
+            git(clone, &["worktree", "add", "-q", "-b", "earlier", path]);
+            let cut = json!({"clone_path": clone, "branch": null});
+            let written = json!({"claimed": false, "untagged": [], "moved": null});
+            let begun = json!({"cut": cut, "written": written}).to_string();
+            db.execute("UPDATE runs SET begun = ?1", [begun]).unwrap();
+            let earlier = "INSERT INTO runs (id, project_id, work_item, stage, state, claimed,
+                    tracker_url, branch) VALUES (0, 1, 1, 'verify', 'stopped', 0, ?1, 'earlier')";
+            db.execute(earlier, [AZURE_URL]).unwrap();
         }
-        scenario
+        let linked = |title: &str| {
+            let mut seed = azure_seed("Committed", "", "me");
+            seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
+            let mut scenario = azure_linked_to(seed, pull_requests, &[]);
+            scenario["claude"]["until"] = "/never".into();
+            scenario
+        };
+
+        runs.farm.host = Host::start_with(data, with_web(linked("restarted"), None));
+
+        let host = &runs.farm.host;
+        snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "failed").await;
+        // The second title comes a poll later, so a Plant that does not wait is through by then.
+        let run_in = |poll: &Value| {
+            let mut listed = poll["runs"]["1"].as_array().into_iter().flatten();
+            listed
+                .find(|run| run["id"] == 1)
+                .map(|r| r["state"].clone())
+        };
+        for title in ["restarted", "one more"] {
+            host.script(&with_web(linked(title), None));
+            let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
+            poll_until(host, |p| is_shown(p) || run_in(p) == Some(json!("stopped"))).await;
+        }
+        wait_for(|| !worktree.exists()).await;
+        // While it starts, or only takes back what the cut-off start left, it is not listed.
+        let is_listed = |s: &Value| run_in(&s["farm"]["polls"]["1"]).is_some();
+        let snapshot = snapshot_until(host, is_listed).await;
+        let run = run_in(&snapshot["farm"]["polls"]["1"]);
+        let case = format!("{pull_requests:?}, cut off: {is_cut_off}");
+        let waiting = Some(json!("waiting"));
+        assert_eq!(run, waiting, "{case}: {}", snapshot["inbox"]);
+        assert_eq!(snapshot["farm"]["farmhands"]["busy"], json!([]));
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        assert!(inbox.all(|n| n["reason"] == "poll failed"), "{snapshot}");
+
+        host.script(&with_web(linked("polled"), Some(listed)));
+
+        let Some(why) = ends_with else {
+            wait_for(|| host.calls("claude").len() == 1).await;
+            runs.until_run_is("running").await;
+            continue;
+        };
+        let is_over = |n: &Value| n["reason"] == "not started";
+        let snapshot =
+            snapshot_until(host, |s| s["inbox"].as_array().unwrap().iter().any(is_over)).await;
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        let notice = inbox.find(|n| is_over(n)).unwrap();
+        assert!(notice["body"].as_str().unwrap().contains(why), "{notice}");
+        runs.until_run_is("stopped").await;
+        assert_eq!(host.calls("claude").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_start_and_a_send_back_are_refused_until_the_project_of_an_open_pull_request_was_polled()
+{
+    let linked = linked_in(&[("CLOSED", PULL_REQUEST), ("OPEN", IN_WEB)]);
+    let scenario = triage_scenario(linked, &[RELEASE], json!({"until": "/never"}));
+    let mut scenario = beside(scenario, 100..101);
+    let farm = TriageFarm::start(&scenario).await;
+    // The same tracker to the factory, but no call of the scenario, so each poll of Web fails.
+    let _web = farm.add_web_on(&OUR_URL.to_uppercase()).await;
+    farm.until("working", false).await;
+    let refused = |(status, body): (u16, Value)| {
+        let why = "#41 waits for the first good poll of Web: until then nobody knows whether a \
+             linked pull request counts for this project";
+        assert_eq!((status, &body["error"]), (409, &json!(why)));
     };
+
+    refused(farm.work().await);
+    refused(farm.move_to("send-back").await);
+    // Not even a place in the line.
+    assert_eq!(save_limit(&farm.host, json!(1)).await.0, 200);
+    assert_eq!(farm.plant_item(100).await.0, 200);
+    farm.until_agents_started(1).await;
+    refused(farm.work().await);
+
+    let poll = farm.until("working", false).await;
+    assert_eq!(poll["runs"][TRIAGED.to_string()], Value::Null, "{poll}");
+    assert_eq!(farm.gh_writes(), [""; 0]);
+
+    // Its own polls fail too, so an answer that needs the tracker would be another error.
+    farm.host.script(&json!({}));
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+    refused(farm.move_to("send-back").await);
+
+    let gh = scenario["gh"].as_array_mut().unwrap();
+    let in_capitals = gh.iter().map(|call| {
+        let args = call["args"].to_string();
+        let args = args.replace("owner=kurokeita", "owner=KUROKEITA");
+        let args = args.replace("name=agents_farm", "name=AGENTS_FARM");
+        let args: Value = serde_json::from_str(&args).unwrap();
+        json!({"args": args, "stdout": call["stdout"]})
+    });
+    let in_capitals: Vec<_> = in_capitals.collect();
+    gh.extend(in_capitals);
+    farm.host.script(&scenario);
+    snapshot_until(&farm.host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
+
+    let (status, body) = farm.move_to("send-back").await;
+    assert_eq!(status, 200, "{body}");
+    farm.stop_run(1).await;
+    let (status, body) = farm.work().await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request_was_polled() {
     // `None` is a pull request whose own read fails, or a Web whose poll never succeeds.
     for (state, own, in_web, listed, is_kept) in [
         ("Done", "abandoned", Some("active"), Some(&[][..]), true),

@@ -367,7 +367,7 @@ pub enum PullRequestStatus {
 }
 
 impl LinkedPullRequest {
-    fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         matches!(self.status, PullRequestStatus::Closed { .. })
     }
 
