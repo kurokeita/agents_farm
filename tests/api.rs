@@ -14644,7 +14644,7 @@ async fn a_teardown_waits_for_no_project_whose_left_out_pull_request_is_merged()
     let farm = TriageFarm::drafted(json!({})).await;
     // Each poll of Web fails, as above.
     let _web = farm.add_web_on(&OUR_URL.to_uppercase()).await;
-    farm.polled(&farm.reopened_beside("CLOSED")).await;
+    farm.show(farm.reopened_beside("CLOSED"));
     let waits = |p: &Value| p["worktrees"][TRIAGED.to_string()]["waitsFor"] == json!(["Web"]);
     poll_until(&farm.host, waits).await;
 
