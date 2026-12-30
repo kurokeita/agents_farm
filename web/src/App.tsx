@@ -40,8 +40,8 @@ window.addEventListener(
 	true,
 );
 
-// The inbox takes 360 px, and a farm under 386 px needs the phone rules, which go by the window.
-const NARROW = "(width < 750px)";
+// The inbox takes 360 px, and the farm needs 360 px, the width of a phone.
+const NARROW = "(width < 720px)";
 function onNarrowChange(changed: () => void) {
 	const query = matchMedia(NARROW);
 	query.addEventListener("change", changed);
