@@ -14671,6 +14671,22 @@ async fn a_teardown_waits_for_no_project_whose_left_out_pull_request_is_merged()
 }
 
 #[tokio::test]
+async fn a_commit_that_only_a_merged_left_out_pull_request_holds_is_no_unsaved_work() {
+    let farm = TriageFarm::drafted(json!({})).await;
+    let _web = farm.add_web_on(&OUR_URL.to_uppercase()).await;
+    let own_head = farm.head_commit();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "only in Web"];
+    git(&farm.worktree(), &commit);
+    let mut merged = farm.reopened_beside("MERGED");
+    let nodes = &mut merged["closedByPullRequestsReferences"]["nodes"];
+    nodes[0]["headRefOid"] = own_head.into();
+
+    farm.show(merged);
+
+    wait_for(|| !farm.worktree().exists()).await;
+}
+
+#[tokio::test]
 async fn an_old_merge_stays_old_when_the_project_of_one_of_its_pull_requests_is_removed() {
     let farm = TriageFarm::drafted(json!({})).await;
     let _web = farm.add_web().await;

@@ -372,11 +372,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             && (known.is_none() || cut_off)
         {
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
-            if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
+            if let Some(mut heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
                 let mut merged = BTreeSet::new();
                 for left_out in holds.guessed(id, number) {
                     // One that cannot be read counts as not merged.
-                    if let Ok(Some(_)) = tracker.merge(&left_out).await.map_err(not_read) {
+                    if let Ok(Some(head)) = tracker.merge(&left_out).await.map_err(not_read) {
+                        heads.push(head);
                         merged.insert(left_out.handle);
                     }
                 }
