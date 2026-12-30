@@ -91,7 +91,7 @@ pub(super) enum Leftover {
 pub(super) fn not_ours(worktree: &Path) -> String {
     let path = worktree.display();
     format!(
-        "a git that this factory did not start is at work on the worktree {path}. If it is that of another factory, on a copy of the data folder, leave this work item to that one or give the project another clone here. If not, try again once it has ended"
+        "a git that this factory did not start is at work on the worktree {path}. If it is that of another factory, on a copy of the data folder, leave this work item to that one. If not, try again once it has ended"
     )
 }
 
