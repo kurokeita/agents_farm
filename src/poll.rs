@@ -65,9 +65,9 @@ pub struct PollResult {
     /// over yet.
     worktrees: BTreeMap<i64, ListedWorktree>,
     /// The work items whose unasked teardown the last look put off, because of `Holds::awaited`, each
-    /// with the merged pull requests that it does not wait for.
+    /// with its merged pull requests: the last commit of each, by handle.
     #[serde(skip)]
-    held_back: BTreeMap<i64, BTreeSet<String>>,
+    held_back: BTreeMap<i64, BTreeMap<String, String>>,
     removal_blockers: Vec<String>,
 }
 
@@ -295,12 +295,26 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
-pub fn hold_back(state: &AppState, id: i64, held_back: BTreeMap<i64, BTreeSet<String>>) {
+/// Not after a change of the tracker scope during the look: another organization can have the same
+/// pull request numbers.
+pub fn hold_back(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    held_back: BTreeMap<i64, BTreeMap<String, String>>,
+) {
     let mut polls = state.polls.lock().unwrap();
-    if let Some(poll) = polls.get_mut(&id).filter(|p| p.held_back != held_back) {
+    let poll = polls.get_mut(&id).filter(|p| p.tracker == *tracker);
+    if let Some(poll) = poll.filter(|p| p.held_back != held_back) {
         poll.held_back = held_back;
         let _ = state.changes.send(());
     }
+}
+
+pub fn held_back(state: &AppState, id: i64, number: i64) -> BTreeMap<String, String> {
+    let polls = state.polls.lock().unwrap();
+    let held_back = polls.get(&id).and_then(|p| p.held_back.get(&number));
+    held_back.cloned().unwrap_or_default()
 }
 
 /// At once, since the look can go on for long and its teardown can end before that.
