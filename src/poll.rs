@@ -64,6 +64,9 @@ pub struct PollResult {
     /// The same, for the work items whose folder of a working run is there, or whose teardown is not
     /// over yet.
     worktrees: BTreeMap<i64, ListedWorktree>,
+    /// The work items whose unasked teardown the last look put off, because of `Holds::awaited`.
+    #[serde(skip)]
+    held_back: BTreeSet<i64>,
     removal_blockers: Vec<String>,
 }
 
@@ -73,6 +76,9 @@ struct ListedWorktree {
     tearing_down: bool,
     /// The teardown is a skill and has no farmhand yet.
     waiting: bool,
+    /// The projects whose first good poll an unasked teardown waits for.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    waits_for: BTreeSet<String>,
 }
 
 impl PollResult {
@@ -98,6 +104,7 @@ impl PollResult {
             plots,
             runs: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            held_back: BTreeSet::new(),
             removal_blockers: vec![],
         }
     }
@@ -120,9 +127,17 @@ impl PollResult {
         let in_line = state.numbers_in_line(id);
         let listed = worktrees.union(&torn_down).map(|number| {
             let tearing_down = torn_down.contains(number);
+            let is_held_back = self.held_back.contains(number)
+                && !tearing_down
+                && state.can_tear_down_unasked(id, *number);
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),
+                waits_for: if is_held_back {
+                    holds.awaited(id, *number)
+                } else {
+                    BTreeSet::new()
+                },
             };
             (*number, listed)
         });
@@ -280,6 +295,14 @@ fn record(
 
 fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
+}
+
+pub fn hold_back(state: &AppState, id: i64, numbers: BTreeSet<i64>) {
+    let mut polls = state.polls.lock().unwrap();
+    if let Some(poll) = polls.get_mut(&id).filter(|p| p.held_back != numbers) {
+        poll.held_back = numbers;
+        let _ = state.changes.send(());
+    }
 }
 
 /// `None` for a project that is not polled.
