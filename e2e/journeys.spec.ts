@@ -360,18 +360,12 @@ const workSettings = {
 async function pinnedInboxWithTeardownDue(page: Page) {
 	farm = await startFarm((at) => {
 		const closed = { ...ready, state: "CLOSED", stateReason: "COMPLETED" };
-		const claude = { replay, asks: false };
-		const after = {
-			gh: ghCalls([closed]),
-			claude: { ...claude, until: at("never") },
-		};
+		const after = { gh: ghCalls([closed]) };
 		writeFileSync(at("closed.json"), JSON.stringify(after));
+		const run = `mv ${at("closed.json")} ${at("scenario.json")}`;
 		return {
 			gh: [...ghCalls([ready]), { args: unready.split(" ") }],
-			claude: {
-				...claude,
-				run: `mv ${at("closed.json")} ${at("scenario.json")}`,
-			},
+			claude: { replay, asks: false, run },
 		};
 	});
 	await farm.addProject();
