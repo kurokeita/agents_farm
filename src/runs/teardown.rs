@@ -336,7 +336,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
     let Some((tracker, mut items, holds)) = poll::latest(state, id, &worktrees) else {
         return;
     };
-    let mut held_back = BTreeSet::new();
+    let mut held_back = BTreeMap::new();
     for number in worktrees {
         let busy = state.unfinished_runs(id).contains_key(&number)
             || state.chores.lock().unwrap().contains_key(&(id, number));
@@ -367,16 +367,29 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let due = known == Some(false);
         // Every teardown that ends with its worktree there leaves a Notice, so a restart cut this off.
         let cut_off = due && !noticed.contains(&number) && !state.is_partly_torn_down(run.id);
-        if let (Some(item), Some(merge)) = (item, merge)
+        if let Some(item) = item
+            && merge.is_some()
             && (known.is_none() || cut_off)
         {
             let heads = tracker.merges(&item).await.map_err(not_read).ok();
-            if let Some(heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
+            if let Some(mut heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
+                let mut merged = BTreeSet::new();
+                for left_out in holds.guessed(id, number) {
+                    // One that cannot be read counts as not merged.
+                    if let Ok(Some(head)) = tracker.merge(&left_out).await.map_err(not_read) {
+                        heads.push(head);
+                        merged.insert(left_out.handle);
+                    }
+                }
                 // All that count are merged, so no Notice below fits. A later poll looks again.
-                if !holds.awaited(id, number).is_empty() {
-                    held_back.insert(number);
+                if !holds.awaited(id, number, &merged).is_empty() {
+                    held_back.insert(number, merged);
                     continue;
                 }
+                poll::let_go(state, id, number);
+                // With the left-out ones, which are no new merge when they count later.
+                merged.extend(item.closed_pull_requests().map(|pr| pr.handle.clone()));
+                let merge = json!(merged).to_string();
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }
