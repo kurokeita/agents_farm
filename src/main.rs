@@ -11,7 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use rust_embed::RustEmbed;
 use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
@@ -93,8 +93,11 @@ impl Config {
 /// Through SQLite, whose POSIX lock belongs to this process alone. The lock of `File::lock` is shared with
 /// each child until its program starts, so it can outlive a factory that was killed.
 fn lock(file: &Path) -> rusqlite::Result<Connection> {
-    let lock = Connection::open(file)?;
+    // The default VFS can fall back to a lock file on macOS, which stays after a kill.
+    let lock = Connection::open_with_flags_and_vfs(file, OpenFlags::default(), "unix-excl")
+        .expect("open lock file");
     lock.busy_timeout(Duration::ZERO)?;
+    // In memory, since a journal file would stay in the folder after a kill.
     lock.execute_batch("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE")?;
     Ok(lock)
 }
