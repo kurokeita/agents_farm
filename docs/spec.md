@@ -1726,7 +1726,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request that the project counts for a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
 | A teardown fails, cannot start, is stopped by the dev, is ended or dropped by a factory restart, or leaves the worktree folder | teardown due | the error, or which of these happened | Tear down | the worktree is gone |
-| A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone, or a later poll reads a new merge |
+| A work item with a factory worktree reaches Done or Hidden without a merge | teardown due | that a run was stopped and why, when the change stopped one | Tear down | the worktree is gone, or a later poll reads every pull request that counts as merged |
 | A project's poll fails with an error the CLI reports as a login problem | auth failed | that the CLI is not logged in, and the command that logs in | none | the project's next poll succeeds |
 | A project's poll fails for any other reason, such as a timeout, a network error or a rate limit | poll failed | the CLI's error text | none | the project's next poll succeeds |
 | Something still listens on a worktree's stored port after teardown | port in use | the port | Dismiss | the dev dismisses it |
@@ -1739,7 +1739,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - **Unverified:** that every login error of `az` carries one of those four texts, and that every login error of `gh` carries one of those two texts.
 - The Run setup again action is in the detail pane, not on the blocked Notice.
 - The teardown Notice closes when the worktree folder is gone, including when the dev deletes it by hand. The host looks for the folder after every poll.
-- A failed read of a merge can raise the teardown Notice of a work item without a merge. That Notice closes on the next poll that reads every pull request that the project counts as merged, also while the teardown then waits for another project. While the read of one of them still fails, it stays. A Notice about a teardown that failed, was stopped or was dropped stays too.
+- A failed read of a merge can raise the teardown Notice of a work item without a merge. That Notice closes on the next poll that reads every pull request that the project counts as merged, also while the teardown then waits for another project. While the read of one of them still fails, it stays. A Notice about a teardown that failed, was stopped or was dropped stays too. One limit: when a restart cut off an unasked teardown and the first read of its merge after that fails, the host does not read that merge again, so the Notice stays until the dev tears down.
 - A work item has one teardown Notice at most. A new one takes the place of the old one.
 - A Stop or a Pause by the dev raises no Notice. See Run lifecycle.
 - After a restart, a Question that was open is closed as lost, and the restart Notice takes its place with Retry stage. See Run lifecycle.
