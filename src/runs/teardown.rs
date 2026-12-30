@@ -396,12 +396,12 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let due = known == Some(false);
         // Every teardown that ends with its worktree there leaves a Notice, so a restart cut this off.
         let cut_off = due && !noticed.contains(&number) && !state.is_partly_torn_down(run.id);
-        if let Some(item) = item
+        if let Some(item) = &item
             && merge.is_some()
             && (known.is_none() || cut_off)
         {
             let read_before = poll::held_back(state, id, number);
-            let merged = merged_of(&tracker, &holds, (id, number), &item, &read_before).await;
+            let merged = merged_of(&tracker, &holds, (id, number), item, &read_before).await;
             if let Some(merged) = merged {
                 // A failed read can have raised one of these. What a teardown reported stays.
                 if noticed.contains(&number) {
@@ -440,6 +440,13 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         let body = if due {
             ALL_MERGED
         } else if over {
+            // Even a merged one that is left out can still make the teardown due.
+            if item.is_some_and(|item| item.pull_requests.is_empty())
+                && !holds.guessed(id, number).is_empty()
+            {
+                held_back.insert(number, BTreeMap::new());
+                continue;
+            }
             NOT_SEEN_MERGED
         } else if state.stopped_by(run.id).is_some() {
             OPEN_AGAIN
