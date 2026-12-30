@@ -126,10 +126,10 @@ impl Holds {
         &self,
         project: i64,
         number: i64,
-        merged: &BTreeSet<String>,
+        merged: &BTreeMap<String, String>,
     ) -> BTreeSet<String> {
         let guesses = self.guesses(project, number).into_iter();
-        let open = guesses.filter(|(pr, _)| !merged.contains(&pr.handle));
+        let open = guesses.filter(|(pr, _)| !merged.contains_key(&pr.handle));
         open.flat_map(|(_, owners)| owners)
             .map(|owner| owner.name.clone())
             .collect()
@@ -506,9 +506,9 @@ mod tests {
             let mut holds = Holds(vec![project(1, "api", here)]);
             holds.0.extend(others);
 
-            let found = holds.awaited(1, 7, &BTreeSet::new());
+            let found = holds.awaited(1, 7, &BTreeMap::new());
             assert_eq!(found.into_iter().collect::<Vec<_>>(), awaited, "{case}");
-            let merged = BTreeSet::from([pull_request("web").handle]);
+            let merged = BTreeMap::from([(pull_request("web").handle, "c1".into())]);
             assert_eq!(holds.awaited(1, 7, &merged), BTreeSet::new(), "{case}");
         }
     }

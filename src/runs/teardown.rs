@@ -24,7 +24,7 @@ use crate::poll::{self, Tracker};
 use crate::projects::{AppState, Failure, refuse, run_command, run_git_remote};
 use crate::stages::Stage;
 use crate::stream::Status;
-use crate::work_items::WorkItem;
+use crate::work_items::{LinkedPullRequest, WorkItem};
 
 /// The merged pull requests of a work item, as a teardown was due for them or a run start found them.
 /// Those of a `past` row were merged before the latest run began, so they say nothing about that
@@ -326,7 +326,8 @@ pub(super) fn drop_waiting(state: &AppState) {
 /// Runs after each poll. Closes the Notices of folders that are gone, starts the teardowns that
 /// are due and raises a Notice for each worktree that is left behind.
 // shortcut: with a worktree left behind, each poll reads a Hidden work item once more, and on Azure
-// DevOps its closed pull requests; keep the answers once dozens of worktrees stay behind.
+// DevOps its closed pull requests, except the merged ones while its teardown waits; keep all answers
+// once dozens of worktrees stay behind.
 pub async fn look_after(state: &Arc<AppState>, id: i64) {
     let worktrees = state.worktrees(id);
     let noticed = state.teardown_notices(id);
@@ -371,14 +372,28 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
             && merge.is_some()
             && (known.is_none() || cut_off)
         {
-            let heads = tracker.merges(&item).await.map_err(not_read).ok();
-            if let Some(mut heads) = heads.and_then(|h| h.into_iter().collect::<Option<Vec<_>>>()) {
-                let mut merged = BTreeSet::new();
+            // A merge is final, so a look takes it from the one before while the teardown waits. One
+            // that was closed without a merge can still be merged.
+            let read_before = poll::held_back(state, id, number);
+            let head_of = async |pull_request: &LinkedPullRequest| {
+                if let Some(head) = read_before.get(&pull_request.handle) {
+                    return Some(head.clone());
+                }
+                let head = tracker.merge(pull_request).await.map_err(not_read);
+                head.ok().flatten()
+            };
+            let own = async {
+                let mut merged = BTreeMap::new();
+                for closed in item.closed_pull_requests() {
+                    merged.insert(closed.handle.clone(), head_of(closed).await?);
+                }
+                Some(merged)
+            };
+            if let Some(mut merged) = own.await {
                 for left_out in holds.guessed(id, number) {
                     // One that cannot be read counts as not merged.
-                    if let Ok(Some(head)) = tracker.merge(&left_out).await.map_err(not_read) {
-                        heads.push(head);
-                        merged.insert(left_out.handle);
+                    if let Some(head) = head_of(&left_out).await {
+                        merged.insert(left_out.handle, head);
                     }
                 }
                 // All that count are merged, so no Notice below fits. A later poll looks again.
@@ -388,8 +403,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                 }
                 poll::let_go(state, id, number);
                 // With the left-out ones, which are no new merge when they count later.
-                merged.extend(item.closed_pull_requests().map(|pr| pr.handle.clone()));
-                let merge = json!(merged).to_string();
+                let merge = json!(merged.keys().collect::<Vec<_>>()).to_string();
                 if state.claim_worktree(&run).is_err() {
                     continue;
                 }
@@ -403,6 +417,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                     Ok(()) if state.is_partly_torn_down(run.id) => state.end_chore(&run),
                     Ok(()) => {
                         poll::refresh(state, id);
+                        let heads = merged.into_values().collect();
                         tokio::spawn(tear_down_unasked(state.clone(), run, heads));
                     }
                     Err(e) => {
@@ -428,7 +443,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
         state.report_teardown(&run, body);
         let _ = state.changes.send(());
     }
-    poll::hold_back(state, id, held_back);
+    poll::hold_back(state, id, &tracker, held_back);
 }
 
 async fn tear_down_unasked(state: Arc<AppState>, mut run: Run, merged: Vec<String>) {

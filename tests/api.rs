@@ -15340,12 +15340,13 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
         };
         let mut shows = vec![show("1", own)];
         shows.extend(in_web.map(|status| show("2", status)));
-        // Its own one is closed, and the second one is in Web.
+        shows.push(show("3", "completed"));
+        // Its own one is closed, and the other two are in Web.
         let reviewed = |title: &str| {
             let mut seed = azure_seed(state, "", "me");
             seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
             let is_draft = (in_web == Some("active")).then_some(false);
-            azure_linked_to(seed, &[(2, None), (3, is_draft)], &shows)
+            azure_linked_to(seed, &[(2, None), (3, is_draft), (3, None)], &shows)
         };
         let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
         let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
@@ -15397,6 +15398,21 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
             wait_for(|| !worktree.exists()).await;
             continue;
         }
+
+        // Every look from here on is a later one of the same wait. No call waits, but each is logged.
+        host.let_go();
+        host.hold("az");
+        for title in ["looked at", "looked at again"] {
+            host.script(&with_web(reviewed(title), None));
+            until_title(title).await;
+        }
+        let reads = ["1", "2", "3"].map(|id| {
+            let read = format!("repos pr show --id {id} ");
+            host.held_calls().matches(&read).count()
+        });
+        assert_eq!((reads[0], reads[2]), (0, 0), "merged ones, {in_web:?}");
+        // One that is closed but not merged can be opened again and merged.
+        assert_eq!(reads[1] > 0, in_web != Some("active"), "{in_web:?}");
 
         host.script(&with_web(reviewed("polled"), listed));
         snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "ok").await;
