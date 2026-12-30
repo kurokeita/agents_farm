@@ -16325,6 +16325,79 @@ async fn a_notice_from_a_failed_read_of_a_merge_goes_away_once_the_waiting_teard
 }
 
 #[tokio::test]
+async fn a_done_work_item_with_only_a_left_out_pull_request_gets_no_notice_before_the_poll_of_its_project()
+ {
+    // `None` is a Web whose poll never succeeds.
+    for (in_web, listed, is_torn_down) in [
+        ("completed", Some(&[SEED][..]), false),
+        ("active", Some(&[]), false),
+        ("completed", Some(&[]), true),
+        ("completed", None, true),
+    ] {
+        let push = format!("git push -q -u origin {SEED_BRANCH}");
+        let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
+        let started = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
+        let runs = AzureRuns::start(started).await;
+        assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+        runs.until_run_is("finished").await;
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
+        let body = azure_body(web.path(), &body);
+        let host = &runs.farm.host;
+        // The save reads the id of Web's repository. Without it the pull request would count here.
+        let unlinked = azure_linked_to(azure_seed("Committed", "", "me"), &[], &[]);
+        host.script(&with_web(unlinked, None));
+        let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        let show = |title: &str, listed: Option<&[i64]>| {
+            let mut seed = azure_seed("Done", "", "me");
+            seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
+            let shown = json!({"pullRequestId": 1, "status": in_web, "isDraft": false,
+                "lastMergeSourceCommit": {"commitId": head}});
+            let shown = az_call(&["repos", "pr", "show", "--id", "1"], Value::Null, &shown);
+            let is_draft = (in_web == "active").then_some(false);
+            let linked = azure_linked_to(seed, &[(3, is_draft)], &[shown]);
+            host.script(&with_web(linked, listed));
+        };
+        let due = |s: &Value| {
+            let mut inbox = s["inbox"].as_array().unwrap().iter();
+            inbox.find(|n| n["reason"] == "teardown due").cloned()
+        };
+
+        // The second title comes a poll later, so the host is through with the first poll.
+        for title in ["done", "still done"] {
+            show(title, None);
+            let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
+            poll_until(host, is_shown).await;
+        }
+        let snapshot =
+            snapshot_until(host, |s| s["farm"]["polls"]["2"]["status"] == "failed").await;
+        assert_eq!(due(&snapshot), None, "{in_web}, {listed:?}");
+        let kept = &snapshot["farm"]["polls"]["1"]["worktrees"]["1"];
+        assert_eq!(kept["tearingDown"], false, "{in_web}, {listed:?}");
+        assert_eq!(kept["waitsFor"], json!(["Web"]), "{in_web}, {listed:?}");
+
+        if listed.is_none() {
+            assert_eq!(runs.command("teardown", &json!({})).await.0, 200);
+        } else {
+            show("polled", listed);
+        }
+        if is_torn_down {
+            wait_for(|| !worktree.exists()).await;
+            continue;
+        }
+        let notice = due(&snapshot_until(host, |s| due(s).is_some()).await).unwrap();
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains("not seen every pull request"), "{body}");
+        assert!(worktree.exists(), "{in_web}, {listed:?}");
+        poll_until(host, |p| p["worktrees"]["1"]["waitsFor"] == Value::Null).await;
+    }
+}
+
+#[tokio::test]
 async fn a_project_alone_on_its_tracker_makes_no_call_for_the_rule_of_the_others() {
     let claude = working(json!({"verify": {"until": "/never"}}));
     let scenario = triage_scenario(facts(&[], &[]), &[CLAIM, RELEASE], claude);
