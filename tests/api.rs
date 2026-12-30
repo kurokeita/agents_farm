@@ -6092,6 +6092,24 @@ async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
     let body = notice("poll failed").await;
     assert!(body.contains("unexpected az output"), "{body}");
 
+    // A crashed `az` says why, then prints its traceback.
+    let crashed = "ERROR: The command failed with an unexpected error. Here is the traceback:\n\
+        ERROR: Connection broken\n\
+        Traceback (most recent call last):\n  File \"cli.py\", line 233, in invoke\n\
+        requests.exceptions.ChunkedEncodingError: Connection broken\n\
+        To check existing issues, please visit: https://github.com/Azure/azure-cli/issues";
+    farm.host.script(&failing(1, 1, crashed));
+    let said_why = |s: &Value| {
+        s["inbox"][0]["body"]
+            .to_string()
+            .contains("Connection broken")
+    };
+    let body = snapshot_until(&farm.host, said_why).await["inbox"][0]["body"].to_string();
+    assert!(
+        !body.contains("raceback") && !body.contains("cli.py"),
+        "{body}"
+    );
+
     // What the extension says when the server rejects a stored token.
     let rejected = "ERROR: The requested resource requires user authentication: \
         https://dev.azure.com/acme/agents-farm/_apis/wit/wiql";
@@ -6111,8 +6129,10 @@ async fn an_azure_devops_poll_that_fails_keeps_a_notice_until_a_good_one() {
 }
 
 #[tokio::test]
-async fn a_pull_request_in_an_unreadable_project_does_not_fail_the_poll() {
-    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+async fn an_unreadable_project_of_a_pull_request_is_asked_about_once() {
+    let planted = format!("{IN_SPRINT}{PLANTED}");
+    let scopes = [IN_SPRINT, &planted];
+    let mut scenario = azure_scenario(&recorded_azure(), &scopes);
     let list = &mut scenario["az"][2];
     list["exit"] = 1.into();
     list["stdout"] = "".into();
@@ -6120,12 +6140,39 @@ async fn a_pull_request_in_an_unreadable_project_does_not_fail_the_poll() {
         '00000000-0000-0000-0000-000000000001' does not exist, or you do not have permission to \
         access it."
         .into();
-    let farm = AzureFarm::start(scenario, 60_000).await;
+    let farm = AzureFarm::start(scenario, 100).await;
 
     let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
 
     assert_eq!(poll["status"], "ok");
     assert_ne!(item(&poll, 2).unwrap()["state"], "drafted");
+
+    // No answer for the list is left, so a poll that asks again fails and never shows the title.
+    let renamed = azure_with(2, json!({"System.Title": "Renamed"}));
+    let mut later = azure_scenario(&renamed, &scopes);
+    later["az"].as_array_mut().unwrap().remove(2);
+    farm.host.script(&later);
+    let is_renamed = |p: &Value| item(p, 2).is_some_and(|w| w["title"] == "Renamed");
+    let poll = poll_until(&farm.host, is_renamed).await;
+
+    assert_eq!(poll["status"], "ok");
+    assert_ne!(item(&poll, 2).unwrap()["state"], "drafted");
+    let errors = farm.host.errors.lock().unwrap();
+    assert_eq!(errors.matches("left out the pull requests").count(), 1);
+}
+
+#[tokio::test]
+async fn another_error_of_the_pull_request_list_fails_the_poll() {
+    let mut scenario = azure_scenario(&recorded_azure(), &[IN_SPRINT]);
+    let list = &mut scenario["az"][2];
+    list["exit"] = 1.into();
+    list["stdout"] = "".into();
+    list["stderr"] = "ERROR: Operation returned a 503 status code.".into();
+    let farm = AzureFarm::start(scenario, 60_000).await;
+
+    let poll = poll_until(&farm.host, |p| p["status"] != "waiting").await;
+
+    assert_eq!(poll["status"], "failed");
 }
 
 #[tokio::test]

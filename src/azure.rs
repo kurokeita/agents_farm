@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::de::DeserializeOwned;
@@ -35,6 +35,8 @@ const PULL_REQUESTS: usize = 100;
 const ATTEMPTS: usize = 3;
 /// What a token is for: the id of Azure DevOps, the same in every organization.
 const AZURE_DEVOPS: &str = "499b84ac-1321-427f-aa17-267ca6975798";
+/// The linked projects, each with its organization, that answered `VS800075` since the start.
+static UNREADABLE: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 const URL_PART: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -336,8 +338,15 @@ async fn az<T: DeserializeOwned>(
     // Without `--detect false`, `az` can take values from the git remote of the host's folder.
     args.extend(["--org", &organization, "--detect", "false", "-o", "json"]);
     let input = body.map(|body| body.to_string()).unwrap_or_default();
-    let out = run_tracker("az", &args, &input).await?;
+    let out = run_tracker("az", &args, &input).await.map_err(cause)?;
     serde_json::from_str(&out).map_err(|e| format!("unexpected az output: {e}"))
+}
+
+/// A crashed `az` prints a Python traceback, with the line that says why right before it.
+fn cause(error: String) -> String {
+    let said = error.split_once("\nTraceback (most recent call last)");
+    let why = said.and_then(|(said, _)| said.lines().rfind(|line| line.starts_with("ERROR:")));
+    why.map(String::from).unwrap_or(error)
 }
 
 fn readable(text: String, is_markdown: bool) -> (String, Format) {
@@ -635,6 +644,10 @@ impl Board {
         let mut drafts = BTreeMap::new();
         let top = PULL_REQUESTS.to_string();
         for project in projects {
+            let asked = (self.organization.clone(), project.clone());
+            if UNREADABLE.lock().unwrap().contains(&asked) {
+                continue;
+            }
             let mut read = 0;
             loop {
                 let skip = read.to_string();
@@ -643,7 +656,10 @@ impl Board {
                 let page: Vec<PullRequest> = match az(&self.organization, &args, None).await {
                     // The linked project was deleted, or the dev may not read it.
                     Err(e) if e.contains("VS800075") => {
-                        eprintln!("left out the pull requests of a linked project: {e}");
+                        // Two polls that start together can both get here.
+                        if UNREADABLE.lock().unwrap().insert(asked) {
+                            eprintln!("left out the pull requests of a linked project: {e}");
+                        }
                         break;
                     }
                     page => page?,
