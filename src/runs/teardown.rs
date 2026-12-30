@@ -47,8 +47,8 @@ const ALL_MERGED: &str =
 const NOT_SEEN_MERGED: &str = "This work item is done or closed, but the factory has not seen every pull request of it merged, so its worktree stays until you tear it down.";
 const OPEN_AGAIN: &str = "This work item is open again. Its worktree is still there.";
 
-/// What becomes of `runs.removal`, which a plain teardown has from its `git worktree remove` until its
-/// branch is dealt with. `cut off` outlives a later teardown that could not deal with the branch.
+/// What becomes of `runs.removal`, which a plain teardown has from its `git worktree remove` to its end.
+/// `cut off` outlives a later teardown, until `settle_left_branch` has dealt with the branch.
 const BEGUN: &str = "COALESCE(removal, 'under way')";
 const ENDED: &str = "NULLIF(removal, 'under way')";
 const SETTLED: &str = "NULL";
@@ -638,13 +638,12 @@ async fn remove(state: &AppState, run: &Run, asked: bool) -> Result<(), String> 
     }
     let branch = run.branch.as_deref().unwrap_or_default();
     let deleted = match loses_commits {
-        Ok(true) => Ok(()),
+        Ok(true) => return Ok(()),
         Ok(false) => git(clone, &["branch", "-D", branch]).await,
         Err(e) => Err(e),
     };
-    match deleted {
-        Ok(()) => state.mark_removal(run.id, SETTLED),
-        Err(e) => eprintln!("the branch {branch} stays: {e}"),
+    if let Err(e) = deleted {
+        eprintln!("the branch {branch} stays: {e}");
     }
     Ok(())
 }
@@ -693,15 +692,11 @@ async fn delete_saved_branch(run: &Run) -> Result<(), String> {
     }
     let check = async {
         let saved = saved_heads(run, &merged_heads(run).await?).await?;
-        let mut log = vec!["-C", clone, "log", "--ignore-missing", "--format=%h %s"];
-        let local = local_branch(run);
-        log.extend([&*local, "--not"]);
-        log.extend(saved.iter().map(String::as_str));
-        run_command("git", &log).await
+        not_saved_in(clone, &[&local_branch(run), "--not"], &saved).await
     };
     let not_saved = in_time(check).await.map_err(not_checked)?;
     if !not_saved.is_empty() {
-        let commits = not_saved.trim_end();
+        let commits = not_saved.join("\n");
         return Err(format!(
             "it has commits that are not on the remote.\n\n```text\n{commits}\n```"
         ));
@@ -735,6 +730,19 @@ async fn saved_heads(run: &Run, merged: &[String]) -> Result<Vec<String>, String
     Ok(saved.into_iter().map(String::from).collect())
 }
 
+/// The commits of `range`, which ends with what to leave out, without those that `saved` holds.
+async fn not_saved_in(
+    folder: &str,
+    range: &[&str],
+    saved: &[String],
+) -> Result<Vec<String>, String> {
+    let mut log = vec!["-C", folder, "log", "--ignore-missing", "--format=%h %s"];
+    log.extend(range);
+    log.extend(saved.iter().map(String::as_str));
+    let commits = run_command("git", &log).await?;
+    Ok(commits.lines().map(String::from).collect())
+}
+
 /// `merged` is the last commit of each merged pull request. A squash merge leaves those commits on
 /// no branch, but their work is on the default branch.
 async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
@@ -745,12 +753,8 @@ async fn unsaved_in(run: &Run, merged: &[String]) -> Result<Unsaved, String> {
     let lines = |text: String| text.lines().map(String::from).collect::<Vec<_>>();
     let branch = local_branch(run);
     let saved = saved_heads(run, merged).await?;
-    let saved: Vec<&str> = saved.iter().map(String::as_str).collect();
-    let log = ["-C", &worktree, "log", "--ignore-missing", "--format=%h %s"];
-    let on_no_branch = [&log[..], &["HEAD", "--not", "--branches"], &saved].concat();
-    let mut lost = lines(run_command("git", &on_no_branch).await?);
-    let not_saved = [&log[..], &["HEAD", &branch, "--not"], &saved].concat();
-    let mut commits = lines(run_command("git", &not_saved).await?);
+    let mut lost = not_saved_in(&worktree, &["HEAD", "--not", "--branches"], &saved).await?;
+    let mut commits = not_saved_in(&worktree, &["HEAD", &branch, "--not"], &saved).await?;
     commits.retain(|commit| !lost.contains(commit));
     for repository in submodule_repositories(&worktree).await? {
         let repository = repository.to_string_lossy();
