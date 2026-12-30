@@ -23,6 +23,7 @@ import {
 	sceneHeight,
 	shedAt,
 } from "./scene";
+import { Meters } from "./prototype/Meters";
 import { type Farmhands, type Poll, useFarm } from "./store";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -134,6 +135,7 @@ export function Farm({
 			>
 				<span className="name-sign">{warehouseLabel}</span>
 			</Button>
+			<Meters place="farm" />
 			<div className="place" style={placeAt(restBedAt(limit))}>
 				<span className="name-sign">
 					{`Rest bed · ${freeFarmhands(farmhands).length} of ${limit}`}

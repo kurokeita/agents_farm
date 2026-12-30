@@ -12,7 +12,7 @@ import type { LoggedEvent } from "../transcript";
 
 const widgets: Project = {
 	id: 1,
-	name: "Widgets",
+	name: "agents_farm",
 	tracker: "github",
 	trackerUrl: "https://github.com/acme/widgets",
 	clonePath: "/work/widgets",
@@ -34,8 +34,16 @@ const widgets: Project = {
 const gadgets: Project = {
 	...widgets,
 	id: 2,
-	name: "Gadgets and gizmos for the whole wide world",
+	name: "ACME",
 };
+const more: Project[] = [
+	"reporting.acme.dp",
+	"reporting.acme.api",
+	"reporting.acme.mcp",
+	"reporting.kit.dp",
+	"reporting.kit.api",
+	"reporting.kit.mcp",
+].map((name, i) => ({ ...widgets, id: i + 3, name }));
 
 const item = (
 	number: number,
@@ -221,10 +229,16 @@ const inbox: InboxEntry[] = [
 
 export const snapshot: Snapshot = {
 	farm: {
-		projects: [widgets, gadgets],
+		projects: [widgets, gadgets, ...more],
 		polls: {
 			1: poll,
 			2: { ...poll, status: "failed", workItems: [], plots: [], runs: {}, worktrees: {} },
+			...Object.fromEntries(
+				more.map((p) => [
+					p.id,
+					{ ...poll, workItems: [], plots: [], runs: {}, worktrees: {} },
+				]),
+			),
 		},
 		farmhands: {
 			limit: 4,
@@ -360,7 +374,6 @@ export const VARIANTS = {
 	sheets: "Farm hero + sheets",
 } as const;
 export type Variant = keyof typeof VARIANTS;
-const asked = new URLSearchParams(location.search).get("variant");
-export const variant: Variant =
-	asked && asked in VARIANTS ? (asked as Variant) : "now";
+// The phone layout is decided: the usage prototype sits in it.
+export const variant: Variant = "sheets";
 document.documentElement.dataset.variant = variant;

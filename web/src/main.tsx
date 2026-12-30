@@ -1,5 +1,5 @@
 // PROTOTYPE, never merge. No stream: the page shows the fake snapshot of `prototype/data.ts`.
-// Three variants of the phone layout on the real page, switchable via `?variant=now|tabs|sheets`.
+// Three places for the usage and resources view on the real page: `?view=header|dock|farm`.
 import "@fontsource/press-start-2p";
 import "@fontsource/vt323";
 import { StrictMode } from "react";

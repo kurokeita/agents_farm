@@ -1,0 +1,152 @@
+/* PROTOTYPE, never merge. The usage and resources view: a signboard on the farm, a dropdown on the phone. */
+
+.proto-switcher button:last-child {
+	font-size: 13px;
+}
+
+.top-bar {
+	position: relative;
+}
+
+.proto-bar {
+	display: inline-block;
+	flex: 1;
+	min-width: 0;
+	height: 10px;
+	background: linear-gradient(to right, var(--fill) var(--v), var(--paper) 0);
+	border: 2px solid var(--ink);
+}
+
+.proto-bar.unknown {
+	background: repeating-linear-gradient(
+		45deg,
+		var(--paper) 0 3px,
+		var(--wood) 3px 6px
+	);
+}
+
+.proto-glance {
+	position: absolute;
+	display: grid;
+	font: inherit;
+	color: var(--sign-text);
+	background: var(--sign);
+	border: 0 solid var(--ink);
+	cursor: pointer;
+}
+
+.proto-glance > span {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+}
+
+.proto-glance small {
+	text-align: left;
+}
+
+.proto-glance b {
+	text-align: right;
+}
+
+.world .proto-glance.farm {
+	position: absolute;
+	top: calc(var(--art) * 26);
+	left: calc(var(--art) * 125);
+	gap: var(--art);
+	width: calc(var(--art) * 42);
+	padding: var(--art);
+	font-size: calc(var(--art) * 5.5);
+	border-width: var(--art);
+	border-bottom-width: calc(var(--art) * 2);
+}
+
+.proto-glance.farm::after {
+	position: absolute;
+	top: 100%;
+	left: calc(50% - var(--art) * 2);
+	width: calc(var(--art) * 2);
+	height: calc(var(--art) * 12);
+	background: var(--wood);
+	border: var(--art) solid var(--ink);
+	border-top: 0;
+	content: "";
+}
+
+.proto-glance.farm > span {
+	gap: var(--art);
+}
+
+.proto-glance.farm small {
+	font-size: 1em;
+	width: 2.4em;
+}
+
+.proto-glance.farm b {
+	width: 2.8em;
+}
+
+.proto-glance.farm .proto-bar {
+	height: calc(var(--art) * 4);
+	border-width: calc(var(--art) * 0.7);
+}
+
+.proto-drop,
+.proto-glance.header {
+	display: none;
+}
+
+.proto-meters ul {
+	display: grid;
+	gap: 6px;
+	padding: 0;
+	margin: 6px 0;
+	list-style: none;
+}
+
+.proto-meters li {
+	display: grid;
+	grid-template-columns: 3.5em 1fr 3em;
+	gap: 2px 8px;
+	align-items: center;
+}
+
+.proto-meters li .proto-bar {
+	height: 14px;
+}
+
+.proto-meters li small {
+	grid-column: 2 / -1;
+}
+
+.proto-meters h3 {
+	margin: 12px 0 0;
+}
+
+@media (width < 750px) {
+	.proto-glance.farm {
+		display: none;
+	}
+
+	.proto-drop {
+		display: block;
+		white-space: nowrap;
+	}
+
+	.proto-glance.header {
+		top: 100%;
+		right: 0;
+		left: 0;
+		z-index: 2;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 6px 14px;
+		padding: 8px;
+		border-bottom-width: 4px;
+	}
+
+	.proto-glance.header small,
+	.proto-glance.header b {
+		width: 3em;
+	}
+}

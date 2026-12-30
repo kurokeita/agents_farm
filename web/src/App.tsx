@@ -16,7 +16,8 @@ import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import { variant } from "./prototype/data";
-import { PlotList, Switcher, TabBar } from "./prototype/Phone";
+import { Meters, Switcher } from "./prototype/Meters";
+import { PlotList, TabBar } from "./prototype/Phone";
 import { useRemembered } from "./remembered";
 import {
 	activeProject,
@@ -250,6 +251,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				>
 					+
 				</Button>
+				<Meters place="header" />
 				{!trackerWrites && (
 					<span className="chip warn" role="status">
 						Tracker writes off
