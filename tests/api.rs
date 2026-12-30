@@ -10593,7 +10593,8 @@ async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
     assert_eq!(first["inbox"][0]["reason"], "interrupted by a restart");
     assert!(pids.0.iter().all(is_alive), "a copy");
 
-    farm.db().execute("DELETE FROM data_folder", []).unwrap();
+    let forget = "DELETE FROM settings WHERE key = 'host.data_folder'";
+    farm.db().execute(forget, []).unwrap();
     let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
     farm.restart_notice("implement", "retry").await;
     assert!(pids.0.iter().all(is_alive), "an older one");
@@ -13776,8 +13777,8 @@ const OUR_URL: &str = "https://github.com/kurokeita/agents_farm";
 /// repo and the number.
 fn worktree_in(clone: &Path, data: &Path, kind: &str, item: &str) -> std::path::PathBuf {
     let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
-    let id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
-    let id: String = id.unwrap();
+    let stored = "SELECT value ->> '$' FROM settings WHERE key = 'host.factory_id'";
+    let id: String = db.query_row(stored, [], |r| r.get(0)).unwrap();
     let name = format!("{kind}-{id}-1-{item}");
     let clone = clone.canonicalize().unwrap();
     clone.join(".claude/worktrees").join(name)

@@ -9,13 +9,10 @@ use serde_json::{Value, json};
 
 use crate::projects::{AppState, Failure, Settings, bad_request};
 use crate::runs::not_stored;
+use crate::settings;
 use crate::stages::Stage;
 
-pub const TABLE: &str = "
-    CREATE TABLE IF NOT EXISTS run_defaults (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        settings TEXT NOT NULL
-    );";
+const DEFAULTS: &str = "dev.run_defaults";
 
 /// Each name is the CLI's own alias for the latest model of that tier.
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -173,12 +170,7 @@ impl RunSettings {
 
 impl AppState {
     pub fn run_defaults(&self) -> RunDefaults {
-        self.rows("SELECT settings FROM run_defaults", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .first()
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default()
+        settings::get(&self.db.lock().unwrap(), DEFAULTS).unwrap_or_default()
     }
 }
 
@@ -187,9 +179,7 @@ pub async fn save_defaults(
     Json(defaults): Json<RunDefaults>,
 ) -> Result<Json<Value>, Failure> {
     defaults.check()?;
-    let sql = "INSERT OR REPLACE INTO run_defaults (id, settings) VALUES (1, ?1)";
-    let stored = json!(defaults).to_string();
-    let saved = state.db.lock().unwrap().execute(sql, [stored]);
+    let saved = settings::set(&state.db.lock().unwrap(), DEFAULTS, defaults);
     saved.map_err(not_stored)?;
     let _ = state.changes.send(());
     Ok(Json(json!({})))

@@ -37,6 +37,7 @@ mod removal;
 mod review;
 mod run_settings;
 mod runs;
+mod settings;
 mod setup;
 mod stages;
 mod stream;

@@ -12,17 +12,16 @@ use serde_json::{Value, json};
 
 use crate::projects::{AppState, Failure, refuse};
 use crate::runs::not_stored;
+use crate::settings;
 
-pub const TABLES: &str = "
+const HIDE_OTHERS: &str = "dev.hide_others";
+
+pub const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS filters (
         project_id INTEGER NOT NULL,
         panel TEXT NOT NULL,
         filter TEXT NOT NULL,
         PRIMARY KEY (project_id, panel)
-    );
-    CREATE TABLE IF NOT EXISTS hide_others (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        hidden INTEGER NOT NULL
     );";
 
 #[derive(Deserialize)]
@@ -67,9 +66,7 @@ impl AppState {
     }
 
     pub fn hides_others(&self) -> bool {
-        self.rows("SELECT hidden FROM hide_others", [], |r| r.get(0))
-            .pop()
-            .unwrap_or(false)
+        settings::get(&self.db.lock().unwrap(), HIDE_OTHERS).unwrap_or(false)
     }
 }
 
@@ -103,8 +100,7 @@ pub async fn save_hide_others(
     State(state): State<Arc<AppState>>,
     Json(HideOthers { hide_others }): Json<HideOthers>,
 ) -> Result<Json<Value>, Failure> {
-    let sql = "INSERT OR REPLACE INTO hide_others (id, hidden) VALUES (1, ?1)";
-    let saved = state.db.lock().unwrap().execute(sql, [hide_others]);
+    let saved = settings::set(&state.db.lock().unwrap(), HIDE_OTHERS, hide_others);
     saved.map_err(not_stored)?;
     let _ = state.changes.send(());
     Ok(Json(json!({})))
