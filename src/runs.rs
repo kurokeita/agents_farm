@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -26,8 +27,8 @@ use crate::inbox::{self, Asker, NOW, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, folder_in, refuse, run_command,
-    run_git_remote,
+    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, folder_in, output_of, refuse,
+    run_command, run_git_remote,
 };
 use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
@@ -47,7 +48,7 @@ pub mod teardown;
 mod undo;
 
 use rework::Rework;
-use undo::{Begun, Cut, end_leftover_git, take_back, take_back_cut_off};
+use undo::{Begun, Cut, Leftover, end_leftover_git, not_ours, take_back, take_back_cut_off};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -1254,6 +1255,17 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
     run_command("git", &args).await.map(drop)
 }
 
+/// A `git worktree add` or `remove`, which can outlive the factory. Its stdin is the data folder, and so
+/// is that of the checkout that it starts: `end_leftover_git` knows the gits of this factory by it.
+async fn git_worktree(state: &AppState, clone_path: &str, args: &[&str]) -> Result<(), String> {
+    let folder = &state.data_dir;
+    let mark =
+        File::open(folder).map_err(|e| format!("could not open {}: {e}", folder.display()))?;
+    let mut git = Command::new("git");
+    git.args(["-C", clone_path, "worktree"]).args(args);
+    output_of("git", git.stdin(mark).output().await).map(drop)
+}
+
 /// A plain folder is none, also inside the clone: there the prefix is not empty, and a bare clone has
 /// no top level.
 async fn is_worktree(folder: &Path) -> bool {
@@ -1299,6 +1311,7 @@ fn add_ignore_rule(file: &Path) -> std::io::Result<()> {
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
 /// `branch_exists` is for the clone. After an error the caller takes back what is there.
 async fn cut_worktree(
+    state: &AppState,
     clone_path: &str,
     worktree: &Path,
     branch: Option<&str>,
@@ -1309,11 +1322,11 @@ async fn cut_worktree(
     let path = worktree.to_string_lossy();
     // Git may still have the old worktree on record. `add --force` would pass over that, but over
     // its refusal to check out one branch in two worktrees as well.
-    let _ = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await;
+    let _ = git_worktree(state, clone_path, &[REMOVE, &[&path]].concat()).await;
     let mut source = "HEAD".to_string();
     if let Some(branch) = branch.filter(|_| earlier) {
         if branch_exists {
-            return git(clone_path, &["worktree", "add", &path, branch]).await;
+            return git_worktree(state, clone_path, &["add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
         let list = ["ls-remote", "origin", &on_remote];
@@ -1322,23 +1335,23 @@ async fn cut_worktree(
         }
     }
     let head = rework::fetch(clone_path, worktree, &source).await?;
-    let mut add = vec!["worktree", "add"];
+    let mut add = vec!["add"];
     match branch {
         Some(branch) => add.extend(["-b", branch]),
         None => add.push("--detach"),
     }
     add.extend([&*path, &head]);
-    let added = git(clone_path, &add).await;
+    let added = git_worktree(state, clone_path, &add).await;
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
     added
 }
 
 /// Twice, since git locks a worktree until its checkout is done.
-const REMOVE_WORKTREE: &[&str] = &["worktree", "remove", "--force", "--force"];
+const REMOVE: &[&str] = &["remove", "--force", "--force"];
 
-async fn remove_worktree(clone_path: &str, worktree: &Path) {
+async fn remove_worktree(state: &AppState, clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    if let Err(e) = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await {
+    if let Err(e) = git_worktree(state, clone_path, &[REMOVE, &[&path]].concat()).await {
         eprintln!("could not remove {path}: {e}");
     }
 }
@@ -1573,11 +1586,17 @@ async fn prepare_run(
         state.last_working_run(project.id, number)
     };
     // Of a teardown that a restart cut off. Before the look at the folder, which that git changes.
-    if earlier.is_some() && worktree.exists() && !end_leftover_git(state, &worktree).await {
+    if earlier.is_some()
+        && worktree.exists()
+        && let Err(left) = end_leftover_git(state, &worktree).await
+    {
         let path = worktree.display();
-        let message = format!(
-            "a git of an earlier start or teardown may still delete the worktree {path}. End that git before you start a run"
-        );
+        let message = match left {
+            Leftover::NotOurs => not_ours(&worktree),
+            Leftover::Unknown => format!(
+                "a git of an earlier start or teardown may still delete the worktree {path}. End that git before you start a run"
+            ),
+        };
         return Err(refuse(StatusCode::CONFLICT, message));
     }
     let kept = !triages && worktree.exists();
@@ -1635,11 +1654,14 @@ async fn prepare_run(
             };
             // Of an earlier triage. Before the cut is stored: a restart deletes the folder of a cut.
             if worktree.exists() {
-                if !end_leftover_git(state, &worktree).await {
+                if let Err(left) = end_leftover_git(state, &worktree).await {
                     let path = worktree.display();
-                    return Err(failed(format!(
-                        "could not remove the old worktree {path}: a git of an earlier start may still write into it. End that git and remove the folder before you start a run"
-                    )));
+                    return Err(failed(match left {
+                        Leftover::NotOurs => not_ours(&worktree),
+                        Leftover::Unknown => format!(
+                            "could not remove the old worktree {path}: a git of an earlier start may still write into it. End that git and remove the folder before you start a run"
+                        ),
+                    }));
                 }
                 tokio::fs::remove_dir_all(&worktree)
                     .await
@@ -1651,6 +1673,7 @@ async fn prepare_run(
             });
             remember(&begun)?;
             cut_worktree(
+                state,
                 clone_path,
                 &worktree,
                 branch,
@@ -2051,7 +2074,7 @@ async fn wind_up(state: &AppState, run: &Run, stop: Option<&Stop>) -> Result<(),
         run.tracker.release(run.number).await?;
     }
     if triaged {
-        remove_worktree(&run.project.clone_path, &run.worktree).await;
+        remove_worktree(state, &run.project.clone_path, &run.worktree).await;
     }
     reread(state, run).await;
     Ok(())

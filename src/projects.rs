@@ -857,7 +857,7 @@ async fn answer_of(
     output_of(program, ran.await)
 }
 
-fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, String> {
+pub fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, String> {
     let out = ran.map_err(|e| format!("could not run {program}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());

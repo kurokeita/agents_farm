@@ -51,7 +51,7 @@ pub(super) async fn take_back(
 ) -> Result<(), String> {
     let not_stored = |e| format!("not saved: {e}");
     if let Some(Cut { clone_path, branch }) = begun.cut.take() {
-        remove_worktree(&clone_path, worktree).await;
+        remove_worktree(state, &clone_path, worktree).await;
         if let Some(branch) = branch
             && let Err(e) = git(&clone_path, &["branch", "-D", &branch]).await
         {
@@ -71,32 +71,48 @@ pub(super) async fn take_back(
 
 /// The `git worktree add` of a factory that ended can live on, and so can its `git worktree remove`.
 /// The first writes into the folder, and deletes it when it fails. The second deletes it, and then
-/// drops git's record of it. Both do that to a folder that a new start cut too. `false` when nobody can
-/// tell whether one is alive, or when it does not end in time.
-pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool {
+/// drops git's record of it. Both do that to a folder that a new start cut too.
+pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> Result<(), Leftover> {
     // On a loaded machine `ps` alone can take longer than a short grace time.
     let limit = state.grace + Duration::from_secs(30);
-    timeout(limit, no_git_left(worktree)).await == Ok(true)
+    let look = no_git_left(worktree, &state.data_dir);
+    timeout(limit, look).await.unwrap_or(Err(Leftover::Unknown))
 }
 
-async fn no_git_left(worktree: &Path) -> bool {
+/// Why a git can still change a worktree after the look for one.
+#[derive(Debug, PartialEq)]
+pub(super) enum Leftover {
+    /// Nobody can tell whether one is alive, or it did not end in time.
+    Unknown,
+    /// One is alive that this factory did not start, so it is not this factory's to end.
+    NotOurs,
+}
+
+pub(super) fn not_ours(worktree: &Path) -> String {
+    let path = worktree.display();
+    format!(
+        "a git that this factory did not start is at work on the worktree {path}. It can be that of another factory on a copy of the data folder. Try again once it has ended"
+    )
+}
+
+async fn no_git_left(worktree: &Path, data_dir: &Path) -> Result<(), Leftover> {
     loop {
         // Without UTF-8 `ps` escapes a path that is not plain ASCII. The time zone is that of `start_time`.
         let mut list = vec!["TZ=UTC", "LC_ALL=C.UTF-8", "ps", "-A", "-ww"];
         list.extend(["-o", "pid=", "-o", "lstart=", "-o", "ucomm=", "-o", "args="]);
         let Ok(table) = run_command("env", &list).await else {
-            return false;
+            return Err(Leftover::Unknown);
         };
-        if let Some(none_left) = end_git_in(&table, worktree).await {
-            return none_left;
+        if let Some(look) = end_git_in(&table, worktree, data_dir).await {
+            return look;
         }
         sleep(Duration::from_millis(50)).await;
     }
 }
 
 /// `table` holds one process a line: its id, its start time, the file name of its program and its
-/// command. `None` when the next table has to tell: after a kill, or without the folder of a checkout.
-async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
+/// command. `None` when the next table has to tell: after a kill, or without the open files of a git.
+async fn end_git_in(table: &str, worktree: &Path, data_dir: &Path) -> Option<Result<(), Leftover>> {
     let path = format!(" {} ", worktree.display());
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("/{name} ");
@@ -121,46 +137,60 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
     let gits = processes.iter();
     let gits = gits.filter(|(_, _, program, command)| has_the_name(program, command));
     let gits: Vec<_> = gits.collect();
-    let ours = gits.iter().find(|(.., command)| command.contains(&path));
-    if let Some(&&(pid, started, ..)) = ours {
-        kill_tree(pid, started).await;
-        return None;
+    let in_it = gits.iter().find(|(.., command)| command.contains(&path));
+    if let Some(&&(pid, started, ..)) = in_it {
+        return end_if_ours(pid, started, data_dir).await;
     }
     if !gits.is_empty() {
-        // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-        return Some(false);
+        // One with the name alone is in another clone, or is in this one with a path that `ps` escaped.
+        return Some(Err(Leftover::Unknown));
     }
-    let mut none_left = Some(true);
+    let mut none_left = Some(Ok(()));
     for &(pid, started, program, ref command) in &processes {
         if program != "git" || !command.ends_with(CHECKOUT) {
             continue;
         }
-        let folder = working_folder(pid).await;
+        let folder = open_file(pid, "cwd").await;
         if folder.is_none() {
             // It has most likely ended, which the next table tells.
             none_left = None;
         } else if folder == worktree.canonicalize().ok() {
-            kill_tree(pid, started).await;
-            return None;
+            return end_if_ours(pid, started, data_dir).await;
         }
     }
     none_left
 }
 
+/// By its stdin, see `git_worktree`. A factory on a copy of the data folder has the same worktrees, but
+/// its own data folder. The system names a folder that was moved since by its new place.
+async fn end_if_ours(pid: u32, started: &str, data_dir: &Path) -> Option<Result<(), Leftover>> {
+    if open_file(pid, "0").await? != data_dir {
+        return Some(Err(Leftover::NotOurs));
+    }
+    kill_tree(pid, started).await;
+    None
+}
+
 /// What a `git worktree add` starts to fill the worktree. It names no path, but it works in the worktree.
 const CHECKOUT: &str = "git reset --hard --no-recurse-submodules ";
 
-async fn working_folder(pid: u32) -> Option<PathBuf> {
+/// `file` is the number of an open file, or `cwd` for the folder that the process works in.
+async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
-        return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+        let file = if file == "cwd" {
+            file
+        } else {
+            &format!("fd/{file}")
+        };
+        return std::fs::read_link(format!("/proc/{pid}/{file}")).ok();
     }
     let pid = pid.to_string();
     // Without UTF-8 `lsof` escapes a path that is not plain ASCII.
-    let lsof = ["LC_ALL=C.UTF-8", "/usr/sbin/lsof", "-a", "-d", "cwd"];
+    let lsof = ["LC_ALL=C.UTF-8", "/usr/sbin/lsof", "-a", "-d", file];
     let lsof = [&lsof[..], &["-Fn", "-p", &pid]].concat();
     let fields = run_command("env", &lsof).await.ok()?;
-    let folder = fields.lines().find_map(|line| line.strip_prefix('n'))?;
-    Some(folder.into())
+    let path = fields.lines().find_map(|line| line.strip_prefix('n'))?;
+    Some(path.into())
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -182,10 +212,17 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
     if begun.cut.is_some() {
+        let look = end_leftover_git(state, &worktree).await;
+        if look == Err(Leftover::NotOurs) {
+            let why = not_ours(&worktree);
+            return Err(format!(
+                "What the cut-off start left could not be taken back: {why}"
+            ));
+        }
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
         // folder was there when the start stored its cut, so this one holds no work. One that git
         // still knows is left to git: without its `.git` file, git would keep the record for good.
-        if end_leftover_git(state, &worktree).await
+        if look.is_ok()
             && worktree.exists()
             && !is_worktree(&worktree).await
             && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
@@ -200,34 +237,45 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
 
+    use tempfile::TempDir;
     use tokio::process::{Child, Command};
 
     use super::*;
     use crate::processes::start_time;
 
-    /// Named as a `git worktree` with these arguments, and waits for good.
-    fn git_worktree(args: &[&str]) -> Child {
+    /// A folder with a space in its path, by the path that the system names it by.
+    fn data_folder() -> (TempDir, PathBuf) {
+        let data = tempfile::Builder::new().prefix("my data").tempdir();
+        let data = data.unwrap();
+        let path = data.path().canonicalize().unwrap();
+        (data, path)
+    }
+
+    /// Of the factory on `data`, named as a `git worktree` with these arguments. It waits for good.
+    fn git_worktree(data: &Path, args: &[&str]) -> Child {
         Command::new("sh")
             .arg0("git")
-            .args(["-c", "read _", "worktree"])
+            .args(["-c", "while :; do sleep 1; done", "worktree"])
             .args(args)
-            .stdin(Stdio::piped())
+            .stdin(File::open(data).unwrap())
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .unwrap()
     }
 
-    fn cuts(worktree: &Path) -> Child {
-        git_worktree(&["add", "--detach", worktree.to_str().unwrap(), "HEAD"])
+    fn cuts(data: &Path, worktree: &Path) -> Child {
+        let worktree = worktree.to_str().unwrap();
+        git_worktree(data, &["add", "--detach", worktree, "HEAD"])
     }
 
     /// A real `git worktree add` below `folder`, with a space in the path of the program, the clone and
     /// the worktree. Its checkout waits until `folder` is gone. Also the id of what waits.
-    async fn real_cut_in(folder: &Path) -> (Child, u32, PathBuf) {
+    async fn real_cut_in(folder: &Path, data: &Path) -> (Child, u32, PathBuf) {
         let clone = folder.join("my clone");
         let clone_path = clone.to_str().unwrap();
         let exec_path = run_command("git", &["--exec-path"]).await.unwrap();
@@ -258,6 +306,7 @@ mod tests {
             .args(["-C", clone_path, "worktree", "add", "--detach"])
             .arg(&worktree)
             .arg("HEAD")
+            .stdin(File::open(data).unwrap())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -277,20 +326,55 @@ mod tests {
     #[tokio::test]
     async fn a_git_in_a_path_with_a_space_is_ended() {
         let folder = tempfile::tempdir().unwrap();
-        let (mut our_git, _, ours) = real_cut_in(folder.path()).await;
+        let (_data, data) = data_folder();
+        let (mut our_git, _, ours) = real_cut_in(folder.path(), &data).await;
 
-        assert!(no_git_left(&ours).await);
+        assert_eq!(no_git_left(&ours, &data).await, Ok(()));
 
         let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
         assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
     }
 
     #[tokio::test]
+    async fn a_git_of_another_factory_on_the_same_worktree_stays_alive_and_so_does_its_checkout() {
+        let folder = tempfile::tempdir().unwrap();
+        let ((_data, data), (_copy, copy)) = (data_folder(), data_folder());
+        let (mut their_git, their_checkout, worktree) = real_cut_in(folder.path(), &data).await;
+
+        assert_eq!(no_git_left(&worktree, &copy).await, Err(Leftover::NotOurs));
+        assert!(their_git.try_wait().unwrap().is_none());
+
+        their_git.kill().await.unwrap();
+        assert_eq!(no_git_left(&worktree, &copy).await, Err(Leftover::NotOurs));
+        assert_ne!(start_time(their_checkout).await, "");
+
+        let mut removes = git_worktree(&data, &["remove", worktree.to_str().unwrap()]);
+        assert_eq!(no_git_left(&worktree, &copy).await, Err(Leftover::NotOurs));
+        assert!(removes.try_wait().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_git_of_a_factory_whose_data_folder_moved_is_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_parent, parent) = data_folder();
+        let (before, after) = (parent.join("before"), parent.join("after"));
+        std::fs::create_dir(&before).unwrap();
+        let ours = folder.path().join(folder.path().file_name().unwrap());
+        let mut our_git = cuts(&before, &ours);
+        std::fs::rename(&before, &after).unwrap();
+
+        assert_eq!(no_git_left(&ours, &after).await, Ok(()));
+
+        assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
+    }
+
+    #[tokio::test]
     async fn a_checkout_that_outlived_its_git_is_ended_and_that_of_another_clone_stays_alive() {
         let (our_folder, their_folder) =
             (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (mut our_git, our_checkout, ours) = real_cut_in(our_folder.path()).await;
-        let (mut their_git, their_checkout, _) = real_cut_in(their_folder.path()).await;
+        let (_data, data) = data_folder();
+        let (mut our_git, our_checkout, ours) = real_cut_in(our_folder.path(), &data).await;
+        let (mut their_git, their_checkout, _) = real_cut_in(their_folder.path(), &data).await;
         our_git.kill().await.unwrap();
         their_git.kill().await.unwrap();
         assert_ne!(start_time(our_checkout).await, "");
@@ -302,7 +386,7 @@ mod tests {
             .spawn()
             .unwrap();
 
-        assert!(no_git_left(&ours).await);
+        assert_eq!(no_git_left(&ours, &data).await, Ok(()));
 
         assert!(other_git.try_wait().unwrap().is_none());
         let ended = async {
@@ -325,22 +409,24 @@ mod tests {
         let theirs = folder.path().join("other").join(name);
         // As work item 17 beside work item 1.
         let longer = format!("{ours_path}7");
+        let (_data, data) = data_folder();
         // As a cut and a teardown remove it.
         for remove in [
             &["remove", "--force", "--force"][..],
             &["remove", "--force"],
             &["remove"],
         ] {
-            let removes = |path| git_worktree(&[remove, &[path]].concat());
+            let removes = |path| git_worktree(&data, &[remove, &[path]].concat());
             let (mut our_git, mut longer_git) = (removes(ours_path), removes(&longer));
 
-            assert!(no_git_left(&ours).await, "{remove:?}");
+            assert_eq!(no_git_left(&ours, &data).await, Ok(()), "{remove:?}");
 
             assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
             assert!(longer_git.try_wait().unwrap().is_none());
 
             let mut their_git = removes(theirs.to_str().unwrap());
-            assert!(!no_git_left(&ours).await, "theirs can be ours to `ps`");
+            let look = no_git_left(&ours, &data).await;
+            assert_eq!(look, Err(Leftover::Unknown), "theirs can be ours to `ps`");
             assert!(their_git.try_wait().unwrap().is_none());
         }
     }
@@ -352,23 +438,24 @@ mod tests {
         let name = folder.path().file_name().unwrap();
         let ours = folder.path().join("my cloné").join(name);
         let theirs = folder.path().join("other").join(name);
-        let (mut our_git, mut their_git) = (cuts(&ours), cuts(&theirs));
+        let (_data, data) = data_folder();
+        let (mut our_git, mut their_git) = (cuts(&data, &ours), cuts(&data, &theirs));
 
-        assert!(!no_git_left(&ours).await, "theirs can be ours to `ps`");
+        let look = no_git_left(&ours, &data).await;
+        assert_eq!(look, Err(Leftover::Unknown), "theirs can be ours to `ps`");
 
         assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
         assert!(their_git.try_wait().unwrap().is_none());
 
         their_git.kill().await.unwrap();
-        assert!(no_git_left(&ours).await);
+        assert_eq!(no_git_left(&ours, &data).await, Ok(()));
     }
 
     #[tokio::test]
     async fn a_process_that_got_the_id_of_a_listed_git_stays_alive() {
         let ours = Path::new("/clone/worktree");
-        let mut reused = cuts(ours);
-        // It ends once this closes, as `wait` does.
-        let _stdin = reused.stdin.take();
+        let (_data, data) = data_folder();
+        let mut reused = cuts(&data, ours);
         let pid = reused.id().unwrap();
         let before = "Thu Jan  1 00:00:00 1970";
         let table = format!(
@@ -376,7 +463,7 @@ mod tests {
             ours.display()
         );
 
-        assert_eq!(end_git_in(&table, ours).await, None);
+        assert_eq!(end_git_in(&table, ours, &data).await, None);
 
         let ended = timeout(Duration::from_millis(500), reused.wait()).await;
         assert!(ended.is_err(), "{ended:?}");
@@ -386,7 +473,8 @@ mod tests {
     async fn a_checkout_in_an_unknown_folder_leaves_it_open_and_does_not_hide_our_git() {
         let ours = Path::new("/clone/worktree");
         let unknown = "  999999999 Thu Jan  1 00:00:00 1970     git              git reset --hard --no-recurse-submodules\n";
-        let mut our_git = cuts(ours);
+        let (_data, data) = data_folder();
+        let mut our_git = cuts(&data, ours);
         let pid = our_git.id().unwrap();
         let started = start_time(pid).await;
         let table = format!(
@@ -394,19 +482,19 @@ mod tests {
             ours.display()
         );
 
-        assert_eq!(end_git_in(&table, ours).await, None);
+        assert_eq!(end_git_in(&table, ours, &data).await, None);
 
         let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
         assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
-        assert_eq!(end_git_in(unknown, ours).await, None);
+        assert_eq!(end_git_in(unknown, ours, &data).await, None);
     }
 
     #[tokio::test]
     async fn a_program_that_is_no_git_does_not_count_when_its_command_quotes_one() {
         let table = "  999999999 Thu Jan  1 00:00:00 1970     zsh              /bin/zsh -c /My Tools/git worktree add /clone/worktree HEAD\n";
 
-        let none_left = end_git_in(table, Path::new("/clone/worktree")).await;
+        let look = end_git_in(table, Path::new("/clone/worktree"), Path::new("/data")).await;
 
-        assert_eq!(none_left, Some(true));
+        assert_eq!(look, Some(Ok(())));
     }
 }
