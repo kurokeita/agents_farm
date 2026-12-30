@@ -92,6 +92,7 @@ fn cut_off_agents(state: &AppState) -> Vec<CutOff> {
 /// so that a restart in the middle of this finds it cut off again.
 async fn settle(state: &Arc<AppState>, mut cut_off: Vec<CutOff>) -> Vec<(Run, Outcome)> {
     teardown::drop_waiting(state);
+    teardown::mark_cut_off_removals(state);
     for agent in &cut_off {
         if agent.stage == Stage::Teardown {
             teardown::report_cut_off(state, agent.run);

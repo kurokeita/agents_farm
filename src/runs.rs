@@ -75,6 +75,7 @@ pub const TABLES: &str = "
         note TEXT,
         begun TEXT,
         teardown_asked INTEGER,
+        removal TEXT,
         clip TEXT,
         seen_not_for_human INTEGER,
         stopped_by TEXT,
