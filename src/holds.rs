@@ -353,6 +353,27 @@ mod tests {
         }
     }
 
+    fn work_item(
+        owner: Owner,
+        category: Category,
+        pull_requests: Vec<LinkedPullRequest>,
+    ) -> WorkItem {
+        derive_shown(Facts {
+            number: 7,
+            title: String::new(),
+            url: String::new(),
+            kind: String::new(),
+            body: String::new(),
+            body_format: Format::Markdown,
+            labels: vec![],
+            assignees: vec![],
+            owner,
+            category,
+            pull_requests,
+            place: None,
+        })
+    }
+
     #[test]
     fn a_pull_request_keeps_its_work_item_from_the_projects_of_other_repositories() {
         let all = Some(&[7][..]);
@@ -492,20 +513,8 @@ mod tests {
                 project(1, BOARD, "api", here),
                 project(2, url, name, listed),
             ]);
-            let item = derive_shown(Facts {
-                number: 7,
-                title: String::new(),
-                url: String::new(),
-                kind: String::new(),
-                body: String::new(),
-                body_format: Format::Markdown,
-                labels: vec![],
-                assignees: vec![],
-                owner: Owner::Unassigned,
-                category: Category::Proposed,
-                pull_requests: all.map(pull_request).into(),
-                place: None,
-            });
+            let linked = all.map(pull_request).into();
+            let item = work_item(Owner::Unassigned, Category::Proposed, linked);
 
             let own = holds.own(1, item);
 
@@ -597,20 +606,7 @@ mod tests {
             };
             let own = own.map(|status| linked("api", status));
             let pull_requests: Vec<_> = own.into_iter().chain([linked("web", &in_web)]).collect();
-            let item = derive_shown(Facts {
-                number: 7,
-                title: String::new(),
-                url: String::new(),
-                kind: String::new(),
-                body: String::new(),
-                body_format: Format::Markdown,
-                labels: vec![],
-                assignees: vec![],
-                owner: Owner::Mine,
-                category,
-                pull_requests: pull_requests.clone(),
-                place: None,
-            });
+            let item = work_item(Owner::Mine, category, pull_requests.clone());
             let listed = || Some(BTreeMap::from([(7, pull_requests.clone())]));
             let holds = Holds(vec![
                 Holder {
