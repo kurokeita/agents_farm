@@ -1,7 +1,9 @@
 //! Takes back what a run start did before it failed or before a factory restart cut it off.
 
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -28,9 +30,55 @@ pub(super) struct Cut {
     pub clone_path: String,
     /// Only a branch that the start made. Any other may hold work.
     pub branch: Option<String>,
+    /// `None` until `make_folder`. Any other folder at the worktree's path may hold work.
+    pub folder: Option<Folder>,
+}
+
+impl Cut {
+    fn made(&self, worktree: &Path) -> bool {
+        self.folder.is_some() && self.folder == Folder::at(worktree)
+    }
+}
+
+/// Tells a folder from a later one at the same path, which can get the same inode.
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(super) struct Folder {
+    inode: u64,
+    /// Not every file system has it.
+    created: Option<SystemTime>,
+}
+
+impl Folder {
+    fn at(path: &Path) -> Option<Self> {
+        let folder = path.symlink_metadata().ok()?;
+        Some(Folder {
+            inode: folder.ino(),
+            created: folder.created().ok(),
+        })
+    }
 }
 
 impl AppState {
+    /// For git to fill. Made here, since git fills an empty folder that somebody else made as well.
+    pub(super) fn make_folder(
+        &self,
+        run: i64,
+        begun: &mut Begun,
+        worktree: &Path,
+    ) -> Result<(), String> {
+        let parent = worktree.parent().unwrap_or(worktree);
+        let made = std::fs::create_dir_all(parent).and_then(|()| std::fs::create_dir(worktree));
+        made.map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => may_hold_work(worktree),
+            _ => format!("could not make {}: {e}", worktree.display()),
+        })?;
+        if let Some(cut) = &mut begun.cut {
+            cut.folder = Folder::at(worktree);
+        }
+        let stored = self.remember_start(run, Some(begun));
+        stored.map_err(|e| format!("not saved: {e}"))
+    }
+
     /// Stored before the start does it, since a write can go through without an answer.
     pub(super) fn remember_start(&self, run: i64, begun: Option<&Begun>) -> rusqlite::Result<()> {
         let begun = begun.map(|begun| json!(begun).to_string());
@@ -38,6 +86,13 @@ impl AppState {
         let db = self.db.lock().unwrap();
         db.execute(sql, params![begun, run]).map(drop)
     }
+}
+
+pub(super) fn may_hold_work(folder: &Path) -> String {
+    let path = folder.display();
+    format!(
+        "{path} is not a git worktree of an earlier run, and it may hold work. Move or remove it before you start a run"
+    )
 }
 
 /// An error is for the dev: the tracker still has what the start wrote.
@@ -50,8 +105,19 @@ pub(super) async fn take_back(
     mut begun: Begun,
 ) -> Result<(), String> {
     let not_stored = |e| format!("not saved: {e}");
-    if let Some(Cut { clone_path, branch }) = begun.cut.take() {
-        remove_worktree(state, &clone_path, worktree).await;
+    if let Some(cut) = begun.cut.take() {
+        let made = cut.made(worktree);
+        let Cut {
+            clone_path, branch, ..
+        } = cut;
+        // Without a folder, git still has to drop its record.
+        if made || !worktree.exists() {
+            remove_worktree(state, &clone_path, worktree).await;
+        }
+        if made {
+            // Git leaves it empty when it refuses the cut.
+            let _ = tokio::fs::remove_dir(worktree).await;
+        }
         if let Some(branch) = branch
             && let Err(e) = git(&clone_path, &["branch", "-D", &branch]).await
         {
@@ -194,8 +260,11 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
-/// another one by now.
-pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), String> {
+/// another one by now. Returns the folder at the worktree's path when that start did not make it.
+pub(super) async fn take_back_cut_off(
+    state: &AppState,
+    run: i64,
+) -> Result<Option<PathBuf>, String> {
     let begun = "SELECT project_id, work_item, stage, tracker_url, begun FROM runs
          WHERE id = ?1 AND begun IS NOT NULL";
     type Row = (i64, i64, Stage, String, String);
@@ -204,14 +273,15 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
         Ok((r.get(0)?, r.get(1)?, stage, r.get(3)?, r.get(4)?))
     });
     let Some((project, number, stage, url, begun)) = begun.into_iter().next() else {
-        return Ok(());
+        return Ok(None);
     };
     let tracker = Tracker::at(&url, &Scope::default()).ok_or("unreadable tracker URL")?;
     let begun: Begun = serde_json::from_str(&begun).map_err(|e| e.to_string())?;
     // Where the start cut it, since the project can have another clone by now.
     let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
-    if begun.cut.is_some() {
+    let mut not_made = None;
+    if let Some(cut) = &begun.cut {
         let look = end_leftover_git(state, &worktree).await;
         if look == Err(Leftover::NotOurs) {
             let why = not_ours(&worktree);
@@ -219,11 +289,12 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
                 "What the cut-off start left could not be taken back: {why}"
             ));
         }
-        // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
-        // folder was there when the start stored its cut, so this one holds no work. One that git
-        // still knows is left to git: without its `.git` file, git would keep the record for good.
-        if look.is_ok()
-            && worktree.exists()
+        // Git forgets a worktree before it has deleted all of it, and then refuses what is left. One
+        // that git still knows is left to git: without its `.git` file, git would keep the record for
+        // good.
+        if !cut.made(&worktree) {
+            not_made = worktree.exists().then(|| worktree.clone());
+        } else if look.is_ok()
             && !is_worktree(&worktree).await
             && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
         {
@@ -232,7 +303,7 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     }
     take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
-    Ok(())
+    Ok(not_made)
 }
 
 #[cfg(test)]

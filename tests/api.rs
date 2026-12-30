@@ -11331,6 +11331,13 @@ fn forget_the_worktree(farm: &TriageFarm, command: &str) -> std::path::PathBuf {
 
 /// As a git that is killed while it deletes: it drops the record first.
 async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
+    let farm = killed_in_its_checkout(command).await;
+    let left = forget_the_worktree(&farm, command);
+    (farm, left)
+}
+
+/// The factory and its git are gone, and git still knows the worktree.
+async fn killed_in_its_checkout(command: &str) -> TriageFarm {
     let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, "exec sleep 60").await;
     let gits = Sleepers(pids);
     for pid in &gits.0 {
@@ -11338,8 +11345,115 @@ async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
         let _ = Command::new("kill").args(kill).status();
     }
     wait_for(|| !gits.0.iter().any(is_alive)).await;
-    let left = forget_the_worktree(&farm, command);
-    (farm, left)
+    farm
+}
+
+/// The factory and its git are gone before that git made the worktree of run 2.
+async fn killed_in_its_fetch(command: &str) -> TriageFarm {
+    let mut farm = TriageFarm::waits_to(command).await;
+    farm.silence_the_remote();
+    farm.stop_run(1).await;
+    wait_for(|| !farm.pids_of_fetches().is_empty()).await;
+    farm.kill_the_factory();
+    drop(Sleepers(farm.pids_of_fetches()));
+    let unset = ["config", "--unset", "remote.origin.uploadpack"];
+    git(farm.clone.path(), &unset);
+    farm
+}
+
+impl TriageFarm {
+    /// Makes the folder at the path of the worktree by hand, with a file. Returns both.
+    fn make_by_hand(&self, command: &str) -> [std::path::PathBuf; 2] {
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        let folder = worktree_in(self.clone.path(), self.data.path(), command, &item);
+        std::fs::create_dir_all(&folder).unwrap();
+        let notes = folder.join("notes.md");
+        std::fs::write(&notes, "mine").unwrap();
+        [folder, notes]
+    }
+}
+
+#[tokio::test]
+async fn a_restart_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_off_start() {
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        for git_made_one in [false, true] {
+            let farm = if git_made_one {
+                let farm = killed_in_its_checkout(command).await;
+                let [checkout, _] = farm.make_by_hand(command);
+                std::fs::remove_dir_all(checkout).unwrap();
+                farm
+            } else {
+                killed_in_its_fetch(command).await
+            };
+            let [folder, notes] = farm.make_by_hand(command);
+
+            let farm = farm.restarted(in_line(command, &[], &START_WRITES));
+
+            farm.until_not_started("Move or remove it").await;
+            let case = format!("{command}, git made one: {git_made_one}");
+            let kept = std::fs::read_to_string(&notes).unwrap_or_default();
+            assert_eq!(kept, "mine", "{case}");
+
+            std::fs::rename(&folder, farm.data.path().join("moved")).unwrap();
+            if git_made_one && command == "work" {
+                let (_, body) = farm.work().await;
+                let error = body["error"].as_str().unwrap();
+                assert!(error.contains("already exists"), "{case}: {error}");
+                git(farm.clone.path(), &["branch", "-D", BRANCH]);
+            }
+            let (status, body) = farm.start_run(command, &run_settings()).await;
+            assert_eq!(status, 200, "{case}: {body}");
+            farm.until_run_is_at("running", stage).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_un_plant_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_off_start() {
+    let farm = killed_in_its_checkout("work").await;
+    let [checkout, _] = farm.make_by_hand("work");
+    std::fs::remove_dir_all(checkout).unwrap();
+    let [_, notes] = farm.make_by_hand("work");
+    // Without a tracker no Plant starts, so the run waits for the un-plant.
+    let farm = farm.restarted(json!({}));
+
+    farm.stop_run(2).await;
+
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn a_folder_that_was_made_by_hand_during_the_fetch_of_a_start_stays() {
+    for (command, labels) in [("work", &["ready-for-agent"][..]), ("triage", &[])] {
+        let scenario = triage_scenario(facts(labels, &[]), &START_WRITES, json!({}));
+        let farm = TriageFarm::start(&scenario).await;
+        let [folder, notes] = farm.make_by_hand(command);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let (folder, file) = (folder.display(), notes.display());
+        let makes = format!("mkdir '{folder}' && printf mine > '{file}'; git-upload-pack");
+        let set = ["config", "remote.origin.uploadpack", &makes];
+        git(farm.clone.path(), &set);
+
+        let (status, body) = farm.start_run(command, &run_settings()).await;
+
+        assert_eq!(status, 502, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("Move or remove it"), "{error}");
+        assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+        assert!(!farm.has_branch(BRANCH));
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_was_added_to_a_cut_off_checkout_goes_with_it() {
+    let farm = killed_in_its_checkout("work").await;
+    let [_, notes] = farm.make_by_hand("work");
+
+    let farm = farm.restarted(in_line("work", &[], &START_WRITES));
+
+    farm.until_run_is_at("running", "verify").await;
+    farm.inbox_of(0).await;
+    assert!(!notes.exists());
 }
 
 #[tokio::test]
