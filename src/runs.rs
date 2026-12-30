@@ -1454,12 +1454,11 @@ async fn start_from_line(
             return;
         };
         // Before the look, which would take a cut-off worktree for one that holds the work item.
-        let taken_back = take_back_cut_off(&state, run).await;
-        // A triage start would delete it.
-        let taken_back = taken_back.and_then(|not_made| match not_made {
-            Some(folder) => Err(may_hold_work(&folder)),
-            None => Ok(()),
-        });
+        let taken_back = match take_back_cut_off(&state, run).await {
+            // A triage start would delete it.
+            Ok(Some(folder)) => Err(may_hold_work(&folder)),
+            other => other.map(drop),
+        };
         let mut changes = state.changes.subscribe();
         if taken_back.is_err() || !waits_for_a_poll(&state, of) {
             break (given, planting, taken_back);

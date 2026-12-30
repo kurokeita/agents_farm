@@ -11411,8 +11411,7 @@ async fn a_restart_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_of
 #[tokio::test]
 async fn an_un_plant_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_off_start() {
     let farm = killed_in_its_checkout("work").await;
-    let [checkout, _] = farm.make_by_hand("work");
-    std::fs::remove_dir_all(checkout).unwrap();
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
     let [_, notes] = farm.make_by_hand("work");
     // Without a tracker no Plant starts, so the run waits for the un-plant.
     let farm = farm.restarted(json!({}));

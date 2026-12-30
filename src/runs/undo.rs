@@ -107,19 +107,16 @@ pub(super) async fn take_back(
     let not_stored = |e| format!("not saved: {e}");
     if let Some(cut) = begun.cut.take() {
         let made = cut.made(worktree);
-        let Cut {
-            clone_path, branch, ..
-        } = cut;
         // Without a folder, git still has to drop its record.
         if made || !worktree.exists() {
-            remove_worktree(state, &clone_path, worktree).await;
+            remove_worktree(state, &cut.clone_path, worktree).await;
         }
         if made {
             // Git leaves it empty when it refuses the cut.
             let _ = tokio::fs::remove_dir(worktree).await;
         }
-        if let Some(branch) = branch
-            && let Err(e) = git(&clone_path, &["branch", "-D", &branch]).await
+        if let Some(branch) = cut.branch
+            && let Err(e) = git(&cut.clone_path, &["branch", "-D", &branch]).await
         {
             eprintln!("could not delete the new branch {branch}: {e}");
         }
