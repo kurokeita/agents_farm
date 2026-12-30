@@ -347,6 +347,28 @@ const drafted = {
 	},
 };
 
+test("an open Move to menu keeps the focus when its work item changes state", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([ready]) }));
+	await farm.addProject();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const move = page.getByRole("button", { name: "Move to… #7" });
+	await move.press("Enter");
+	const menu = page.getByRole("menu");
+	const human = menu.getByRole("menuitem", { name: "Ready-for-human" });
+	await expect(human).toBeFocused();
+
+	const gh = ghCalls([drafted]);
+	writeFileSync(farm.at("scenario.json"), JSON.stringify({ gh }));
+	await expect(human).toBeHidden();
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: "Publish" })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toBeHidden();
+	await expect(move).toBeFocused();
+});
+
 const group = { model: "opus", effort: null };
 const workSettings = {
 	reviewerCount: 1,

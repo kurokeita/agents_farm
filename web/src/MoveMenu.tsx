@@ -112,18 +112,19 @@ export function MoveMenu({
 								<p className="menu-note">Tracker writes are off.</p>
 							)}
 							{moves.map((action) => (
-								<Menu.Item
-									key={action}
-									className="pixel-option"
-									disabled={!trackerWrites}
-									onClick={() =>
-										confirmOf(action, item, onAzure)
-											? setAsking(action)
-											: onMove(action)
-									}
-								>
-									{LABELS[action]}
-								</Menu.Item>
+								<span key={action} ref={passFocusOn}>
+									<Menu.Item
+										className="pixel-option"
+										disabled={!trackerWrites}
+										onClick={() =>
+											confirmOf(action, item, onAzure)
+												? setAsking(action)
+												: onMove(action)
+										}
+									>
+										{LABELS[action]}
+									</Menu.Item>
+								</span>
 							))}
 						</Menu.Popup>
 					</Menu.Positioner>
