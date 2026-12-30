@@ -10060,6 +10060,34 @@ async fn a_branch_that_a_cut_off_teardown_cannot_delete_stays_and_is_named_once(
 }
 
 #[tokio::test]
+async fn a_cut_off_teardown_leaves_the_branch_to_a_later_run_and_to_a_teardown_script() {
+    for later in ["a run", "a script"] {
+        let mut farm = TriageFarm::drafted(json!({})).await;
+        // It ends before it deletes anything.
+        drop(farm.cut_off_in_its_removal(TriageFarm::clicked).await);
+        let farm = farm.restarted(TriageFarm::held_scenario(json!({})));
+        farm.teardown_notice().await;
+
+        if later == "a run" {
+            farm.work_again().await;
+            std::fs::remove_dir_all(farm.worktree()).unwrap();
+        } else {
+            let clone = farm.clone.path().display();
+            let remove = format!("git -C '{clone}' worktree remove \"$PWD\"");
+            assert_eq!(farm.save_settings(teardown_script(&remove)).await.0, 200);
+            farm.clicked().await;
+            wait_for(|| !farm.worktree().exists()).await;
+        }
+
+        farm.polled(&facts(&[], &["kurokeita"])).await;
+        assert!(farm.has_branch(BRANCH), "{later}");
+        let snapshot = snapshot_until(&farm.host, |_| true).await;
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        assert!(inbox.all(|n| n["reason"] != "branch left"), "{snapshot}");
+    }
+}
+
+#[tokio::test]
 async fn a_branch_stays_when_the_dev_deletes_the_worktree_of_a_teardown_that_failed() {
     let farm = TriageFarm::drafted(json!({})).await;
     farm.before_each_removal("exit 1");

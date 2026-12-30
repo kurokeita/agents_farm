@@ -561,6 +561,8 @@ async fn tear_down(state: &Arc<AppState>, run: Run, own: Option<OwnChore>, asked
     let run = &Arc::new(run);
     poll::refresh(state, run.project.id);
     let (problem, halts) = if let Some(own) = own {
+        // It decides for itself what goes, also after a plain one that was cut off.
+        state.mark_removal(run.id, SETTLED);
         let (outcome, halts) = run_chore(state, run, own).await;
         let problem = match outcome.status {
             Status::Done => format!(
