@@ -52,8 +52,8 @@ pub fn create(db: &Connection) -> rusqlite::Result<()> {
     }
     // After the move, or a factory from before this table would get a new id and lose its worktrees.
     let make_id = "INSERT OR IGNORE INTO settings (key, value)
-        VALUES ('host.factory_id', json_quote(lower(hex(randomblob(4)))))";
-    db.execute(make_id, []).map(drop)
+        VALUES (?1, json_quote(lower(hex(randomblob(4)))))";
+    db.execute(make_id, [FACTORY_ID]).map(drop)
 }
 
 /// `None` for a missing key, and for a value that is not a `T`.
