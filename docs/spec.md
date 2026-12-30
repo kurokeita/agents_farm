@@ -641,6 +641,11 @@ Several projects can read one tracker, each for its own repo. A hold keeps two o
 
 - Each project goes by its own last poll. A run start and a move read the work item again first, so they refuse one whose pull request no poll has seen yet. For a waiting Plant that ends in a "not started" Notice. A refused move also takes the work item off the farm at once, and a refused run start leaves it there until the next poll.
 - A project lists a work item when its last good poll had it. Until the first good poll after a start, or after a new Tracker URL or scope, the factory takes it that the project lists every work item. No unasked teardown starts on that guess. See Teardown.
+- No run start and no move goes by that guess either, when a linked pull request can still count after that poll and the work item could be planted, started or moved without it. An open one can still take the work item out for review. A closed or merged one changes nothing, unless it is what holds the work item for the other project.
+  - A click on Plant, Start work, Send back or a triage tag move is refused at once: "#41 waits for the first good poll of Web: until then nobody knows whether a linked pull request counts for this project". It gets no place in the waiting line and writes nothing. A work item that is hidden on the guess keeps the refusal of a held one.
+  - A waiting Plant keeps waiting and holds no farmhand. After that poll it gets in line again and starts, or ends with a "not started" Notice that gives the reason. The dev can un-plant it at any time. When only the read just before its start brings the pull request, as also after a new scope of its own project, it ends with a Notice at once, as above.
+  - Like the wait of a teardown, this one has no time limit. The other project needs a good poll, or has to be removed.
+  - Fix, Publish and Un-publish do not wait: they are for a work item that is out for review by a pull request that counts in any case.
 - So with two area paths on one Tracker URL, a work item of one area with a pull request in the other project's repo is hidden after a start until the other project's first good poll. It can come back on another plot.
 - An Azure DevOps project that does not know the id of its own repo yet hides no work item because of a pull request. See Trackers.
 - While that id stays unknown because `az repos show` keeps failing, the factory keeps working and refuses no run start, Publish or Un-publish for that reason. Until the id is known, the pull requests of that project's repo count in every project on the Tracker URL that lists the work item. So another project can publish them, or start a run on a work item that the project holds only by a pull request, and a merge of one of them counts for that other project's teardown.
@@ -1444,7 +1449,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - The farmhand limit is a whole number from 1 to 24 and starts at 12. An override sets another highest number. See Backend.
 - A new limit applies at once. A higher one starts the requests that wait.
 - A lower limit interrupts nobody. No agent starts until fewer than the new limit run, and that includes the next stage of a run that is at work.
-- When a farmhand frees up, the oldest request starts first, across every farm.
+- When a farmhand frees up, the oldest request starts first, across every farm. A Plant that waits for the first good poll of another project lets the others go ahead. See Holding.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
 - Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
@@ -1545,7 +1550,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - **A run that the dev had paused,** and whose Stop the restart cut off: it stays paused, takes Resume and gets no Notice.
 - **A Question that was open:** its inbox entry is closed as lost and the run comes up paused. Retry stage resumes that agent's session, as above.
 - **Setup that was in flight:** the app may have died with it. The run comes up paused, and Retry stage reruns setup.
-- **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A run that had already started takes its place at once. A waiting Plant does so after a good poll of its project, since a start before the network is up would fail and end it. The Plants keep their order: they wait until each project that has one was polled once, and only those of a project whose poll failed come later. The dev can un-plant all that time.
+- **The waiting line:** its entries start as farmhands free up, in the same order, because the dev already asked for each of them. Runs that were in flight are paused first. A run that had already started takes its place at once. A waiting Plant does so after a good poll of its project, since a start before the network is up would fail and end it. The Plants keep their order: they wait until each project that has one was polled once, and only those of a project whose poll failed, or that wait for the first good poll of another project, come later. The dev can un-plant all that time.
 - **A Plant that was cut off in the middle of its start,** whether it had to wait for a farmhand or got one at once: the host stores every Plant as waiting before its first write, so the restart finds it in the waiting line. When its turn comes, the host first takes back what that start left, and then starts it afresh. It takes back the worktree, the branch if the start made it, the claim, the removed ready tags and the Azure DevOps state, on the tracker that the run was planted on. Before that it kills a `git worktree add` of that start that outlived the factory, since that git still writes into the folder and can delete the one of the new start. It does the same to a `git worktree remove` that outlived the factory, since that git deletes the folder of the new start, and git's record of it too. It knows that git by the full path of the worktree, so a git for the same folder name in another clone stays alive. While one lives whose path the host cannot match, the host counts as unable to see whether that git is alive, since `ps` can escape a path. Git can forget a worktree that it has not deleted in full. The host deletes what is left of that folder only when it could see that no such git is alive. When it cannot see that, or cannot end that git, it goes on with the take-back all the same. The folder can then stay, and a start that cannot use or remove it ends in the "not started" Notice. A triage start deletes an old folder at its own path only after the same look. Two limits stay. The host does not recognize a `git` in a path with a space, so it takes it that none is alive. The same holds for a child of that git that lives on alone, since its command does not name the worktree. An un-plant takes back the same. When the tracker refuses, the "not started" Notice says so, and an un-plant answers with the error and leaves the run waiting.
 - **A limit of that:** a `gh` or `az` call can outlive a factory that was killed. When its write reaches the tracker only after the host took the start back, that write stays.
 - **A clone path that changed since the cut-off start:** the host takes the worktree and the branch back in the clone where the start made them, since a branch of that name in another clone can hold work. When the dev moved that clone, both stay in it. A new working run then refuses to start and names the folder, and the dev removes it by hand.
@@ -1986,6 +1991,19 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would find the released factory's data folder in use and end, or, with the released factory down, take over its runs.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
+
+### Pages of other sites
+
+A page of another site that is open in the dev's browser can reach `localhost` too. The backend keeps it out with three rules:
+
+- **The `Host` header.** The backend answers only requests whose `Host` header names `localhost` or `127.0.0.1`. Any other name gets 403, so a site that points its own name at this machine gets nothing.
+- **The origin check.** It covers every `/api` request, any method, the event stream included. A page load is not checked, so a link from another site still opens the farm.
+  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes. Any other value, `same-site` included, gets 403.
+  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
+  - A request with neither header passes. That is `curl` or a script, and a local process can do anything already.
+- **No framing and no CORS.** Every response carries `Content-Security-Policy: frame-ancestors 'none'`, a 403 included. The backend never sends an `Access-Control-*` header, so a preflight fails.
+
+Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
 
 ### Single-binary release
 

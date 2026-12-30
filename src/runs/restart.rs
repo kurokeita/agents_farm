@@ -11,7 +11,7 @@ use crate::settings;
 use super::rework::Rework;
 use super::{
     Run, Start, finish, first_turns, go_on_from_line, next_stage, reported, stage_in,
-    stage_outcome, start_from_line, teardown,
+    stage_outcome, start_from_line, teardown, waits_for_a_poll,
 };
 use crate::farmhands::{Farmhand, Request};
 use crate::inbox::INTERRUPTED;
@@ -234,7 +234,7 @@ fn start_line(state: &Arc<AppState>) {
     tokio::spawn(queue_plants(state.clone(), plants));
 }
 
-fn ask_for_farmhand(
+pub(super) fn ask_for_farmhand(
     state: &Arc<AppState>,
     run: i64,
     of: (i64, i64),
@@ -262,7 +262,9 @@ async fn queue_plants(state: Arc<AppState>, mut plants: Vec<WaitingPlant>) {
     }
     while !plants.is_empty() {
         // A project that is not polled gets a start that says why.
-        let is_ready = |p: &WaitingPlant| matches!(status(p), None | Some(poll::Status::Ok));
+        let is_ready = |p: &WaitingPlant| {
+            matches!(status(p), None | Some(poll::Status::Ok)) && !waits_for_a_poll(&state, p.of)
+        };
         let (ready, others) = plants.into_iter().partition(is_ready);
         plants = others;
         for WaitingPlant {
