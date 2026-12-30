@@ -1992,6 +1992,19 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would find the released factory's data folder in use and end, or, with the released factory down, take over its runs.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
 
+### Pages of other sites
+
+A page of another site that is open in the dev's browser can reach `localhost` too. The backend keeps it out with three rules:
+
+- **The `Host` header.** The backend answers only requests whose `Host` header names `localhost` or `127.0.0.1`. Any other name gets 403, so a site that points its own name at this machine gets nothing.
+- **The origin check.** It covers every `/api` request, any method, the event stream included. A page load is not checked, so a link from another site still opens the farm.
+  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes. Any other value, `same-site` included, gets 403.
+  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
+  - A request with neither header passes. That is `curl` or a script, and a local process can do anything already.
+- **No framing and no CORS.** Every response carries `Content-Security-Policy: frame-ancestors 'none'`, a 403 included. The backend never sends an `Access-Control-*` header, so a preflight fails.
+
+Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
+
 ### Single-binary release
 
 - The release is one binary with the frontend bundle embedded in it.
