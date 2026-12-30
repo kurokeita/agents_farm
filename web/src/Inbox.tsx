@@ -212,17 +212,12 @@ export function InboxEntries({
 
 /** A narrow window takes the pinned inbox away: its focus goes to the open pane, or to the Inbox button. */
 const passFocusBack = (inbox: HTMLElement | null) => () => {
+	if (!inbox?.contains(document.activeElement)) return;
 	const pane = document.querySelector<HTMLElement>(".pane:not(.inbox)");
 	const button = document.querySelector<HTMLElement>(
 		".toolbar [aria-expanded]",
 	);
-	const pass = () => (pane ?? button)?.focus();
-	if (inbox?.contains(document.activeElement)) pass();
-	// A confirm that an entry opened goes with the inbox, but only after this.
-	else if (document.activeElement?.closest(".dialog"))
-		queueMicrotask(() => {
-			if (document.activeElement === document.body) pass();
-		});
+	(pane ?? button)?.focus();
 };
 
 /** Base UI takes the Tab stops of a closed dialog out when the focus leaves it. This puts them back. */
@@ -279,7 +274,7 @@ export function InboxPanel({
 					keepMounted={beside}
 				>
 					{!beside && <Dialog.Backdrop className="pane-backdrop" />}
-					{/* One popup for both, so what is in it outlives a move with its focus. */}
+					{/* One popup for both, so the focus in it outlives the move beside the farm. */}
 					<Dialog.Popup
 						className="pane inbox"
 						initialFocus={() =>
