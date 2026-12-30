@@ -129,7 +129,7 @@ impl PollResult {
             let tearing_down = torn_down.contains(number);
             let is_held_back = self.held_back.contains(number)
                 && !tearing_down
-                && !state.unfinished_runs(id).contains_key(number);
+                && state.can_tear_down_unasked(id, *number);
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),

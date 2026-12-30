@@ -14600,9 +14600,18 @@ async fn no_teardown_waits_for_another_project_once_one_failed_on_the_devs_click
     };
     assert_eq!(awaited().await, json!(["Web"]));
 
+    // Its own polls fail too, so nothing looks at the work item again after the click.
+    farm.host.script(&json!({}));
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
     assert_eq!(farm.tear_down().await.0, 200);
-    let inbox = farm.inbox_of(2).await;
-    assert!(inbox.iter().any(|n| n["reason"] == "teardown due"));
+    let snapshot = snapshot_until(&farm.host, |s| {
+        let mut inbox = s["inbox"].as_array().unwrap().iter();
+        let worktree = &s["farm"]["polls"]["1"]["worktrees"][TRIAGED.to_string()];
+        inbox.any(|n| n["reason"] == "teardown due") && worktree["tearingDown"] == false
+    })
+    .await;
+    let worktree = &snapshot["farm"]["polls"]["1"]["worktrees"][TRIAGED.to_string()];
+    assert_eq!(worktree["waitsFor"], Value::Null);
 
     assert_eq!(awaited().await, Value::Null);
 }
