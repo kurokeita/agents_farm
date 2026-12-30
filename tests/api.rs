@@ -11092,8 +11092,18 @@ async fn a_waiting_plant_cut_off_in_its_checkout_starts_after_the_restart() {
     }
 }
 
-/// With a file in the folder of the cut-off start. As a git that is killed while it deletes: it drops
-/// the record first.
+/// Leaves a file in the folder of the cut-off start, and drops git's record of that worktree.
+fn forget_the_worktree(farm: &TriageFarm, command: &str) -> std::path::PathBuf {
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let worktree = worktree_in(farm.clone.path(), farm.data.path(), command, &item);
+    let left = worktree.join("left");
+    std::fs::write(&left, "").unwrap();
+    std::fs::remove_dir_all(farm.clone.path().join(".git/worktrees")).unwrap();
+    assert_eq!(farm.worktrees(), 0);
+    left
+}
+
+/// As a git that is killed while it deletes: it drops the record first.
 async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
     let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, "exec sleep 60").await;
     let gits = Sleepers(pids);
@@ -11102,13 +11112,31 @@ async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
         let _ = Command::new("kill").args(kill).status();
     }
     wait_for(|| !gits.0.iter().any(is_alive)).await;
-    let item = format!("kurokeita_agents_farm-{TRIAGED}");
-    let worktree = worktree_in(farm.clone.path(), farm.data.path(), command, &item);
-    let left = worktree.join("left");
-    std::fs::write(&left, "").unwrap();
-    std::fs::remove_dir_all(farm.clone.path().join(".git/worktrees")).unwrap();
-    assert_eq!(farm.worktrees(), 0);
+    let left = forget_the_worktree(&farm, command);
     (farm, left)
+}
+
+#[tokio::test]
+async fn a_cut_off_checkout_stays_when_ps_shows_its_git_with_another_path() {
+    for (command, why) in [
+        ("work", "not a git worktree"),
+        ("triage", "could not remove the old worktree"),
+    ] {
+        let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, "exec sleep 60").await;
+        let gits = Sleepers(pids);
+        let left = forget_the_worktree(&farm, command);
+        // No Plant starts before a good poll, so `ps` is replaced in time.
+        let farm = farm.restarted(json!({}));
+        let escapes = r"s#/\.claude/#/\\040.claude/#";
+        let script = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nps \"$@\" | sed '{escapes}'\n");
+        farm.host.replace("ps", &script);
+        farm.host.script(&in_line(command, &[], &START_WRITES));
+
+        farm.until_not_started(why).await;
+
+        assert!(left.exists());
+        assert!(gits.0.iter().all(is_alive));
+    }
 }
 
 #[tokio::test]

@@ -77,10 +77,12 @@ pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool 
 }
 
 async fn no_git_cuts(worktree: &Path) -> bool {
-    let folder = format!(" {} ", worktree.display());
-    let cuts_it = |command: &str| {
+    let path = format!(" {} ", worktree.display());
+    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("/{name} ");
+    let cuts_the_name = |command: &str| {
         let program = command.split(' ').next().unwrap_or_default();
-        program.ends_with("git") && command.contains(" worktree add ") && command.contains(&folder)
+        program.ends_with("git") && command.contains(" worktree add ") && command.contains(&name)
     };
     loop {
         // Without UTF-8 `ps` escapes a path that is not plain ASCII.
@@ -89,10 +91,13 @@ async fn no_git_cuts(worktree: &Path) -> bool {
         let Ok(table) = run_command("env", &list).await else {
             return false;
         };
-        let mut processes = table.lines().filter_map(|l| l.trim().split_once(' '));
-        let git = processes.find(|(_, command)| cuts_it(command.trim_start()));
-        let Some(pid) = git.and_then(|(pid, _)| pid.parse().ok()) else {
-            return true;
+        let processes = table.lines().filter_map(|l| l.trim().split_once(' '));
+        let gits = processes.filter(|(_, command)| cuts_the_name(command.trim_start()));
+        let gits: Vec<_> = gits.collect();
+        let ours = gits.iter().find(|(_, command)| command.contains(&path));
+        let Some(pid) = ours.and_then(|(pid, _)| pid.parse().ok()) else {
+            // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
+            return gits.is_empty();
         };
         kill_tree(pid, &start_time(pid).await).await;
         sleep(Duration::from_millis(50)).await;
@@ -164,9 +169,12 @@ mod tests {
         let theirs = folder.path().join("other/work-1-1-acme-41");
         let (mut our_git, mut their_git) = (cuts(&ours), cuts(&theirs));
 
-        assert!(no_git_cuts(&ours).await);
+        assert!(!no_git_cuts(&ours).await, "theirs can be ours to `ps`");
 
         assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
         assert!(their_git.try_wait().unwrap().is_none());
+
+        their_git.kill().await.unwrap();
+        assert!(no_git_cuts(&ours).await);
     }
 }
