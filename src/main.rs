@@ -185,7 +185,7 @@ async fn local_names_only(request: Request, next: Next) -> Response {
 }
 
 /// A page of another site can send calls to this machine too. The browser says where a call comes from,
-/// in headers that no page can set. A call with neither header comes from no page.
+/// in headers that no page can set. `curl` and scripts send neither.
 async fn own_page_only(request: Request, next: Next) -> Response {
     let headers = request.headers();
     let from_own_page = match (headers.get("sec-fetch-site"), headers.get(header::ORIGIN)) {
