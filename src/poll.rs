@@ -303,6 +303,16 @@ pub fn hold_back(state: &AppState, id: i64, held_back: BTreeMap<i64, BTreeSet<St
     }
 }
 
+/// At once, since the look can go on for long and its teardown can end before that.
+pub fn let_go(state: &AppState, id: i64, number: i64) {
+    let mut polls = state.polls.lock().unwrap();
+    if let Some(poll) = polls.get_mut(&id)
+        && poll.held_back.remove(&number).is_some()
+    {
+        let _ = state.changes.send(());
+    }
+}
+
 /// `None` for a project that is not polled.
 pub fn status(state: &AppState, id: i64) -> Option<Status> {
     state.polls.lock().unwrap().get(&id).map(|p| p.status)

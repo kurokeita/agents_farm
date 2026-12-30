@@ -386,6 +386,7 @@ pub async fn look_after(state: &Arc<AppState>, id: i64) {
                     held_back.insert(number, merged);
                     continue;
                 }
+                poll::let_go(state, id, number);
                 // With the left-out ones, which are no new merge when they count later.
                 merged.extend(item.closed_pull_requests().map(|pr| pr.handle.clone()));
                 let merge = json!(merged).to_string();
