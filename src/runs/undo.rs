@@ -77,15 +77,16 @@ pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool 
 }
 
 async fn no_git_cuts(worktree: &Path) -> bool {
-    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
-    let folder = format!("/{name} ");
+    let folder = format!(" {} ", worktree.display());
     let cuts_it = |command: &str| {
         let program = command.split(' ').next().unwrap_or_default();
         program.ends_with("git") && command.contains(" worktree add ") && command.contains(&folder)
     };
     loop {
-        let list = ["-A", "-ww", "-o", "pid=", "-o", "args="];
-        let Ok(table) = run_command("ps", &list).await else {
+        // Without UTF-8 `ps` escapes a path that is not plain ASCII.
+        let utf8 = "LC_ALL=C.UTF-8";
+        let list = [utf8, "ps", "-A", "-ww", "-o", "pid=", "-o", "args="];
+        let Ok(table) = run_command("env", &list).await else {
             return false;
         };
         let mut processes = table.lines().filter_map(|l| l.trim().split_once(' '));
@@ -131,4 +132,41 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     take_back(state, run, &tracker, number, &worktree, begun).await?;
     poll::reread(state, project, &tracker, number).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    use tokio::process::{Child, Command};
+
+    use super::*;
+
+    /// Named as a `git worktree add`, and waits for good.
+    fn cuts(worktree: &Path) -> Child {
+        Command::new("sh")
+            .arg0("git")
+            .args(["-c", "read _", "worktree", "add", "--detach"])
+            .arg(worktree)
+            .arg("HEAD")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_git_that_cuts_the_same_folder_name_in_another_clone_stays_alive() {
+        let folder = tempfile::tempdir().unwrap();
+        let ours = folder.path().join("my cloné/work-1-1-acme-41");
+        let theirs = folder.path().join("other/work-1-1-acme-41");
+        let (mut our_git, mut their_git) = (cuts(&ours), cuts(&theirs));
+
+        assert!(no_git_cuts(&ours).await);
+
+        assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
+        assert!(their_git.try_wait().unwrap().is_none());
+    }
 }
