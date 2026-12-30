@@ -14796,6 +14796,12 @@ async fn no_teardown_waits_for_another_project_once_one_failed_on_the_devs_click
     assert_eq!(worktree["waitsFor"], Value::Null);
 
     assert_eq!(awaited().await, Value::Null);
+    // The merge was read by now, but it is not what this Notice is about.
+    let snapshot = snapshot_until(&farm.host, |_| true).await;
+    let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+    let notice = inbox.find(|n| n["reason"] == "teardown due").unwrap();
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("The teardown failed."), "{body}");
 }
 
 #[tokio::test]
@@ -15714,6 +15720,79 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
         } else {
             wait_for(|| !worktree.exists()).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_notice_from_a_failed_read_of_a_merge_goes_away_once_the_waiting_teardown_reads_it() {
+    for (state, stopped_by, says) in [
+        ("Done", None, "not seen every pull request"),
+        ("Committed", Some("It was Done."), "open again"),
+    ] {
+        let push = format!("git push -q -u origin {SEED_BRANCH}");
+        let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
+        let started = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
+        let runs = AzureRuns::start(started).await;
+        assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+        runs.until_run_is("finished").await;
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
+        db.execute("UPDATE runs SET stopped_by = ?1", [stopped_by])
+            .unwrap();
+        // The poll of Web fails, so the teardown waits for it.
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
+        let body = azure_body(web.path(), &body);
+        let host = &runs.farm.host;
+        let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        // Its own two are merged, and the last one is in Web. The read of any not in `readable` fails.
+        let show = |title: &str, readable: &[i64]| {
+            let mut seed = azure_seed(state, "", "me");
+            seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
+            let shows = readable.iter().map(|id| {
+                let shown = json!({"pullRequestId": id, "status": "completed",
+                    "isDraft": false, "lastMergeSourceCommit": {"commitId": head}});
+                let show = ["repos", "pr", "show", "--id", &id.to_string()];
+                az_call(&show, Value::Null, &shown)
+            });
+            let shows: Vec<_> = shows.collect();
+            host.script(&azure_linked_to(
+                seed,
+                &[(2, None), (2, None), (3, None)],
+                &shows,
+            ));
+        };
+        let due = |s: &Value| {
+            let mut inbox = s["inbox"].as_array().unwrap().iter();
+            inbox.find(|n| n["reason"] == "teardown due").cloned()
+        };
+
+        show("one fails", &[1]);
+        let notice = due(&snapshot_until(host, |s| due(s).is_some()).await).unwrap();
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains(says), "{body}");
+
+        // The second title comes a poll later, so the host is through with the first poll.
+        for title in ["the other one fails", "it fails again"] {
+            show(title, &[2]);
+            let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
+            poll_until(host, is_shown).await;
+        }
+        let snapshot = snapshot_until(host, |_| true).await;
+        assert_eq!(
+            due(&snapshot).map(|n| n["id"].clone()),
+            Some(notice["id"].clone())
+        );
+
+        show("both are read", &[1, 2]);
+        let waits =
+            |s: &Value| s["farm"]["polls"]["1"]["worktrees"]["1"]["waitsFor"] == json!(["Web"]);
+        let snapshot = snapshot_until(host, waits).await;
+        assert_eq!(due(&snapshot), None, "{state}");
+        assert!(worktree.exists());
     }
 }
 
