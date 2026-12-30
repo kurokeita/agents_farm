@@ -395,7 +395,7 @@ test("the Inbox button gets the focus when a narrow window takes the pinned inbo
 	await page.setViewportSize({ width: 719, height: 740 });
 	await expect(confirm).toBeHidden();
 	await expect(inbox).toBeHidden();
-	// Base UI returns the focus of a closed dialog in the next frame.
+	// Base UI returns the focus just after the dialog is gone.
 	await page.evaluate(() => new Promise(requestAnimationFrame));
 	await expect(toolbarButton(page, "Inbox (1)")).toBeFocused();
 });
