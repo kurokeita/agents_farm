@@ -369,9 +369,7 @@ impl AppState {
         let holds = self.holds(&polls);
         holds.check(of.0, number)?;
         // Here too, so that a click with no free farmhand gets no place in the line.
-        if let Some(item) = polls.get(&of.0).and_then(|p| p.listed(number)) {
-            holds.check_guess(of.0, item)?;
-        }
+        poll::check_guess(&polls, &holds, of)?;
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(of.0, *p);
         if self.moving.lock().unwrap().keys().any(is_same) {
             let message = format!("#{number} is being moved");
@@ -1409,11 +1407,9 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
     Ok(project)
 }
 
-/// By the last good poll of its project. See `Holds::check_guess`.
-fn waits_for_a_poll(state: &AppState, (project, number): (i64, i64)) -> bool {
+fn waits_for_a_poll(state: &AppState, of: (i64, i64)) -> bool {
     let polls = state.polls.lock().unwrap();
-    let item = polls.get(&project).and_then(|poll| poll.listed(number));
-    item.is_some_and(|item| state.holds(&polls).check_guess(project, item).is_err())
+    poll::check_guess(&polls, &state.holds(&polls), of).is_err()
 }
 
 /// `tracker_url` is the project's at the time of the Plant.

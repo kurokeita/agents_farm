@@ -15414,6 +15414,11 @@ async fn a_start_and_a_send_back_are_refused_until_the_project_of_an_open_pull_r
     assert_eq!(poll["runs"][TRIAGED.to_string()], Value::Null, "{poll}");
     assert_eq!(farm.gh_writes(), [""; 0]);
 
+    // Its own polls fail too, so an answer that needs the tracker would be another error.
+    farm.host.script(&json!({}));
+    poll_until(&farm.host, |p| p["status"] == "failed").await;
+    refused(farm.move_to("send-back").await);
+
     let gh = scenario["gh"].as_array_mut().unwrap();
     let in_capitals = gh.iter().map(|call| {
         let args = call["args"].to_string();

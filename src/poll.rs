@@ -471,6 +471,16 @@ pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
     Some(holds.own(id, item.clone()))
 }
 
+/// `Holds::check_guess`, by the last good poll of the project.
+pub fn check_guess(
+    polls: &BTreeMap<i64, PollResult>,
+    holds: &Holds,
+    (id, number): (i64, i64),
+) -> Result<(), Failure> {
+    let item = polls.get(&id).and_then(|poll| poll.listed(number));
+    item.map_or(Ok(()), |item| holds.check_guess(id, item))
+}
+
 pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {
     let found = state.tracker(id).zip(last_read(state, id, number));
     let message = || format!("#{number} is not on the board");

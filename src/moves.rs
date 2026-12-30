@@ -57,6 +57,7 @@ impl AppState {
             return Err(refuse(StatusCode::CONFLICT, message));
         }
         holds.check(project_id, number)?;
+        poll::check_guess(&polls, &holds, key)?;
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(project_id, *p);
         if moving.keys().any(is_same) {
             let message = format!("#{number} is being moved already");
