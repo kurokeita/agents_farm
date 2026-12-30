@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
 	type Farm,
 	ghCalls,
@@ -483,6 +483,49 @@ test("a work item leaves the other project on its tracker until its worktree is 
 	await expect(
 		web.getByRole("button", { name: "Plant and start work #7" }),
 	).toBeVisible();
+});
+
+test("a project's name of one long word wraps on a phone wherever it shows", async ({
+	page,
+}) => {
+	const access = "repo view acme/web --json nameWithOwner";
+	farm = await startFarm(() => ({
+		gh: [...ghCalls([issue]), { args: access.split(" "), stdout: "{}" }],
+		claude: triage,
+	}));
+	const name = "acmewidgets".repeat(8);
+	await farm.addProject({ name });
+	await farm.addWebProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	const fits = async (at: Locator) => {
+		await expect(at).toContainText(name);
+		for (const box of [page.locator("html"), at]) {
+			const hidden = await box.evaluate((e) => e.scrollWidth - e.clientWidth);
+			expect(hidden, `${box}`).toBe(0);
+		}
+	};
+	await page.goto(`${farm.host.base}/projects/1`);
+	await fits(page.getByRole("tab", { name }));
+	await page.getByRole("button", { name: "Edit project" }).click();
+	await page.getByRole("button", { name: "Remove project" }).click();
+	await fits(page.getByRole("dialog", { name: `Remove ${name}?` }));
+
+	await page.goto(`${farm.host.base}/projects/2`);
+	await toolbarButton(page, "Seed bag · 1").click();
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	expect(await farm.post("/1/work-items/7/triage", workSettings)).toBe(200);
+	await page.getByRole("button", { name: "Start run" }).click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await fits(bag.getByRole("alert"));
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeHidden();
+	await fits(page.getByRole("main").getByRole("alert"));
+
+	await toolbarButton(page, "Inbox (1)").click();
+	const inbox = page.getByRole("dialog", { name: "Inbox" });
+	await fits(inbox);
+	await inbox.getByRole("button", { name: "Open #7" }).click();
+	await fits(page.getByRole("dialog", { name: "Add a farewell" }));
 });
 
 test("the dev starts work on a ready work item and finds its draft pull request", async ({

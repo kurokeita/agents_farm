@@ -121,11 +121,11 @@ export async function startFarm(
 		inClone,
 		async addProject(settings = {}) {
 			const project = {
-				...settings,
 				name: "Widgets",
 				tracker: "github",
 				trackerUrl,
 				clonePath: at("clone"),
+				...settings,
 			};
 			expect(await post("", project)).toBe(200);
 			// The project needs a github.com origin when it is saved, and git a local one from here on.

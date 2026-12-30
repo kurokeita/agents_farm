@@ -73,6 +73,13 @@ a {
 	transform: translateX(-50%);
 }
 
+/* A project's name can be one long word. */
+.tab,
+.banner,
+.pane > small {
+	overflow-wrap: anywhere;
+}
+
 .pixel-button {
 	padding: 8px 10px;
 	font-family: var(--title-font);
@@ -112,6 +119,10 @@ a {
 
 .pixel-button.bad {
 	background: var(--warn);
+}
+
+.banner .pixel-button {
+	overflow-wrap: normal;
 }
 
 .top-bar {
