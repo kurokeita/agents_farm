@@ -6,6 +6,8 @@ import {
 	BEDS_PER_ROW,
 	COLUMN_PITCH,
 	fieldAt,
+	marketAt,
+	marketGateAt,
 	PLOTS_PER_ROW,
 	plotAt,
 	restBedAt,
@@ -62,6 +64,7 @@ export type FarmFacts = Farmhands & {
 	plots: (number | null)[];
 	/** By plot, whether its run is paused. No farmhand is there to show it. */
 	paused: boolean[];
+	fromMarket?: number[];
 };
 
 const SPEED = 110;
@@ -122,6 +125,11 @@ function besidePlot(plot: number, rank: number): Place {
 function shedDoor(limit: number): Place {
 	const { x, w } = shedAt(limit);
 	return { x: x + w + 8, y: shedGateAt(limit) + 2 };
+}
+
+function marketDoor(limit: number): Place {
+	const { x, w } = marketAt(limit);
+	return { x: x + w + 8, y: marketGateAt(limit) + 2 };
 }
 
 /** The upright lane that a place opens onto. A farmhand in the row lane is already on its way. */
@@ -306,7 +314,7 @@ function inPlace(scene: Scene, now: number): Scene {
 /** The scene after a snapshot. Without a previous scene, or with reduced motion, nobody walks. */
 export function nextScene(
 	previous: Scene | null,
-	{ project, plots, paused, limit, busy }: FarmFacts,
+	{ project, plots, paused, limit, busy, fromMarket = [] }: FarmFacts,
 	now: number,
 	reducedMotion = false,
 ): Scene {
@@ -366,7 +374,9 @@ export function nextScene(
 		while (ranks.includes(rank)) rank++;
 		const from = placeOf(id);
 		const goal = besidePlot(post.plot, rank);
-		const door = shedDoor(limit);
+		const door = fromMarket.includes(post.workItem)
+			? marketDoor(limit)
+			: shedDoor(limit);
 		let legs = [walk(from, goal, limit)];
 		if (planted) {
 			const fetch = walk(from, door, limit);

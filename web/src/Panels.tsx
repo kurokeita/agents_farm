@@ -40,7 +40,7 @@ export const isSeed = (item: WorkItem) =>
 	SEED_GROUPS.some((group) => group.state === item.state);
 
 type OpenItem = (number: number) => void;
-type PanelProps = {
+export type PanelProps = {
 	project: Project | undefined;
 	open: boolean;
 	onClose: () => void;
@@ -52,7 +52,7 @@ type PanelProps = {
 
 const cardId = (number: number | undefined) => `card-${number}`;
 
-function Panel({
+export function Panel({
 	icon,
 	title,
 	close,
@@ -96,7 +96,7 @@ function Panel({
 	);
 }
 
-function Card({
+export function Card({
 	item,
 	icon,
 	note,

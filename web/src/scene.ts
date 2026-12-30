@@ -52,8 +52,15 @@ export function shedAt(limit: number): Rect {
 	return { x: 56, y: pond.y + pond.h + 27, w: 48, h: 36 };
 }
 
+// PROTOTYPE: the Market, a stall under the seed bag's shed.
+export function marketAt(limit: number): Rect {
+	const shed = shedAt(limit);
+	return { x: 52, y: shed.y + shed.h + 32, w: 56, h: 30 };
+}
+
 export const BARN_GATE = BARN.y + BARN.h + 10;
 export const shedGateAt = (limit: number) => shedAt(limit).y + 24;
+export const marketGateAt = (limit: number) => marketAt(limit).y + 20;
 
 export function plotAt(index: number): Rect {
 	return {
@@ -70,8 +77,8 @@ export function plotWithSignAt(index: number): Rect {
 }
 
 export function fieldAt(plotCount: number, limit: number): Rect {
-	const shed = shedAt(limit);
-	// The field reaches down past the shed, so both paths always lead into it.
+	const shed = marketAt(limit);
+	// The field reaches down past the market, so every path always leads into it.
 	const besideShed = shed.y + shed.h - FIELD_Y - FIELD_MARGIN;
 	const rows = Math.max(
 		Math.ceil(besideShed / ROW_PITCH),

@@ -11,9 +11,11 @@ import {
 import { drawFarm } from "./drawFarm";
 import { drawFarmhands } from "./drawFarmhands";
 import { freeFarmhands, nextScene, plotPhases, type Scene } from "./farmhands";
+import { Meters } from "./prototype/Meters";
 import {
 	BARN,
 	isPaused,
+	marketAt,
 	type PlotView,
 	plotViews,
 	plotWithSignAt,
@@ -23,7 +25,6 @@ import {
 	sceneHeight,
 	shedAt,
 } from "./scene";
-import { Meters } from "./prototype/Meters";
 import { type Farmhands, type Poll, useFarm } from "./store";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -49,6 +50,7 @@ export function Farm({
 	farmhands,
 	seedsLabel,
 	warehouseLabel,
+	marketLabel,
 	onOpen,
 	onOpenItem,
 }: {
@@ -58,7 +60,8 @@ export function Farm({
 	farmhands: Farmhands;
 	seedsLabel: string;
 	warehouseLabel: string;
-	onOpen: (panel: "seeds" | "warehouse") => void;
+	marketLabel: string;
+	onOpen: (panel: "seeds" | "warehouse" | "market") => void;
 	onOpenItem: (number: number) => void;
 }) {
 	const { limit } = farmhands;
@@ -99,7 +102,10 @@ export function Farm({
 		const now = still ? 0 : clock();
 		const plots = poll?.plots ?? [];
 		const paused = plots.map((n) => n !== null && isPaused(poll, n));
-		const farm = { ...farmhands, project, plots, paused };
+		const fromMarket = (poll?.workItems ?? [])
+			.filter((w) => w.state === "ready-for-merge" && w.owner !== "mine")
+			.map((w) => w.number);
+		const farm = { ...farmhands, project, plots, paused, fromMarket };
 		scene.current = nextScene(scene.current, farm, now, still);
 		setJoinedPhases(plotPhases(scene.current, now).join());
 		if (still && farmhandCanvas.current) {
@@ -147,6 +153,13 @@ export function Farm({
 				onClick={() => onOpen("seeds")}
 			>
 				<span className="name-sign">{seedsLabel}</span>
+			</Button>
+			<Button
+				className="place"
+				style={placeAt(marketAt(limit))}
+				onClick={() => onOpen("market")}
+			>
+				<span className="name-sign">{marketLabel}</span>
 			</Button>
 			{plots.map((view, i) => {
 				const number = poll?.plots[i];

@@ -16,8 +16,14 @@ import type { OpenEntry } from "./notifications";
 import { isSeed, SeedBag, Warehouse } from "./Panels";
 import { ProjectDialog } from "./ProjectDialog";
 import { variant } from "./prototype/data";
+import { isForMarket, Market } from "./prototype/Market";
 import { Meters, Switcher } from "./prototype/Meters";
-import { PlotList, TabBar } from "./prototype/Phone";
+import {
+	PlotList,
+	ProjectPicker,
+	TabBar,
+	useSwipeToClose,
+} from "./prototype/Phone";
 import { Settings, SettingsSwitcher, useSettings } from "./prototype/Settings";
 import { useRemembered } from "./remembered";
 import {
@@ -32,7 +38,7 @@ import {
 	workItemInPane,
 } from "./store";
 
-type Panel = "seeds" | "warehouse" | "inbox" | "farmhands";
+type Panel = "seeds" | "warehouse" | "market" | "inbox" | "farmhands";
 
 // A double click on an opener ends on the new backdrop. The window hears it before Base UI does.
 window.addEventListener(
@@ -138,6 +144,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 	);
 	const inboxPinned = pinRemembered && !narrow;
 	const phone = narrow ? variant : "now";
+	useSwipeToClose(phone === "sheets");
 	const [pinnedClosed, setPinnedClosed] = useState(false);
 	// Pinned just now, or in a window that has become wide enough, it moves beside the farm.
 	if (inboxPinned && panel === "inbox") {
@@ -186,6 +193,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
 		poll?.workItems ? `${label} · ${belong.length}` : label;
 	const seedsLabel = counted("Seed bag", seeds);
 	const warehouseLabel = counted("Warehouse", done);
+	const underReview = items.filter(
+		(w) => isForMarket(w) && poll?.plots.includes(w.number),
+	);
+	const market = items.filter(
+		(w) => isForMarket(w) && !poll?.plots.includes(w.number),
+	);
+	const marketLabel = counted("Market", market);
 	const workingIn = (project: number) => {
 		const count = farmhands.busy.filter((b) => b.project === project).length;
 		return count > 0 ? ` (${count})` : "";
@@ -217,21 +231,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					))}
 				</div>
 				{phone !== "now" && (
-					<select
-						className="pixel-input proto-project"
-						aria-label="Project"
-						value={active?.id}
-						onChange={(e) => navigate(`/projects/${e.target.value}`)}
-					>
-						{projects.map((p) => (
-							<option key={p.id} value={p.id}>
-								{inbox.some((e) => e.project === p.id && e.workItem === null) &&
-									"! "}
-								{p.name}
-								{workingIn(p.id)}
-							</option>
-						))}
-					</select>
+					<ProjectPicker
+						projects={projects}
+						active={active?.id}
+						label={(id) =>
+							(inbox.some((e) => e.project === id && e.workItem === null)
+								? "! "
+								: "") +
+							projects.find((p) => p.id === id)?.name +
+							workingIn(id)
+						}
+						onPick={(id) => navigate(`/projects/${id}`)}
+					/>
 				)}
 				{active && (
 					<Button
@@ -319,6 +330,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
 							farmhands={farmhands}
 							seedsLabel={seedsLabel}
 							warehouseLabel={warehouseLabel}
+							marketLabel={marketLabel}
 							onOpen={openPanel}
 							onOpenItem={openItem}
 						/>
@@ -336,7 +348,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				{phone === "tabs" && (
 					<TabBar
 						current={
-							shownPanel === null || shownPanel === "warehouse"
+							shownPanel === null ||
+							shownPanel === "warehouse" ||
+							shownPanel === "market"
 								? "farm"
 								: shownPanel
 						}
@@ -374,6 +388,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
 					>
 						<span aria-hidden="true">🏚 </span>
 						{warehouseLabel}
+					</Button>
+					<Button className="pixel-button" onClick={() => openPanel("market")}>
+						<span aria-hidden="true">🧺 </span>
+						{marketLabel}
 					</Button>
 					<Button
 						className="pixel-button"
@@ -413,6 +431,16 @@ export function App({ reconnect }: { reconnect: () => void }) {
 				open={shownPanel === "warehouse"}
 				onClose={() => setPanel(null)}
 				items={done}
+				onOpenItem={openItem}
+			/>
+			<Market
+				key={`market-${active?.id}`}
+				project={active}
+				focusItem={lastOpened}
+				open={shownPanel === "market"}
+				onClose={() => setPanel(null)}
+				items={market}
+				planted={underReview}
 				onOpenItem={openItem}
 			/>
 			{shownPanel === "farmhands" && (

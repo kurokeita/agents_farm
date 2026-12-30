@@ -68,26 +68,41 @@ export function RunSettingsFields(props: {
 	settings: RunDefaults;
 	onChange: (changes: Partial<RunDefaults>) => void;
 	triageOnly?: boolean;
+	reviewOnly?: boolean;
+	prove?: boolean;
+	onProve?: (prove: boolean) => void;
 	noBrowserChecksBecause?: string;
 }) {
-	const { settings, onChange, triageOnly } = props;
+	const { settings, onChange, reviewOnly, prove, onProve } = props;
+	const noBrowser =
+		props.noBrowserChecksBecause ??
+		(reviewOnly && !prove ? "Only Prove uses the browser." : undefined);
+	const triageOnly = props.triageOnly || reviewOnly;
 	return (
 		<>
-			{!triageOnly && (
-				<>
-					<SelectField
-						label="Reviewers"
-						options={REVIEWERS}
-						value={`${settings.reviewerCount}`}
-						onChange={(count) => onChange({ reviewerCount: Number(count) })}
-					/>
-					<Tick
-						label="Browser checks"
-						checked={settings.browserChecks}
-						onChange={(browserChecks) => onChange({ browserChecks })}
-						disabledBecause={props.noBrowserChecksBecause}
-					/>
-				</>
+			{(!triageOnly || reviewOnly) && (
+				<SelectField
+					label="Reviewers"
+					options={reviewOnly ? REVIEWERS.slice(1) : REVIEWERS}
+					value={`${settings.reviewerCount}`}
+					onChange={(count) => onChange({ reviewerCount: Number(count) })}
+				/>
+			)}
+			{reviewOnly && onProve && (
+				<Tick
+					label="Prove"
+					checked={prove ?? false}
+					onChange={onProve}
+					hint="Runs the worktree setup, then runs the change and tries to break it."
+				/>
+			)}
+			{(!triageOnly || reviewOnly) && (
+				<Tick
+					label="Browser checks"
+					checked={settings.browserChecks && !noBrowser}
+					onChange={(browserChecks) => onChange({ browserChecks })}
+					disabledBecause={noBrowser}
+				/>
 			)}
 			<GroupRow
 				name="Judging"

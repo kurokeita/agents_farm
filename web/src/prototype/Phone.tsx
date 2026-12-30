@@ -1,6 +1,7 @@
 // PROTOTYPE, never merge. The parts that only a phone variant has, and the variant switcher.
 import { Button } from "@base-ui/react/button";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { Panel } from "../Panels";
 import { plotViews } from "../scene";
 import { type Poll, useFarm } from "../store";
 import { VARIANTS, type Variant, variant } from "./data";
@@ -96,6 +97,99 @@ export function PlotList({
 }
 
 export type Tab = "farm" | "seeds" | "inbox" | "farmhands";
+
+export function ProjectPicker({
+	projects,
+	active,
+	label,
+	onPick,
+}: {
+	projects: { id: number; name: string }[];
+	active: number | undefined;
+	label: (project: number) => string;
+	onPick: (project: number) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button
+				className="pixel-button proto-project"
+				aria-label="Project"
+				aria-haspopup="dialog"
+				onClick={() => setOpen(true)}
+			>
+				{active === undefined ? "No project" : label(active)} ▾
+			</Button>
+			<Panel
+				icon="🏡"
+				title="Projects"
+				close="Close"
+				className="proto-projects"
+				open={open}
+				onClose={() => setOpen(false)}
+				focusItem={undefined}
+			>
+				{projects.map((p) => (
+					<Button
+						key={p.id}
+						className="pixel-button"
+						aria-current={p.id === active ? "true" : undefined}
+						onClick={() => {
+							setOpen(false);
+							onPick(p.id);
+						}}
+					>
+						{label(p.id)}
+					</Button>
+				))}
+			</Panel>
+		</>
+	);
+}
+
+/** A swipe down from a sheet's top edge closes it. A confirm (`.above-pane`) closes only by its buttons. */
+export function useSwipeToClose(on: boolean) {
+	useEffect(() => {
+		if (!on) return;
+		let sheet: HTMLElement | null = null;
+		let from = 0;
+		const pulled = (event: TouchEvent) =>
+			event.changedTouches[0].clientY - from;
+		const onStart = (event: TouchEvent) => {
+			const hit = (event.target as Element).closest<HTMLElement>(
+				".dialog, .pane",
+			);
+			const y = event.touches[0].clientY;
+			if (!hit || hit.matches(".above-pane") || hit.scrollTop > 0) return;
+			if (y - hit.getBoundingClientRect().top > 44) return;
+			sheet = hit;
+			from = y;
+		};
+		const onMove = (event: TouchEvent) => {
+			if (!sheet) return;
+			// Else the browser takes the pull as its own: a scroll or a refresh.
+			event.preventDefault();
+			sheet.style.translate = `0 ${Math.max(0, pulled(event))}px`;
+		};
+		const onEnd = (event: TouchEvent) => {
+			if (!sheet) return;
+			sheet.style.translate = "";
+			if (pulled(event) > 80)
+				sheet.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+				);
+			sheet = null;
+		};
+		addEventListener("touchstart", onStart);
+		addEventListener("touchmove", onMove, { passive: false });
+		addEventListener("touchend", onEnd);
+		return () => {
+			removeEventListener("touchstart", onStart);
+			removeEventListener("touchmove", onMove);
+			removeEventListener("touchend", onEnd);
+		};
+	}, [on]);
+}
 
 export function TabBar({
 	current,

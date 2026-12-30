@@ -68,7 +68,7 @@ const item = (
 	...changes,
 });
 
-const run = (
+export const run = (
 	id: number,
 	state: Run["state"],
 	stages: Run["stages"],
@@ -93,7 +93,10 @@ const poll: Poll = {
 	reading: false,
 	removalBlockers: [],
 	workItems: [
-		item(31, "Let the farewell rhyme", "new", { owner: "unassigned", assignees: [] }),
+		item(31, "Let the farewell rhyme", "new", {
+			owner: "unassigned",
+			assignees: [],
+		}),
 		item(32, "Say hello in the footer too", "new"),
 		item(33, "Crash when the name is empty", "needs-info"),
 		item(34, "Pick the color of the goodbye banner", "ready-for-human"),
@@ -108,6 +111,18 @@ const poll: Poll = {
 			"A work item whose title goes on and on because somebody pasted the whole error message into it: TypeError: Cannot read properties of undefined (reading 'farewell')",
 			"ready-for-agent",
 		),
+		item(41, "Farewell in the mobile app header", "ready-for-merge", {
+			owner: "other",
+			assignees: ["sam"],
+		}),
+		item(42, "Count the goodbyes of a day", "ready-for-merge", {
+			owner: "other",
+			assignees: ["kim"],
+		}),
+		item(43, "Play a sound with the goodbye", "ready-for-merge", {
+			owner: "unassigned",
+			assignees: [],
+		}),
 		item(7, "Add a farewell", "working", { agentActive: true }),
 		item(12, "Greet returning visitors by name", "triaging", {
 			agentActive: true,
@@ -232,7 +247,14 @@ export const snapshot: Snapshot = {
 		projects: [widgets, gadgets, ...more],
 		polls: {
 			1: poll,
-			2: { ...poll, status: "failed", workItems: [], plots: [], runs: {}, worktrees: {} },
+			2: {
+				...poll,
+				status: "failed",
+				workItems: [],
+				plots: [],
+				runs: {},
+				worktrees: {},
+			},
 			...Object.fromEntries(
 				more.map((p) => [
 					p.id,
@@ -243,8 +265,20 @@ export const snapshot: Snapshot = {
 		farmhands: {
 			limit: 4,
 			busy: [
-				{ farmhand: 1, project: 1, workItem: 7, waitingOnDev: false, planted: false },
-				{ farmhand: 2, project: 1, workItem: 12, waitingOnDev: true, planted: true },
+				{
+					farmhand: 1,
+					project: 1,
+					workItem: 7,
+					waitingOnDev: false,
+					planted: false,
+				},
+				{
+					farmhand: 2,
+					project: 1,
+					workItem: 12,
+					waitingOnDev: true,
+					planted: true,
+				},
 			],
 		},
 	},
@@ -269,15 +303,51 @@ const longOutput = Array.from(
 
 const events: LoggedEvent[] = [
 	{ type: "stage-start" } as const,
-	{ type: "message", role: "factory", text: "You are the implement agent of a factory run.\nWork item #7: Add a farewell." } as const,
-	{ type: "thinking", text: "The footer component renders the greeting. The farewell belongs beside it, behind the same flag." } as const,
-	{ type: "tool-call", id: "a", name: "Bash", input: { command: "cargo test farewell", description: "Run the farewell tests" } } as const,
+	{
+		type: "message",
+		role: "factory",
+		text: "You are the implement agent of a factory run.\nWork item #7: Add a farewell.",
+	} as const,
+	{
+		type: "thinking",
+		text: "The footer component renders the greeting. The farewell belongs beside it, behind the same flag.",
+	} as const,
+	{
+		type: "tool-call",
+		id: "a",
+		name: "Bash",
+		input: {
+			command: "cargo test farewell",
+			description: "Run the farewell tests",
+		},
+	} as const,
 	{ type: "tool-result", id: "a", content: longOutput, error: false } as const,
-	{ type: "message", role: "assistant", text: "The tests pass. I added `farewell()` to src/farewell.ts and call it from the footer. A_very_long_identifier_without_any_break_that_must_still_wrap_on_a_phone_screen_instead_of_scrolling_sideways." } as const,
-	{ type: "message", role: "dev", text: "Keep the old greeting as it is." } as const,
-	{ type: "tool-call", id: "b", name: "Edit", input: { file_path: "src/footer.ts" } } as const,
-	{ type: "tool-result", id: "b", content: "error: old_string not found", error: true } as const,
-	{ type: "text", text: "The footer changed under me, reading it again" } as const,
+	{
+		type: "message",
+		role: "assistant",
+		text: "The tests pass. I added `farewell()` to src/farewell.ts and call it from the footer. A_very_long_identifier_without_any_break_that_must_still_wrap_on_a_phone_screen_instead_of_scrolling_sideways.",
+	} as const,
+	{
+		type: "message",
+		role: "dev",
+		text: "Keep the old greeting as it is.",
+	} as const,
+	{
+		type: "tool-call",
+		id: "b",
+		name: "Edit",
+		input: { file_path: "src/footer.ts" },
+	} as const,
+	{
+		type: "tool-result",
+		id: "b",
+		content: "error: old_string not found",
+		error: true,
+	} as const,
+	{
+		type: "text",
+		text: "The footer changed under me, reading it again",
+	} as const,
 ].map((event, line) => ({ line, event }));
 
 const thread = (id: string, line: number, resolved: boolean) => ({
@@ -311,7 +381,11 @@ const answers: [RegExp, unknown][] = [
 			pullRequests: [
 				{
 					url: "https://github.com/acme/widgets/pull/9",
-					read: [thread("a", 9, false), thread("b", 31, false), thread("c", 2, true)],
+					read: [
+						thread("a", 9, false),
+						thread("b", 31, false),
+						thread("c", 2, true),
+					],
 				},
 			],
 		},
@@ -335,7 +409,14 @@ const answers: [RegExp, unknown][] = [
 			},
 		],
 	],
-	[/\/unsaved$/, { uncommitted: [" M src/farewell.ts"], lost: [], commits: ["a1b2c3d fix: wave once"] }],
+	[
+		/\/unsaved$/,
+		{
+			uncommitted: [" M src/farewell.ts"],
+			lost: [],
+			commits: ["a1b2c3d fix: wave once"],
+		},
+	],
 	[
 		/\/rework$/,
 		{

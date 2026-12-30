@@ -17,11 +17,17 @@ export function StartSettings({
 	settings,
 	onChange,
 	triageOnly,
+	reviewOnly,
+	prove,
+	onProve,
 	project,
 }: {
+	prove?: boolean;
+	onProve?: (prove: boolean) => void;
 	settings: RunSettings;
 	onChange: (changes: Partial<RunSettings>) => void;
 	triageOnly?: boolean;
+	reviewOnly?: boolean;
 	project: Project;
 }) {
 	const allBusy = useFarm((s) => freeFarmhands(s.farm.farmhands).length === 0);
@@ -34,6 +40,9 @@ export function StartSettings({
 				settings={settings}
 				onChange={onChange}
 				triageOnly={triageOnly}
+				reviewOnly={reviewOnly}
+				prove={prove}
+				onProve={onProve}
 				noBrowserChecksBecause={
 					project.browserSkill === null
 						? "This project has no browser skill."

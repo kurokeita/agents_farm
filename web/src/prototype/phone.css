@@ -222,6 +222,25 @@
 			text-overflow: ellipsis;
 		}
 
+		.proto-project {
+			overflow: hidden;
+			text-align: left;
+			white-space: nowrap;
+		}
+
+		.proto-projects .pixel-button {
+			display: block;
+			width: 100%;
+			min-height: 44px;
+			margin-bottom: 6px;
+			text-align: left;
+		}
+
+		.proto-projects [aria-current] {
+			background: var(--ink);
+			color: var(--paper, #fff);
+		}
+
 		.top-bar [aria-label$="project"]:not([aria-label="Refresh project"]) {
 			display: none;
 		}

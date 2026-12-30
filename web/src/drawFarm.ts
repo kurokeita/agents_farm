@@ -3,6 +3,8 @@ import {
 	BARN,
 	BARN_GATE,
 	fieldAt,
+	marketAt,
+	marketGateAt,
 	type PlotView,
 	plotAt,
 	pondAt,
@@ -201,6 +203,27 @@ function drawShed(g: Pen, { x, y, w, h }: Rect) {
 	box(g, middle - 2, y + h - 12, 4, 2, "#8a6a3f");
 }
 
+// PROTOTYPE: the Market's stall, a counter with crates under a striped awning.
+function drawStall(g: Pen, { x, y, w, h }: Rect) {
+	oval(g, x + w / 2 + 2, y + h, w / 2 + 3, 3, SHADOW);
+	box(g, x + 1, y + 8, 2, h - 8, POST);
+	box(g, x + w - 3, y + 8, 2, h - 8, POST);
+	for (let left = -2; left < w + 2; left += 6) {
+		const color = (left + 2) % 12 ? "#f2ead8" : "#c0473a";
+		box(g, x + left, y, Math.min(6, w + 2 - left), 9, color);
+	}
+	box(g, x - 2, y + 9, w + 4, 1, "#7a2c24");
+	box(g, x, y + h - 12, w, 12, POST);
+	planks(g, { x: x + 1, y: y + h - 11, w: w - 2, h: 10 }, [
+		"#a5683c",
+		"#8f5a34",
+	]);
+	["#d9534f", "#e8b93c", "#6fae3d", "#e07b39"].forEach((crop, i) => {
+		box(g, x + 5 + i * 12, y + h - 16, 9, 4, "#7a5a1a");
+		box(g, x + 6 + i * 12, y + h - 18, 7, 2, crop);
+	});
+}
+
 function drawFence(g: Pen, { x, y, w, h }: Rect, gates: number[] = []) {
 	const post = (px: number, py: number) => {
 		box(g, px - 1, py - 6, 3, 8, POST);
@@ -331,11 +354,20 @@ export function drawFarm(
 		w: field.x + 6 - shedSide,
 		h: 8,
 	});
+	const market = marketAt(limit);
+	const marketGate = marketGateAt(limit);
+	drawPath(g, {
+		x: market.x + market.w,
+		y: marketGate - 4,
+		w: field.x + 6 - market.x - market.w,
+		h: 8,
+	});
 	drawRestBed(g, bed);
 	drawPond(g, pondAt(limit));
 	drawBarn(g);
 	drawShed(g, shed);
-	drawFence(g, field, [BARN_GATE, shedGate]);
+	drawStall(g, market);
+	drawFence(g, field, [BARN_GATE, shedGate, marketGate]);
 	plots.forEach((view, i) => {
 		if (view === undefined) return;
 		g.globalAlpha = view?.faded ? 0.5 : 1;
