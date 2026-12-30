@@ -47,7 +47,7 @@ pub mod teardown;
 mod undo;
 
 use rework::Rework;
-use undo::{Begun, Cut, take_back, take_back_cut_off};
+use undo::{Begun, Cut, end_leftover_git, take_back, take_back_cut_off};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -1605,6 +1605,12 @@ async fn prepare_run(
             };
             // Of an earlier triage. Before the cut is stored: a restart deletes the folder of a cut.
             if worktree.exists() {
+                if !end_leftover_git(state, &worktree).await {
+                    let path = worktree.display();
+                    return Err(failed(format!(
+                        "could not remove the old worktree {path}: a git of an earlier start may still write into it. Remove it before you start a run"
+                    )));
+                }
                 tokio::fs::remove_dir_all(&worktree)
                     .await
                     .map_err(|e| failed(format!("could not remove the old worktree: {e}")))?;

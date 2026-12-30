@@ -71,8 +71,12 @@ pub(super) async fn take_back(
 
 /// The `git worktree add` of a factory that ended can live on. It writes into the folder, and when it
 /// fails it deletes that folder, also one that a new start cut. `false` when nobody can tell whether
-/// one is alive.
-async fn end_leftover_git(worktree: &Path) -> bool {
+/// one is alive, or when it does not end in the grace time.
+pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool {
+    timeout(state.grace, no_git_cuts(worktree)).await == Ok(true)
+}
+
+async fn no_git_cuts(worktree: &Path) -> bool {
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let folder = format!("/{name} ");
     let cuts_it = |command: &str| {
@@ -113,11 +117,10 @@ pub(super) async fn take_back_cut_off(state: &AppState, run: i64) -> Result<(), 
     let clone_path = begun.cut.as_ref().map_or("", |cut| &cut.clone_path);
     let worktree = worktree_of(state, clone_path, project, &tracker, number, stage);
     if begun.cut.is_some() {
-        let none_left = timeout(state.grace, end_leftover_git(&worktree)).await;
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. No
         // folder was there when the start stored its cut, so this one holds no work. One that git
         // still knows is left to git: without its `.git` file, git would keep the record for good.
-        if none_left == Ok(true)
+        if end_leftover_git(state, &worktree).await
             && worktree.exists()
             && !is_worktree(&worktree).await
             && let Err(e) = tokio::fs::remove_dir_all(&worktree).await
