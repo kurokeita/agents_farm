@@ -95,7 +95,7 @@ async fn no_git_left(worktree: &Path) -> bool {
 }
 
 /// `table` holds one process a line: its id, its start time, the file name of its program and its
-/// command. `None` after a kill, which the next table has to confirm.
+/// command. `None` when the next table has to tell: after a kill, or without the folder of a checkout.
 async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
     let path = format!(" {} ", worktree.display());
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
@@ -117,24 +117,28 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
         let command = format!("{} ", command.trim_start());
         Some((pid.parse().ok()?, started, program, command))
     });
-    let mut none_left = true;
+    let mut none_left = Some(true);
     for (pid, started, program, command) in processes {
         let ours = if has_the_name(program, &command) {
             // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-            none_left = false;
+            none_left = none_left.and(Some(false));
             command.contains(&path)
+        } else if program == "git" && command.ends_with(CHECKOUT) {
+            let folder = working_folder(pid).await;
+            if folder.is_none() {
+                // It has most likely ended, which the next table tells.
+                none_left = None;
+            }
+            folder.is_some() && folder == worktree.canonicalize().ok()
         } else {
-            // Without a folder it has most likely ended, which the next table tells.
-            program == "git"
-                && command.ends_with(CHECKOUT)
-                && Some(working_folder(pid).await?) == worktree.canonicalize().ok()
+            false
         };
         if ours {
             kill_tree(pid, started).await;
             return None;
         }
     }
-    Some(none_left)
+    none_left
 }
 
 /// What a `git worktree add` starts to fill the worktree. It names no path, but it works in the worktree.
@@ -370,6 +374,25 @@ mod tests {
 
         let ended = timeout(Duration::from_millis(500), reused.wait()).await;
         assert!(ended.is_err(), "{ended:?}");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_in_an_unknown_folder_leaves_it_open_and_does_not_hide_our_git() {
+        let ours = Path::new("/clone/worktree");
+        let unknown = "  999999999 Thu Jan  1 00:00:00 1970     git              git reset --hard --no-recurse-submodules\n";
+        let mut our_git = cuts(ours);
+        let pid = our_git.id().unwrap();
+        let started = start_time(pid).await;
+        let table = format!(
+            "{unknown}  {pid} {started}     git              git worktree add {} HEAD\n",
+            ours.display()
+        );
+
+        assert_eq!(end_git_in(&table, ours).await, None);
+
+        let ended = timeout(Duration::from_secs(5), our_git.wait()).await;
+        assert_eq!(ended.expect("still alive").unwrap().signal(), Some(9));
+        assert_eq!(end_git_in(unknown, ours).await, None);
     }
 
     #[tokio::test]
