@@ -1083,11 +1083,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host starts each agent and each script in its own process group.
 - The host records each process id together with the process's start time.
-- The host kills an agent or a script on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` that outlived the factory, and neither has a recorded start time.
+- The host kills an agent or a script on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process.
 - The host kills nothing when an agent or script exits by itself.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
-- Before a kill the host compares the recorded start time, so a reused process id is never killed.
+- Before a kill the host compares the start time that it recorded or read earlier, so a reused process id is never killed.
 - At startup the host kills any agent left from before a restart, by the same rule and with the same start time check. The host cannot reattach to an orphan's output, so an orphan is work nobody can watch, steer or answer. The orphan's transcript up to the kill stays. See Run lifecycle for how its run comes up.
 - A background process left by a finished Bash tool call is re-parented to process 1, and no kill of the agent reaches it. Accepted cost: any agent can leave a background process behind, and the factory does not detect it. See Pipeline for the running app, which relies on this.
 

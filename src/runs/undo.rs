@@ -11,7 +11,7 @@ use tokio::time::{sleep, timeout};
 use super::{git, is_worktree, remove_worktree, stage_in, worktree_of};
 use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
-use crate::processes::{kill_tree, start_time};
+use crate::processes::kill_tree;
 use crate::projects::{AppState, run_command};
 use crate::stages::Stage;
 
@@ -77,6 +77,23 @@ pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool 
 }
 
 async fn no_git_cuts(worktree: &Path) -> bool {
+    loop {
+        // Without UTF-8 `ps` escapes a path that is not plain ASCII. The time zone is that of `start_time`.
+        let mut list = vec!["TZ=UTC", "LC_ALL=C.UTF-8", "ps", "-A", "-ww"];
+        list.extend(["-o", "pid=", "-o", "lstart=", "-o", "args="]);
+        let Ok(table) = run_command("env", &list).await else {
+            return false;
+        };
+        if let Some(none_left) = end_git_in(&table, worktree).await {
+            return none_left;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `table` holds one process a line: its id, its start time and its command. `None` after a kill, which
+/// the next table has to confirm.
+async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
     let path = format!(" {} ", worktree.display());
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("/{name} ");
@@ -84,24 +101,22 @@ async fn no_git_cuts(worktree: &Path) -> bool {
         let program = command.split(' ').next().unwrap_or_default();
         program.ends_with("git") && command.contains(" worktree add ") && command.contains(&name)
     };
-    loop {
-        // Without UTF-8 `ps` escapes a path that is not plain ASCII.
-        let utf8 = "LC_ALL=C.UTF-8";
-        let list = [utf8, "ps", "-A", "-ww", "-o", "pid=", "-o", "args="];
-        let Ok(table) = run_command("env", &list).await else {
-            return false;
-        };
-        let processes = table.lines().filter_map(|l| l.trim().split_once(' '));
-        let gits = processes.filter(|(_, command)| cuts_the_name(command.trim_start()));
-        let gits: Vec<_> = gits.collect();
-        let ours = gits.iter().find(|(_, command)| command.contains(&path));
-        let Some(pid) = ours.and_then(|(pid, _)| pid.parse().ok()) else {
-            // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
-            return gits.is_empty();
-        };
-        kill_tree(pid, &start_time(pid).await).await;
-        sleep(Duration::from_millis(50)).await;
-    }
+    let processes = table.lines().filter_map(|line| {
+        let (pid, rest) = line.trim().split_once(' ')?;
+        // As in `Thu Jan  1 00:00:00 1970`.
+        let (started, command) = rest.trim_start().split_at_checked(24)?;
+        Some((pid, started, command.trim_start()))
+    });
+    let gits = processes.filter(|(_, _, command)| cuts_the_name(command));
+    let gits: Vec<_> = gits.collect();
+    let ours = gits.iter().find(|(_, _, command)| command.contains(&path));
+    let ours = ours.and_then(|(pid, started, _)| Some((pid.parse().ok()?, started)));
+    let Some((pid, started)) = ours else {
+        // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
+        return Some(gits.is_empty());
+    };
+    kill_tree(pid, started).await;
+    None
 }
 
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
@@ -178,5 +193,24 @@ mod tests {
 
         their_git.kill().await.unwrap();
         assert!(no_git_cuts(&ours).await);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_got_the_id_of_a_listed_git_stays_alive() {
+        let ours = Path::new("/clone/worktree");
+        let mut reused = cuts(ours);
+        // It ends once this closes, as `wait` does.
+        let _stdin = reused.stdin.take();
+        let pid = reused.id().unwrap();
+        let before = "Thu Jan  1 00:00:00 1970";
+        let table = format!(
+            "  {pid} {before}     git worktree add {} HEAD\n",
+            ours.display()
+        );
+
+        assert_eq!(end_git_in(&table, ours).await, None);
+
+        let ended = timeout(Duration::from_millis(500), reused.wait()).await;
+        assert!(ended.is_err(), "{ended:?}");
     }
 }
