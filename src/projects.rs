@@ -807,13 +807,18 @@ async fn run_within(
     let (program, input) = (program.to_string(), input.to_string());
     // A task of its own, so that the limit holds too when the caller stops waiting.
     let run = tokio::spawn(async move {
+        // Before the first wait for it, since a program that ended keeps its id until then.
+        let started = match pid {
+            Some(pid) => timeout(limit, start_time(pid)).await.unwrap_or_default(),
+            None => String::new(),
+        };
         let mut answer = pin!(answer_of(&program, spawned, &input));
         if let Ok(answer) = timeout(limit, &mut answer).await {
             return answer;
         }
         // With its children: `git` starts `ssh`, and Homebrew's `az` is a shell around Python.
         if let Some(pid) = pid {
-            kill_tree(pid, &start_time(pid).await).await;
+            kill_tree(pid, &started).await;
         }
         Err(format!(
             "{program} gave no answer within {limit:?}, so the factory ended it"
