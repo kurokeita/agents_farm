@@ -16174,6 +16174,9 @@ async fn a_done_work_item_with_only_a_left_out_pull_request_gets_no_notice_befor
         let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
         let body = azure_body(web.path(), &body);
         let host = &runs.farm.host;
+        // The save reads the id of Web's repository. Without it the pull request would count here.
+        let unlinked = azure_linked_to(azure_seed("Committed", "", "me"), &[], &[]);
+        host.script(&with_web(unlinked, None));
         let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
         assert_eq!(added.0, 200, "{}", added.1);
         let show = |title: &str, listed: Option<&[i64]>| {
