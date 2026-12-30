@@ -370,7 +370,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			{shownPanel === "farmhands" && (
 				<FarmhandsPane onClose={() => setPanel(null)} />
 			)}
-			{active && inPane !== undefined && (
+			{/* The browser's Back can name a work item while the project dialog holds unsaved changes. */}
+			{active && inPane !== undefined && !open && (
 				<DetailPane
 					key={`${active.id}/${inPane}`}
 					project={active}

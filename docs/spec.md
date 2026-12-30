@@ -2424,6 +2424,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Team | Azure DevOps projects with the team's current iteration |
 
 - The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
+- The browser's Back and Forward leave the open dialog alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once the dialog is closed without a save. A save shows the project's farm.
 - The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.
 - A setup script and a teardown script each have an arguments field, which is typed.
 - The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
