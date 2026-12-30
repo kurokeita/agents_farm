@@ -9,6 +9,11 @@ export const passFocusOn = (element: HTMLElement | null) => () => {
 		element.closest<HTMLElement>("[tabindex]")?.focus();
 };
 
-/** For the `finalFocus` of a dialog whose button can go away while it is open: then the detail pane. */
+/**
+ * For the `finalFocus` of a dialog whose button can go away while it is open: then the detail pane.
+ * With no pane either, a focus that has moved on already stays there.
+ */
 export const triggerOrPane = (trigger: RefObject<HTMLElement | null>) => () =>
-	trigger.current ?? document.querySelector<HTMLElement>(".pane:not(.inbox)");
+	trigger.current ??
+	document.querySelector<HTMLElement>(".pane:not(.inbox)") ??
+	(document.activeElement === document.body ? null : false);
