@@ -69,14 +69,17 @@ pub(super) async fn take_back(
     state.remember_start(run, None).map_err(not_stored)
 }
 
-/// The `git worktree add` of a factory that ended can live on. It writes into the folder, and when it
-/// fails it deletes that folder, also one that a new start cut. `false` when nobody can tell whether
-/// one is alive, or when it does not end in the grace time.
+/// The `git worktree add` of a factory that ended can live on, and so can its `git worktree remove`.
+/// The first writes into the folder, and deletes it when it fails. The second deletes it, and then
+/// drops git's record of it. Both do that to a folder that a new start cut too. `false` when nobody can
+/// tell whether one is alive, or when it does not end in time.
 pub(super) async fn end_leftover_git(state: &AppState, worktree: &Path) -> bool {
-    timeout(state.grace, no_git_cuts(worktree)).await == Ok(true)
+    // On a loaded machine `ps` alone can take longer than a short grace time.
+    let limit = state.grace + Duration::from_secs(30);
+    timeout(limit, no_git_left(worktree)).await == Ok(true)
 }
 
-async fn no_git_cuts(worktree: &Path) -> bool {
+async fn no_git_left(worktree: &Path) -> bool {
     loop {
         // Without UTF-8 `ps` escapes a path that is not plain ASCII. The time zone is that of `start_time`.
         let mut list = vec!["TZ=UTC", "LC_ALL=C.UTF-8", "ps", "-A", "-ww"];
@@ -97,17 +100,22 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
     let path = format!(" {} ", worktree.display());
     let name = worktree.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("/{name} ");
-    let cuts_the_name = |command: &str| {
+    let has_the_name = |command: &str| {
         let program = command.split(' ').next().unwrap_or_default();
-        program.ends_with("git") && command.contains(" worktree add ") && command.contains(&name)
+        let mut either = [" worktree add ", " worktree remove "].iter();
+        program.ends_with("git")
+            && either.any(|part| command.contains(part))
+            && command.contains(&name)
     };
     let processes = table.lines().filter_map(|line| {
         let (pid, rest) = line.trim().split_once(' ')?;
         // As in `Thu Jan  1 00:00:00 1970`.
         let (started, command) = rest.trim_start().split_at_checked(24)?;
-        Some((pid.parse().ok()?, started, command.trim_start()))
+        // With a space at the end, where a `git worktree remove` has the path.
+        let command = format!("{} ", command.trim_start());
+        Some((pid.parse().ok()?, started, command))
     });
-    let gits = processes.filter(|(_, _, command)| cuts_the_name(command));
+    let gits = processes.filter(|(_, _, command)| has_the_name(command));
     let gits: Vec<_> = gits.collect();
     let ours = gits.iter().find(|(_, _, command)| command.contains(&path));
     let Some(&(pid, started, _)) = ours else {
@@ -162,18 +170,51 @@ mod tests {
 
     use super::*;
 
-    /// Named as a `git worktree add`, and waits for good.
-    fn cuts(worktree: &Path) -> Child {
+    /// Named as a `git worktree` with these arguments, and waits for good.
+    fn git_worktree(args: &[&str]) -> Child {
         Command::new("sh")
             .arg0("git")
-            .args(["-c", "read _", "worktree", "add", "--detach"])
-            .arg(worktree)
-            .arg("HEAD")
+            .args(["-c", "read _", "worktree"])
+            .args(args)
             .stdin(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .unwrap()
+    }
+
+    fn cuts(worktree: &Path) -> Child {
+        git_worktree(&["add", "--detach", worktree.to_str().unwrap(), "HEAD"])
+    }
+
+    #[tokio::test]
+    async fn a_git_that_removes_the_worktree_is_ended_and_that_of_another_one_stays_alive() {
+        let folder = tempfile::tempdir().unwrap();
+        // Its own name, since `ps` also lists the gits of another run of this test.
+        let name = folder.path().file_name().unwrap();
+        let ours = folder.path().join("my clone").join(name);
+        let ours_path = ours.to_str().unwrap();
+        let theirs = folder.path().join("other").join(name);
+        // As work item 17 beside work item 1.
+        let longer = format!("{ours_path}7");
+        // As a cut and a teardown remove it.
+        for remove in [
+            &["remove", "--force", "--force"][..],
+            &["remove", "--force"],
+            &["remove"],
+        ] {
+            let removes = |path| git_worktree(&[remove, &[path]].concat());
+            let (mut our_git, mut longer_git) = (removes(ours_path), removes(&longer));
+
+            assert!(no_git_left(&ours).await, "{remove:?}");
+
+            assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
+            assert!(longer_git.try_wait().unwrap().is_none());
+
+            let mut their_git = removes(theirs.to_str().unwrap());
+            assert!(!no_git_left(&ours).await, "theirs can be ours to `ps`");
+            assert!(their_git.try_wait().unwrap().is_none());
+        }
     }
 
     #[tokio::test]
@@ -185,13 +226,13 @@ mod tests {
         let theirs = folder.path().join("other").join(name);
         let (mut our_git, mut their_git) = (cuts(&ours), cuts(&theirs));
 
-        assert!(!no_git_cuts(&ours).await, "theirs can be ours to `ps`");
+        assert!(!no_git_left(&ours).await, "theirs can be ours to `ps`");
 
         assert_eq!(our_git.wait().await.unwrap().signal(), Some(9));
         assert!(their_git.try_wait().unwrap().is_none());
 
         their_git.kill().await.unwrap();
-        assert!(no_git_cuts(&ours).await);
+        assert!(no_git_left(&ours).await);
     }
 
     #[tokio::test]

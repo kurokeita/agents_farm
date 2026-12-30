@@ -7770,6 +7770,37 @@ async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_s
 }
 
 #[tokio::test]
+async fn a_run_goes_into_a_kept_worktree_only_once_no_git_of_a_cut_off_teardown_removes_it() {
+    use std::os::unix::process::CommandExt;
+    let farm = TriageFarm::stopped().await;
+    let mut leftover = Command::new("sh")
+        .arg0("git")
+        .args(["-c", "read _", "worktree", "remove"])
+        .arg(farm.worktree())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ends_with_the_test = Sleepers(vec![leftover.id().into()]);
+    farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
+
+    let (status, body) = farm.work().await;
+
+    assert_eq!(status, 409, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("may still delete"), "{error}");
+    assert!(leftover.try_wait().unwrap().is_none());
+
+    // As on a loaded machine: the look takes longer than the grace time.
+    let slow = "case \"$*\" in *-ww*) sleep 1.5;; esac";
+    let script = format!("#!/bin/sh\nPATH=${{PATH#*:}}\n{slow}\nexec ps \"$@\"\n");
+    farm.host.replace("ps", &script);
+    farm.work_again().await;
+
+    assert!(!leftover.wait().unwrap().success());
+    assert_eq!(farm.head(), format!("half done HEAD -> {BRANCH}"));
+}
+
+#[tokio::test]
 async fn a_worktree_deleted_by_hand_is_cut_again_on_the_branch_that_is_left() {
     let farm = TriageFarm::stopped().await;
     let delete = || std::fs::remove_dir_all(farm.worktree()).unwrap();
