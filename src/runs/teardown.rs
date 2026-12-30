@@ -652,14 +652,24 @@ async fn remove(state: &AppState, run: &Run, asked: bool) -> Result<(), String> 
 
 /// Once git got done with the worktree of a plain teardown that a restart cut off, its branch is left.
 fn settle_left_branches(state: &Arc<AppState>, id: i64) {
-    let cut_off = "SELECT id FROM runs WHERE project_id = ?1 AND removal = 'cut off'";
-    let cut_off: Vec<i64> = state.rows(cut_off, [id], |r| r.get(0));
-    for run in cut_off.into_iter().filter_map(|run| state.run(run)) {
+    let cut_off = || -> Vec<i64> {
+        let cut_off = "SELECT id FROM runs WHERE project_id = ?1 AND removal = 'cut off'";
+        state.rows(cut_off, [id], |r| r.get(0))
+    };
+    for run in cut_off().into_iter().filter_map(|run| state.run(run)) {
         // A later run went on in the branch, so it is not this teardown's any more.
         let latest = state.last_working_run(id, run.number);
         let is_latest = latest.is_some_and(|latest| latest.id == run.id);
-        if is_latest && !run.worktree.exists() && state.claim_worktree(&run).is_ok() {
+        // Without the clone, as on a disk that is not mounted, nobody can tell what is gone.
+        let is_gone = Path::new(&run.project.clone_path).exists() && !run.worktree.exists();
+        if !is_latest || !is_gone || state.claim_worktree(&run).is_err() {
+            continue;
+        }
+        // The look after the poll before can have ended since the first read.
+        if cut_off().contains(&run.id) {
             tokio::spawn(settle_left_branch(state.clone(), run));
+        } else {
+            state.end_chore(&run);
         }
     }
 }
