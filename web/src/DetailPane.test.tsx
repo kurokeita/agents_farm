@@ -699,6 +699,21 @@ test("Tear down waits for an unfinished run and for a teardown under way", () =>
 	expect(screen.queryByRole("textbox", { name: "Feedback" })).toBeNull();
 });
 
+test("the pane gets the focus when its worktree is gone under the open Tear down confirm", async () => {
+	show(item({ state: "done" }));
+	pollBrings(idleWorktree);
+	loaded = () => Response.json({ uncommitted: [], lost: [], commits: [] });
+	act(() => tearDown()?.focus());
+	fireEvent.click(tearDown() as HTMLElement);
+	const confirm = confirmTearDown();
+	await waitFor(() => expect(confirm).toContainElement(focused()));
+	pollBrings({ worktrees: {} });
+	expect(confirm).not.toBeInTheDocument();
+	await act(async () => {});
+	expect(tearDown()).toBeNull();
+	expect(pane()).toContainElement(focused());
+});
+
 test("the header says which projects an unasked teardown waits for", () => {
 	show(item({ state: "done" }));
 	pollBrings({ worktrees: { "7": { ...idle, waitsFor: ["Web", "Docs"] } } });
