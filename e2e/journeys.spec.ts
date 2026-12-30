@@ -369,6 +369,75 @@ test("an open Move to menu keeps the focus when its work item changes state", as
 	await expect(move).toBeFocused();
 });
 
+const group = { model: "opus", effort: null };
+const workSettings = {
+	reviewerCount: 1,
+	browserChecks: false,
+	judging: group,
+	doing: group,
+	instructionFiles: [],
+};
+
+/** Its one entry is the teardown Notice of a work item that was closed during its run. */
+async function pinnedInboxWithTeardownDue(page: Page) {
+	farm = await startFarm((at) => {
+		const closed = { ...ready, state: "CLOSED", stateReason: "COMPLETED" };
+		const after = { gh: ghCalls([closed]) };
+		writeFileSync(at("closed.json"), JSON.stringify(after));
+		const run = `mv ${at("closed.json")} ${at("scenario.json")}`;
+		return {
+			gh: [...ghCalls([ready]), { args: unready.split(" ") }],
+			claude: { replay, asks: false, run },
+		};
+	});
+	await farm.addProject();
+	expect(await farm.post("/1/work-items/7/work", workSettings)).toBe(200);
+	await page.addInitScript(() => localStorage.setItem("inboxPinned", "true"));
+	await page.setViewportSize({ width: 1280, height: 740 });
+	await page.goto(farm.host.base);
+	const inbox = page.getByRole("complementary", { name: "Inbox" });
+	await expect(inbox).toContainText("Worktree teardown due", {
+		timeout: 15_000,
+	});
+	return inbox;
+}
+
+test("the Inbox button gets the focus when a narrow window takes the pinned inbox away under its confirm", async ({
+	page,
+}) => {
+	const inbox = await pinnedInboxWithTeardownDue(page);
+	await inbox.getByRole("button", { name: "Tear down" }).press("Enter");
+	const confirm = page.getByRole("dialog", { name: /^Tear down/ });
+	await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+	// The git of its check would outlive the host and write to the farm's folder.
+	await expect(
+		confirm.getByRole("button", { name: "Tear down" }),
+	).toBeEnabled();
+
+	await page.setViewportSize({ width: 719, height: 740 });
+	await expect(confirm).toBeHidden();
+	await expect(inbox).toBeHidden();
+	// Base UI returns the focus just after the dialog is gone.
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await expect(toolbarButton(page, "Inbox (1)")).toBeFocused();
+});
+
+test("the Inbox button gets the focus when a pane opened from the pinned inbox closes in a narrow window", async ({
+	page,
+}) => {
+	const inbox = await pinnedInboxWithTeardownDue(page);
+	await inbox.getByRole("button", { name: "Open #7" }).press("Enter");
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane.locator(":focus")).toBeVisible();
+
+	await page.setViewportSize({ width: 719, height: 740 });
+	await expect(inbox).toBeHidden();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await expect(toolbarButton(page, "Inbox (1)")).toBeFocused();
+});
+
 test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
 	page,
 }) => {
@@ -546,15 +615,7 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 		};
 	});
 	await farm.addProject();
-	const group = { model: "opus", effort: null };
-	const settings = {
-		reviewerCount: 1,
-		browserChecks: false,
-		judging: group,
-		doing: group,
-		instructionFiles: [],
-	};
-	expect(await farm.post("/1/work-items/7/work", settings)).toBe(200);
+	expect(await farm.post("/1/work-items/7/work", workSettings)).toBe(200);
 	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
 	const pane = page.getByRole("dialog", { name: "Add a farewell" });
 	const fix = pane.getByRole("button", { name: "Fix", exact: true });
