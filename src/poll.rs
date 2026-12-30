@@ -64,9 +64,10 @@ pub struct PollResult {
     /// The same, for the work items whose folder of a working run is there, or whose teardown is not
     /// over yet.
     worktrees: BTreeMap<i64, ListedWorktree>,
-    /// The work items whose unasked teardown the last look put off, because of `Holds::awaited`.
+    /// The work items whose unasked teardown the last look put off, because of `Holds::awaited`, each
+    /// with the merged pull requests that it does not wait for.
     #[serde(skip)]
-    held_back: BTreeSet<i64>,
+    held_back: BTreeMap<i64, BTreeSet<String>>,
     removal_blockers: Vec<String>,
 }
 
@@ -104,7 +105,7 @@ impl PollResult {
             plots,
             runs: BTreeMap::new(),
             worktrees: BTreeMap::new(),
-            held_back: BTreeSet::new(),
+            held_back: BTreeMap::new(),
             removal_blockers: vec![],
         }
     }
@@ -127,17 +128,14 @@ impl PollResult {
         let in_line = state.numbers_in_line(id);
         let listed = worktrees.union(&torn_down).map(|number| {
             let tearing_down = torn_down.contains(number);
-            let is_held_back = self.held_back.contains(number)
-                && !tearing_down
-                && state.can_tear_down_unasked(id, *number);
+            let held_back = self.held_back.get(number);
+            let held_back = held_back
+                .filter(|_| !tearing_down && state.can_tear_down_unasked(id, *number))
+                .map(|merged| holds.awaited(id, *number, merged));
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),
-                waits_for: if is_held_back {
-                    holds.awaited(id, *number)
-                } else {
-                    BTreeSet::new()
-                },
+                waits_for: held_back.unwrap_or_default(),
             };
             (*number, listed)
         });
@@ -297,10 +295,10 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
-pub fn hold_back(state: &AppState, id: i64, numbers: BTreeSet<i64>) {
+pub fn hold_back(state: &AppState, id: i64, held_back: BTreeMap<i64, BTreeSet<String>>) {
     let mut polls = state.polls.lock().unwrap();
-    if let Some(poll) = polls.get_mut(&id).filter(|p| p.held_back != numbers) {
-        poll.held_back = numbers;
+    if let Some(poll) = polls.get_mut(&id).filter(|p| p.held_back != held_back) {
+        poll.held_back = held_back;
         let _ = state.changes.send(());
     }
 }
@@ -692,6 +690,14 @@ impl Tracker {
             });
         }
         Ok(merges)
+    }
+
+    /// The handles of the merged ones among the closed pull requests.
+    pub async fn merged(&self, item: &WorkItem) -> Result<BTreeSet<String>, String> {
+        let heads = self.merges(item).await?;
+        let merged = item.closed_pull_requests().zip(heads);
+        let merged = merged.filter(|(_, head)| head.is_some());
+        Ok(merged.map(|(pr, _)| pr.handle.clone()).collect())
     }
 }
 

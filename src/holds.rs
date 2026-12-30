@@ -100,21 +100,44 @@ impl Holds {
         self.owners_besides(here, number, pull_request).next()
     }
 
-    /// The names of the projects for which `own` leaves out a pull request that can count here after
-    /// all: no project that it can belong to has had a good poll, so nobody knows yet whether one
-    /// lists the work item.
-    pub fn awaited(&self, project: i64, number: i64) -> BTreeSet<String> {
-        let mut awaited = BTreeSet::new();
+    /// The pull requests that `own` leaves out but that can count here after all, each with the
+    /// projects that it can belong to: none of them has had a good poll, so nobody knows yet whether
+    /// one lists the work item.
+    fn guesses(&self, project: i64, number: i64) -> Vec<(&LinkedPullRequest, Vec<&Holder>)> {
         let Some(here) = self.of(project) else {
-            return awaited;
+            return vec![];
         };
-        for pr in here.linked(number) {
-            let owners: Vec<_> = self.owners_besides(here, number, pr).collect();
-            if owners.iter().all(|owner| owner.listed.is_none()) {
-                awaited.extend(owners.iter().map(|owner| owner.name.clone()));
-            }
-        }
-        awaited
+        let linked = here.linked(number).iter();
+        linked
+            .map(|pr| {
+                (
+                    pr,
+                    self.owners_besides(here, number, pr).collect::<Vec<_>>(),
+                )
+            })
+            .filter(|(_, owners)| !owners.is_empty() && owners.iter().all(|o| o.listed.is_none()))
+            .collect()
+    }
+
+    /// See `guesses`.
+    pub fn guessed(&self, project: i64, number: i64) -> Vec<LinkedPullRequest> {
+        let guesses = self.guesses(project, number).into_iter();
+        guesses.map(|(pr, _)| pr.clone()).collect()
+    }
+
+    /// The names of the projects of `guesses`, without the pull requests in `merged`: with those, a
+    /// teardown is due whether they count or not.
+    pub fn awaited(
+        &self,
+        project: i64,
+        number: i64,
+        merged: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let guesses = self.guesses(project, number).into_iter();
+        let open = guesses.filter(|(pr, _)| !merged.contains(&pr.handle));
+        open.flat_map(|(_, owners)| owners)
+            .map(|owner| owner.name.clone())
+            .collect()
     }
 
     /// The project that a pull request holds the work item for, when none holds it for `here`.
@@ -488,8 +511,10 @@ mod tests {
             let mut holds = Holds(vec![project(1, "api", here)]);
             holds.0.extend(others);
 
-            let found: Vec<_> = holds.awaited(1, 7).into_iter().collect();
-            assert_eq!(found, awaited, "{case}");
+            let found = holds.awaited(1, 7, &BTreeSet::new());
+            assert_eq!(found.into_iter().collect::<Vec<_>>(), awaited, "{case}");
+            let merged = BTreeSet::from([pull_request("web").handle]);
+            assert_eq!(holds.awaited(1, 7, &merged), BTreeSet::new(), "{case}");
         }
     }
 
