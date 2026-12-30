@@ -315,6 +315,19 @@ for (const key of endKeys) {
 		await expect.poll(height).toBeGreaterThan(before + 200);
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
+		// A box that grows in the frame in which the text does, as when the agent has read feedback.
+		// Several times, since only some of them meet in one frame, and an end once lost stays lost.
+		await log.evaluate(async (log: HTMLElement) => {
+			const wait = () => new Promise((done) => setTimeout(done, 100));
+			for (let i = 0; i < 12; i++) {
+				log.style.flex = `0 0 ${log.offsetHeight - 40}px`;
+				await wait();
+				log.removeAttribute("style");
+				await wait();
+			}
+		});
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
 		// Not from the end, where the key does nothing if it comes before the glide to the top begins.
 		await scrollUp(500);
 		await page.keyboard.press("Home");
