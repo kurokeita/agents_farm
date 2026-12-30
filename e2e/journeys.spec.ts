@@ -75,6 +75,37 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	await expect(seedBag).toBeFocused();
 });
 
+test("the browser's Back opens a detail pane only once the project dialog is closed", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	const gear = page.getByRole("button", { name: "Edit project" });
+	await gear.press("Enter");
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	const name = dialog.getByLabel("Name", { exact: true });
+	await expect(name).toBeFocused();
+	await name.fill("Typed");
+
+	await page.goBack();
+	await expect(page).toHaveURL(/\/work-items\/7$/);
+	await page.keyboard.type("!");
+	await expect(name).toHaveValue("Typed!");
+	await expect(page.locator("[role=dialog]")).toHaveCount(1);
+
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(pane.locator(":focus")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await expect(gear).toBeFocused();
+});
+
 test("the dev refreshes the project on a phone, by keyboard, ahead of its next poll", async ({
 	page,
 }) => {

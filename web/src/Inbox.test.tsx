@@ -1067,7 +1067,7 @@ test.each(["Cancel", "Escape"])(
 	},
 );
 
-test("the warning gives the focus back to the project dialog, not to the pane behind it", async () => {
+test("the warning gives the focus back to the project dialog, also when the address names a work item", async () => {
 	await showSwitchedOn();
 	arrive(greeting);
 	act(() => useFarm.setState({ path: "/projects/1/work-items/7" }));
