@@ -3126,9 +3126,10 @@ async fn plant_triages_each_seed_group_to_the_tag_the_agent_left() {
             claude,
         ));
         std::fs::write(&until, "").unwrap();
-        let poll = farm.until("ready-for-agent", false).await;
+        farm.until("ready-for-agent", false).await;
 
-        assert_eq!(poll["plots"], json!([null]));
+        // The plots are settled a moment after the run is stored as ended.
+        poll_until(&farm.host, |p| p["plots"] == json!([null])).await;
         assert_eq!(busy_farmhands(&farm.host).await, json!([]));
         assert_eq!(farm.worktrees(), 0);
         assert!(!worktree.exists());
