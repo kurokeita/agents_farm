@@ -105,13 +105,12 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
         let (pid, rest) = line.trim().split_once(' ')?;
         // As in `Thu Jan  1 00:00:00 1970`.
         let (started, command) = rest.trim_start().split_at_checked(24)?;
-        Some((pid, started, command.trim_start()))
+        Some((pid.parse().ok()?, started, command.trim_start()))
     });
     let gits = processes.filter(|(_, _, command)| cuts_the_name(command));
     let gits: Vec<_> = gits.collect();
     let ours = gits.iter().find(|(_, _, command)| command.contains(&path));
-    let ours = ours.and_then(|(pid, started, _)| Some((pid.parse().ok()?, started)));
-    let Some((pid, started)) = ours else {
+    let Some(&(pid, started, _)) = ours else {
         // One with the name alone is in another clone, or is ours with a path that `ps` escaped.
         return Some(gits.is_empty());
     };
