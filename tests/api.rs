@@ -2873,6 +2873,127 @@ async fn an_unasked_teardown_skill_waits_and_then_looks_for_unsaved_work_again()
     }
 }
 
+#[tokio::test]
+async fn an_unasked_teardown_that_waited_leaves_the_line_once_it_is_not_due_any_more() {
+    for change in [
+        "a new pull request",
+        "only an old merge is left",
+        "a failed poll",
+        "the folder is gone",
+        "the other project is removed",
+        "the other project has a new Tracker URL",
+    ] {
+        let farm = TriageFarm::full_with_a_worktree().await;
+        let web = farm.add_web().await;
+        let old_merge = "INSERT INTO merges SELECT id, tracker_url, ?1, json_array(?2), 1
+             FROM projects WHERE id = 1";
+        let old = rusqlite::params![TRIAGED as i64, IN_ANOTHER_REPO];
+        assert_eq!(farm.db().execute(old_merge, old), Ok(1));
+        // Its own one and the old one are merged, and the open one counts for Web only.
+        let mut due = farm.reopened_beside("OPEN");
+        let nodes = &mut due["closedByPullRequestsReferences"]["nodes"];
+        let mut old = nodes[0].clone();
+        old["url"] = IN_ANOTHER_REPO.into();
+        nodes.as_array_mut().unwrap().push(old);
+        farm.show(due.clone());
+        farm.until_teardown_is(true).await;
+        let agents = farm.prompts().len();
+
+        let mut changed = due.clone();
+        let nodes = &mut changed["closedByPullRequestsReferences"]["nodes"];
+        match change {
+            "a new pull request" => {
+                let mut new = nodes[0].clone();
+                new["url"] = "https://github.com/acme/widgets/pull/4".into();
+                new["state"] = "OPEN".into();
+                nodes.as_array_mut().unwrap().push(new);
+                farm.polled(&changed).await;
+            }
+            "only an old merge is left" => {
+                nodes.as_array_mut().unwrap().remove(0);
+                farm.polled(&changed).await;
+            }
+            "a failed poll" => {
+                farm.host.script(&json!({}));
+                poll_until(&farm.host, |p| p["status"] == "failed").await;
+            }
+            "the folder is gone" => {
+                let folder = farm.worktree();
+                let remove = ["worktree", "remove", "--force", folder.to_str().unwrap()];
+                git(farm.clone.path(), &remove);
+            }
+            "the other project is removed" => {
+                assert_eq!(remove(&farm.host, 2).await.0, 200);
+            }
+            _ => {
+                let origin = "https://github.com/acme/web.git";
+                git(web.path(), &["remote", "set-url", "origin", origin]);
+                // To another tracker and back, in a spelling that is no call of the scenario, so that
+                // each poll fails. A save that only respells the URL changes nothing.
+                for url in ["https://github.com/acme/widgets", &OUR_URL.to_uppercase()] {
+                    let (status, body) = edit_project(&farm.host, 2, web.path(), url).await;
+                    assert_eq!(status, 200, "{body}");
+                }
+            }
+        }
+        farm.stop_run(2).await;
+
+        let is_over = |s: &Value| {
+            let worktree = &s["farm"]["polls"]["1"]["worktrees"][TRIAGED.to_string()];
+            worktree["tearingDown"] != true
+        };
+        let snapshot = snapshot_until(&farm.host, is_over).await;
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        assert!(
+            inbox.all(|n| n["reason"] != "teardown due"),
+            "{change}: {snapshot}"
+        );
+        assert_eq!(farm.prompts().len(), agents, "{change}");
+        until_at_work(&farm.host, &[]).await;
+        if change == "the folder is gone" {
+            continue;
+        }
+        assert!(farm.worktree().exists(), "{change}");
+
+        due["closedByPullRequestsReferences"]["nodes"][1]["state"] = "MERGED".into();
+        std::fs::write(farm.fake_file("go"), "").unwrap();
+        let stages = working(farm.teardown_held_by("go"));
+        farm.host.script(&triage_scenario(due, &[], stages));
+        wait_for(|| !farm.worktree().exists()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_teardown_that_waited_is_not_due_by_the_same_number_of_another_tracker() {
+    let farm = TriageFarm::full_with_a_worktree().await;
+    let merged = triage_scenario(merged(&farm.head_commit()), &[], working(json!({})));
+    farm.host.script(&with_widgets_too(merged));
+    farm.until_teardown_is(true).await;
+    let (clone, theirs) = (farm.clone.path(), "https://github.com/acme/widgets");
+    let their_run = format!(
+        "CREATE TEMP TABLE their AS SELECT * FROM runs WHERE id = 1;
+         UPDATE their SET id = NULL, tracker_url = '{theirs}';
+         INSERT INTO runs SELECT * FROM their;
+         INSERT INTO agents (run_id, stage, place, session_id)
+             SELECT MAX(id), 'summary', 0, 'theirs' FROM runs;"
+    );
+    farm.db().execute_batch(&their_run).unwrap();
+    let their_folder = worktree_in(clone, farm.data.path(), "work", "acme_widgets-41");
+    std::fs::create_dir(&their_folder).unwrap();
+    git(clone, &["remote", "set-url", "origin", theirs]);
+    assert_eq!(edit_project(&farm.host, 1, clone, theirs).await.0, 200);
+    let local = farm.remote.path().to_str().unwrap();
+    git(clone, &["remote", "set-url", "origin", local]);
+    poll_until(&farm.host, |p| p["status"] == "ok").await;
+
+    farm.stop_run(2).await;
+
+    let notice = farm.teardown_notice().await;
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("acme_widgets-41 is not a git"), "{body}");
+    assert!(farm.worktree().exists());
+}
+
 /// An agent that shows nothing until it is paused.
 fn silent(farm: &TriageFarm) -> Value {
     let replay = farm.host.fakes.path().join("silent");
@@ -4446,7 +4567,8 @@ async fn a_failed_worktree_cut_takes_back_only_what_it_made() {
     let farm = TriageFarm::held(json!({})).await;
     let hook = farm.clone.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    // On macOS an older modification time takes the creation time of the folder back with it.
+    std::fs::write(&hook, "#!/bin/sh\ntouch -t 202001010000 .\nexit 1\n").unwrap();
     std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
 
     assert_eq!(farm.work().await.0, 502);
@@ -7869,17 +7991,58 @@ async fn a_run_after_a_stop_goes_back_into_the_kept_worktree_with_its_port_and_s
     assert!(draft_pr.contains("already has an open pull request, use that one"));
 }
 
+/// Named as the git that the factory on `data` starts for the worktree, and waits for good.
+fn git_worktree_of(data: &Path, command: &str, worktree: &Path) -> Child {
+    use std::os::unix::process::CommandExt;
+    Command::new("sh")
+        .arg0("git")
+        .args(["-c", "while :; do sleep 1; done", "worktree", command])
+        .arg(worktree)
+        .stdin(std::fs::File::open(data).unwrap())
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_start_leaves_the_git_of_another_factory_in_its_worktree_alive_and_is_refused() {
+    let other = tempfile::tempdir().unwrap();
+    let works = TriageFarm::stopped().await;
+    let kept = works.worktree();
+    let triages = TriageFarm::claimed(json!({"result": done()})).await;
+    let item = format!("kurokeita_agents_farm-{TRIAGED}");
+    let old = worktree_in(triages.clone.path(), triages.data.path(), "triage", &item);
+    std::fs::create_dir_all(&old).unwrap();
+    let never_worked = TriageFarm::held(json!({})).await;
+    let theirs_alone = never_worked.worktree();
+    std::fs::create_dir_all(&theirs_alone).unwrap();
+    for (farm, start, command, worktree, once_it_ended) in [
+        (&works, "work", "remove", kept, 200),
+        (&triages, "triage", "add", old, 200),
+        (&never_worked, "work", "add", theirs_alone, 409),
+    ] {
+        let mut theirs = git_worktree_of(other.path(), command, &worktree);
+        let _ends_with_the_test = Sleepers(vec![theirs.id().into()]);
+
+        let (status, body) = farm.start_run(start, &run_settings()).await;
+
+        assert!(theirs.try_wait().unwrap().is_none(), "{start}");
+        assert_ne!(status, 200, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("another factory"), "{error}");
+        assert!(error.contains(worktree.to_str().unwrap()), "{error}");
+        assert!(worktree.exists());
+
+        theirs.kill().unwrap();
+        theirs.wait().unwrap();
+        let (status, body) = farm.start_run(start, &run_settings()).await;
+        assert_eq!(status, once_it_ended, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_run_goes_into_a_kept_worktree_only_once_no_git_of_a_cut_off_teardown_removes_it() {
-    use std::os::unix::process::CommandExt;
     let farm = TriageFarm::stopped().await;
-    let mut leftover = Command::new("sh")
-        .arg0("git")
-        .args(["-c", "read _", "worktree", "remove"])
-        .arg(farm.worktree())
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut leftover = git_worktree_of(farm.data.path(), "remove", &farm.worktree());
     let _ends_with_the_test = Sleepers(vec![leftover.id().into()]);
     farm.host.replace("ps", "#!/bin/sh\nexit 1\n");
 
@@ -10757,16 +10920,21 @@ async fn a_second_factory_on_the_same_data_folder_ends_and_touches_nothing() {
     farm.inbox_of(0).await;
 }
 
-#[tokio::test]
-async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
-    let (farm, pids) = TriageFarm::stuck().await;
+fn copy_of(data: &Path) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
     let copied = Command::new("cp")
         .arg("-R")
-        .arg(farm.data.path().join("."))
+        .arg(data.join("."))
         .arg(copy.path())
         .status();
     assert!(copied.unwrap().success());
+    copy
+}
+
+#[tokio::test]
+async fn a_factory_on_a_copied_or_an_older_data_folder_kills_no_agent() {
+    let (farm, pids) = TriageFarm::stuck().await;
+    let copy = copy_of(farm.data.path());
 
     let other = Host::start_with(copy.path(), TriageFarm::held_scenario(json!({})));
 
@@ -11120,7 +11288,15 @@ impl TriageFarm {
     /// The factory is gone, and the git that cuts the worktree of run 2 lives on in `checkout`, a
     /// shell command. With the process ids of that git and of what it started.
     async fn cut_off_in_its_checkout(command: &str, checkout: &str) -> (TriageFarm, Vec<Value>) {
-        let mut farm = TriageFarm::waits_to(command).await;
+        let (mut farm, pids) = TriageFarm::in_its_checkout(command, checkout).await;
+        farm.kill_the_factory();
+        git(farm.clone.path(), &["config", "filter.slow.smudge", "cat"]);
+        (farm, pids)
+    }
+
+    /// The same with the factory alive.
+    async fn in_its_checkout(command: &str, checkout: &str) -> (TriageFarm, Vec<Value>) {
+        let farm = TriageFarm::waits_to(command).await;
         let clone = farm.clone.path();
         std::fs::write(clone.join(".gitattributes"), "* filter=slow\n").unwrap();
         git(clone, &["add", "."]);
@@ -11142,9 +11318,50 @@ impl TriageFarm {
             .unwrap();
         let parent = String::from_utf8(parent.stdout).unwrap();
         pids.insert(0, parent.trim().parse().unwrap());
-        farm.kill_the_factory();
-        git(farm.clone.path(), &["config", "filter.slow.smudge", "cat"]);
         (farm, pids.into_iter().map(Value::from).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_factory_on_a_copied_data_folder_ends_no_git_of_the_original() {
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        let hold = tempfile::NamedTempFile::new().unwrap();
+        let held = format!(
+            "while [ -e '{}' ]; do sleep 0.1; done; cat",
+            hold.path().display()
+        );
+        let (farm, pids) = TriageFarm::in_its_checkout(command, &held).await;
+        let gits = Sleepers(pids);
+        let copy = copy_of(farm.data.path());
+
+        // Without a tracker no Plant starts, so the run waits for the un-plant.
+        for start in ["first", "second"] {
+            let other = Host::start_with(copy.path(), json!({}));
+            let (status, body) = send(
+                reqwest::Method::POST,
+                &other,
+                "/api/runs/2/stop",
+                &json!({}),
+            )
+            .await;
+            assert!(gits.0.iter().all(is_alive), "{command}, {start} start");
+            assert_eq!(status, 502, "{body}");
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains("another factory"), "{error}");
+        }
+
+        let other = Host::start_with(copy.path(), in_line(command, &[], &START_WRITES));
+        let not_started = |s: &Value| s["inbox"][0]["reason"] == "not started";
+        let notice = snapshot_until(&other, not_started).await["inbox"][0].clone();
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains("another factory"), "{notice}");
+        assert_eq!(other.tracker_writes(), [""; 0]);
+        assert!(gits.0.iter().all(is_alive), "{command}");
+
+        drop(hold);
+        farm.until_run_is_at("running", stage).await;
+        farm.inbox_of(0).await;
+        assert_eq!(farm.worktrees(), 1);
     }
 }
 
@@ -11236,6 +11453,13 @@ fn forget_the_worktree(farm: &TriageFarm, command: &str) -> std::path::PathBuf {
 
 /// As a git that is killed while it deletes: it drops the record first.
 async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
+    let farm = killed_in_its_checkout(command).await;
+    let left = forget_the_worktree(&farm, command);
+    (farm, left)
+}
+
+/// The factory and its git are gone, and git still knows the worktree.
+async fn killed_in_its_checkout(command: &str) -> TriageFarm {
     let (farm, pids) = TriageFarm::cut_off_in_its_checkout(command, "exec sleep 60").await;
     let gits = Sleepers(pids);
     for pid in &gits.0 {
@@ -11243,8 +11467,136 @@ async fn forgotten_by_git(command: &str) -> (TriageFarm, std::path::PathBuf) {
         let _ = Command::new("kill").args(kill).status();
     }
     wait_for(|| !gits.0.iter().any(is_alive)).await;
-    let left = forget_the_worktree(&farm, command);
-    (farm, left)
+    farm
+}
+
+/// The factory and its git are gone before that git made the worktree of run 2.
+async fn killed_in_its_fetch(command: &str) -> TriageFarm {
+    let mut farm = TriageFarm::waits_to(command).await;
+    farm.silence_the_remote();
+    farm.stop_run(1).await;
+    wait_for(|| !farm.pids_of_fetches().is_empty()).await;
+    farm.kill_the_factory();
+    drop(Sleepers(farm.pids_of_fetches()));
+    let unset = ["config", "--unset", "remote.origin.uploadpack"];
+    git(farm.clone.path(), &unset);
+    farm
+}
+
+impl TriageFarm {
+    /// Makes the folder at the path of the worktree by hand, with a file. Returns both.
+    fn make_by_hand(&self, command: &str) -> [std::path::PathBuf; 2] {
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        let folder = worktree_in(self.clone.path(), self.data.path(), command, &item);
+        std::fs::create_dir_all(&folder).unwrap();
+        let notes = folder.join("notes.md");
+        std::fs::write(&notes, "mine").unwrap();
+        [folder, notes]
+    }
+}
+
+#[tokio::test]
+async fn a_restart_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_off_start() {
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        for git_made_one in [false, true] {
+            let farm = if git_made_one {
+                let farm = killed_in_its_checkout(command).await;
+                let [checkout, _] = farm.make_by_hand(command);
+                std::fs::remove_dir_all(checkout).unwrap();
+                farm
+            } else {
+                killed_in_its_fetch(command).await
+            };
+            let [folder, notes] = farm.make_by_hand(command);
+
+            let farm = farm.restarted(in_line(command, &[], &START_WRITES));
+
+            farm.until_not_started("Move or remove it").await;
+            let case = format!("{command}, git made one: {git_made_one}");
+            let kept = std::fs::read_to_string(&notes).unwrap_or_default();
+            assert_eq!(kept, "mine", "{case}");
+
+            std::fs::rename(&folder, farm.data.path().join("moved")).unwrap();
+            if git_made_one && command == "work" {
+                let (_, body) = farm.work().await;
+                let error = body["error"].as_str().unwrap();
+                assert!(error.contains("already exists"), "{case}: {error}");
+                git(farm.clone.path(), &["branch", "-D", BRANCH]);
+            }
+            let (status, body) = farm.start_run(command, &run_settings()).await;
+            assert_eq!(status, 200, "{case}: {body}");
+            farm.until_run_is_at("running", stage).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_un_plant_never_deletes_a_folder_that_was_made_by_hand_since_the_cut_off_start() {
+    let farm = killed_in_its_checkout("work").await;
+    std::fs::remove_dir_all(farm.worktree()).unwrap();
+    let [_, notes] = farm.make_by_hand("work");
+    // Without a tracker no Plant starts, so the run waits for the un-plant.
+    let farm = farm.restarted(json!({}));
+
+    farm.stop_run(2).await;
+
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn a_folder_that_was_made_by_hand_stays_after_the_tracker_refused_an_un_plant() {
+    let farm = TriageFarm::hangs_after_the_claim("triage").await;
+    let [checkout, _] = farm.make_by_hand("triage");
+    std::fs::remove_dir_all(checkout).unwrap();
+    let [_, notes] = farm.make_by_hand("triage");
+    let farm = farm.restarted(in_line("triage", &["kurokeita"], &[]));
+    farm.until_agents_started(1).await;
+
+    let (status, body) = farm.command_of(2, "stop", &json!({})).await;
+
+    assert_eq!(status, 502, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("could not be taken back"), "{error}");
+    assert!(error.contains("Move or remove it"), "{error}");
+
+    farm.host.script(&in_line("triage", &[], &START_WRITES));
+    farm.stop_run(1).await;
+    farm.until_not_started("Move or remove it").await;
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn a_folder_that_was_made_by_hand_during_the_fetch_of_a_start_stays() {
+    for (command, labels) in [("work", &["ready-for-agent"][..]), ("triage", &[])] {
+        let scenario = triage_scenario(facts(labels, &[]), &START_WRITES, json!({}));
+        let farm = TriageFarm::start(&scenario).await;
+        let [folder, notes] = farm.make_by_hand(command);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let (folder, file) = (folder.display(), notes.display());
+        let makes = format!("mkdir '{folder}' && printf mine > '{file}'; git-upload-pack");
+        let set = ["config", "remote.origin.uploadpack", &makes];
+        git(farm.clone.path(), &set);
+
+        let (status, body) = farm.start_run(command, &run_settings()).await;
+
+        assert_eq!(status, 502, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("Move or remove it"), "{error}");
+        assert_eq!(std::fs::read_to_string(notes).unwrap(), "mine");
+        assert!(!farm.has_branch(BRANCH));
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_was_added_to_a_cut_off_checkout_goes_with_it() {
+    let farm = killed_in_its_checkout("work").await;
+    let [_, notes] = farm.make_by_hand("work");
+
+    let farm = farm.restarted(in_line("work", &[], &START_WRITES));
+
+    farm.until_run_is_at("running", "verify").await;
+    farm.inbox_of(0).await;
+    assert!(!notes.exists());
 }
 
 #[tokio::test]
@@ -14796,6 +15148,12 @@ async fn no_teardown_waits_for_another_project_once_one_failed_on_the_devs_click
     assert_eq!(worktree["waitsFor"], Value::Null);
 
     assert_eq!(awaited().await, Value::Null);
+    // The merge was read by now, but it is not what this Notice is about.
+    let snapshot = snapshot_until(&farm.host, |_| true).await;
+    let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+    let notice = inbox.find(|n| n["reason"] == "teardown due").unwrap();
+    let body = notice["body"].as_str().unwrap();
+    assert!(body.contains("The teardown failed."), "{body}");
 }
 
 #[tokio::test]
@@ -15484,7 +15842,10 @@ async fn a_waiting_plant_starts_or_ends_only_once_the_project_of_a_pull_request_
         if is_cut_off {
             let path = worktree.to_str().unwrap();
             git(clone, &["worktree", "add", "-q", "-b", "earlier", path]);
-            let cut = json!({"clone_path": clone, "branch": null});
+            let made = worktree.metadata().unwrap();
+            let inode = std::os::unix::fs::MetadataExt::ino(&made);
+            let folder = json!({"inode": inode, "created": made.created().ok()});
+            let cut = json!({"clone_path": clone, "branch": null, "folder": folder});
             let written = json!({"claimed": false, "untagged": [], "moved": null});
             let begun = json!({"cut": cut, "written": written}).to_string();
             db.execute("UPDATE runs SET begun = ?1", [begun]).unwrap();
@@ -15714,6 +16075,79 @@ async fn an_unasked_teardown_waits_until_the_project_of_an_unmerged_pull_request
         } else {
             wait_for(|| !worktree.exists()).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_notice_from_a_failed_read_of_a_merge_goes_away_once_the_waiting_teardown_reads_it() {
+    for (state, stopped_by, says) in [
+        ("Done", None, "not seen every pull request"),
+        ("Committed", Some("It was Done."), "open again"),
+    ] {
+        let push = format!("git push -q -u origin {SEED_BRANCH}");
+        let claude = working(json!({"implement": {"run": COMMIT}, "draft-pr": {"run": push}}));
+        let started = azure_run_scenario(&azure_seed("Committed", "", "me"), &[], &claude);
+        let runs = AzureRuns::start(started).await;
+        assert_eq!(runs.command("work", &run_settings()).await.0, 200);
+        runs.until_run_is("finished").await;
+        let (clone, data) = (runs.farm.clone.path(), runs.farm.data.path());
+        let worktree = worktree_in(clone, data, "work", "acme_agents-farm-1");
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        let db = rusqlite::Connection::open(data.join("agents_farm.sqlite")).unwrap();
+        db.execute("UPDATE runs SET stopped_by = ?1", [stopped_by])
+            .unwrap();
+        // The poll of Web fails, so the teardown waits for it.
+        let web = clone_with_origin(Some(&format!("{AZURE_URL}/_git/web")));
+        let body = json!({"name": "Web", "areaPath": "agents-farm\\Cellar"});
+        let body = azure_body(web.path(), &body);
+        let host = &runs.farm.host;
+        let added = send(reqwest::Method::POST, host, "/api/projects", &body).await;
+        assert_eq!(added.0, 200, "{}", added.1);
+        // Its own two are merged, and the last one is in Web. The read of any not in `readable` fails.
+        let show = |title: &str, readable: &[i64]| {
+            let mut seed = azure_seed(state, "", "me");
+            seed["items"]["value"][0]["fields"]["System.Title"] = title.into();
+            let shows = readable.iter().map(|id| {
+                let shown = json!({"pullRequestId": id, "status": "completed",
+                    "isDraft": false, "lastMergeSourceCommit": {"commitId": head}});
+                let show = ["repos", "pr", "show", "--id", &id.to_string()];
+                az_call(&show, Value::Null, &shown)
+            });
+            let shows: Vec<_> = shows.collect();
+            host.script(&azure_linked_to(
+                seed,
+                &[(2, None), (2, None), (3, None)],
+                &shows,
+            ));
+        };
+        let due = |s: &Value| {
+            let mut inbox = s["inbox"].as_array().unwrap().iter();
+            inbox.find(|n| n["reason"] == "teardown due").cloned()
+        };
+
+        show("one fails", &[1]);
+        let notice = due(&snapshot_until(host, |s| due(s).is_some()).await).unwrap();
+        let body = notice["body"].as_str().unwrap();
+        assert!(body.contains(says), "{body}");
+
+        // The second title comes a poll later, so the host is through with the first poll.
+        for title in ["the other one fails", "it fails again"] {
+            show(title, &[2]);
+            let is_shown = |p: &Value| item(p, 1).is_some_and(|w| w["title"] == title);
+            poll_until(host, is_shown).await;
+        }
+        let snapshot = snapshot_until(host, |_| true).await;
+        assert_eq!(
+            due(&snapshot).map(|n| n["id"].clone()),
+            Some(notice["id"].clone())
+        );
+
+        show("both are read", &[1, 2]);
+        let waits =
+            |s: &Value| s["farm"]["polls"]["1"]["worktrees"]["1"]["waitsFor"] == json!(["Web"]);
+        let snapshot = snapshot_until(host, waits).await;
+        assert_eq!(due(&snapshot), None, "{state}");
+        assert!(worktree.exists());
     }
 }
 
