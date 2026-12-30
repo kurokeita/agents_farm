@@ -1608,7 +1608,7 @@ async fn prepare_run(
                 if !end_leftover_git(state, &worktree).await {
                     let path = worktree.display();
                     return Err(failed(format!(
-                        "could not remove the old worktree {path}: a git of an earlier start may still write into it. Remove it before you start a run"
+                        "could not remove the old worktree {path}: a git of an earlier start may still write into it. End that git and remove the folder before you start a run"
                     )));
                 }
                 tokio::fs::remove_dir_all(&worktree)
