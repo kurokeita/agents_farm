@@ -278,11 +278,14 @@ test("one press of Home or End crosses a long transcript that was never shown", 
 	expect(await fromEnd(log), "End in a glide").toBeLessThan(5);
 	await page.keyboard.press("Home");
 	await expect.poll(() => top(log)).toBe(0);
-	await page.keyboard.press("PageDown");
-	await expect.poll(() => top(log)).toBeGreaterThan(20);
-	await page.keyboard.press("Home");
-	await page.waitForTimeout(600);
-	expect(await top(log), "Home in a glide").toBe(0);
+	for (const key of ["PageDown", "ArrowDown", "End"]) {
+		await page.keyboard.press(key);
+		// Often enough to see the glide of Arrow Down, which is over within about 150 ms.
+		await expect.poll(() => top(log), { intervals: [10] }).toBeGreaterThan(0);
+		await page.keyboard.press("Home");
+		await page.waitForTimeout(600);
+		expect(await top(log), `Home just after ${key}`).toBe(0);
+	}
 });
 
 // Only macOS scrolls to the end with Cmd+Down.
