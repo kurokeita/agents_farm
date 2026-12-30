@@ -225,6 +225,42 @@ test("the live transcript stays pinned to its end while the last message grows",
 	expect(external).toEqual([]);
 });
 
+test("a row that arrives as the box grows leaves the live transcript at its end", async ({
+	page,
+}) => {
+	// The gaps let each scroll to the end finish. One still under way would bring a lost end back.
+	const gap = Array(2).fill({ type: "system", subtype: "status" });
+	const lines = [
+		...Array.from({ length: 60 }, (_, i) => says(`Finished message ${i}`)),
+		...Array.from({ length: 150 }, (_, i) => [says(`Row ${i}`), ...gap]).flat(),
+		{ type: "result" },
+	];
+	writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
+	await pane.getByRole("tab", { name: "Transcript" }).click();
+	const log = pane.getByRole("log");
+	await expect(log).toContainText(/Row \d/);
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+	// Many times, since only some rows arrive in that frame, and an end once lost stays lost.
+	await log.evaluate(async (log: HTMLElement) => {
+		// Ever longer, so the box does not keep to the rhythm of the rows.
+		const wait = (i: number) => new Promise((done) => setTimeout(done, 80 + i));
+		for (let i = 0; i < 30; i++) {
+			log.style.flex = `0 0 ${log.offsetHeight - 40}px`;
+			await wait(i);
+			log.removeAttribute("style");
+			// Reading the layout moves the scroll position before the list hears of the new size.
+			log.getBoundingClientRect();
+			await wait(i);
+		}
+	});
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+});
+
 const homeKeys = ["Home", ...(platform() === "darwin" ? ["Meta+ArrowUp"] : [])];
 test("one press of Home or End crosses a long transcript that was never shown", async ({
 	page,

@@ -319,12 +319,24 @@ const observeRect: typeof observeElementRect = (list, onRect) => {
 			(list.scrollRect?.height ?? 0) -
 			(list.scrollOffset ?? 0) <=
 		threshold;
-	return observeElementRect(list, (rect) => {
+	// A box that grows at the end moves the scroll position, and the browser can report that before the
+	// new size. This listener runs before the list's own, so the list never pairs it with the old size.
+	const box = list.scrollElement;
+	const onScroll = () => {
+		if (box && box.clientHeight > (list.scrollRect?.height ?? 0))
+			list.scrollRect = { width: box.clientWidth, height: box.clientHeight };
+	};
+	box?.addEventListener("scroll", onScroll);
+	const stop = observeElementRect(list, (rect) => {
 		const shrunk = rect.height < (list.scrollRect?.height ?? 0);
 		const follow = shrunk && list.isAtEnd();
 		onRect(rect);
 		if (follow) list.scrollToEnd();
 	});
+	return () => {
+		box?.removeEventListener("scroll", onScroll);
+		stop?.();
+	};
 };
 
 function TranscriptList({ stage }: { stage: string }) {
