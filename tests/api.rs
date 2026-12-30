@@ -2873,6 +2873,96 @@ async fn an_unasked_teardown_skill_waits_and_then_looks_for_unsaved_work_again()
     }
 }
 
+#[tokio::test]
+async fn an_unasked_teardown_that_waited_leaves_the_line_once_it_is_not_due_any_more() {
+    for change in [
+        "a new pull request",
+        "only an old merge is left",
+        "a failed poll",
+        "the folder is gone",
+        "the other project is removed",
+        "the other project has a new Tracker URL",
+    ] {
+        let farm = TriageFarm::full_with_a_worktree().await;
+        let web = farm.add_web().await;
+        let old_merge = "INSERT INTO merges SELECT id, tracker_url, ?1, json_array(?2), 1
+             FROM projects WHERE id = 1";
+        let old = rusqlite::params![TRIAGED as i64, IN_ANOTHER_REPO];
+        assert_eq!(farm.db().execute(old_merge, old), Ok(1));
+        // Its own one and the old one are merged, and the open one counts for Web only.
+        let mut due = farm.reopened_beside("OPEN");
+        let nodes = &mut due["closedByPullRequestsReferences"]["nodes"];
+        let mut old = nodes[0].clone();
+        old["url"] = IN_ANOTHER_REPO.into();
+        nodes.as_array_mut().unwrap().push(old);
+        farm.show(due.clone());
+        farm.until_teardown_is(true).await;
+        let agents = farm.prompts().len();
+
+        let mut changed = due.clone();
+        let nodes = &mut changed["closedByPullRequestsReferences"]["nodes"];
+        match change {
+            "a new pull request" => {
+                let mut new = nodes[0].clone();
+                new["url"] = "https://github.com/acme/widgets/pull/4".into();
+                new["state"] = "OPEN".into();
+                nodes.as_array_mut().unwrap().push(new);
+                farm.polled(&changed).await;
+            }
+            "only an old merge is left" => {
+                nodes.as_array_mut().unwrap().remove(0);
+                farm.polled(&changed).await;
+            }
+            "a failed poll" => {
+                farm.host.script(&json!({}));
+                poll_until(&farm.host, |p| p["status"] == "failed").await;
+            }
+            "the folder is gone" => {
+                let folder = farm.worktree();
+                let remove = ["worktree", "remove", "--force", folder.to_str().unwrap()];
+                git(farm.clone.path(), &remove);
+            }
+            "the other project is removed" => {
+                assert_eq!(remove(&farm.host, 2).await.0, 200);
+            }
+            _ => {
+                let origin = "https://github.com/acme/web.git";
+                git(web.path(), &["remote", "set-url", "origin", origin]);
+                // To another tracker and back, in a spelling that is no call of the scenario, so that
+                // each poll fails. A save that only respells the URL changes nothing.
+                for url in ["https://github.com/acme/widgets", &OUR_URL.to_uppercase()] {
+                    let (status, body) = edit_project(&farm.host, 2, web.path(), url).await;
+                    assert_eq!(status, 200, "{body}");
+                }
+            }
+        }
+        farm.stop_run(2).await;
+
+        let is_over = |s: &Value| {
+            let worktree = &s["farm"]["polls"]["1"]["worktrees"][TRIAGED.to_string()];
+            worktree["tearingDown"] != true
+        };
+        let snapshot = snapshot_until(&farm.host, is_over).await;
+        let mut inbox = snapshot["inbox"].as_array().unwrap().iter();
+        assert!(
+            inbox.all(|n| n["reason"] != "teardown due"),
+            "{change}: {snapshot}"
+        );
+        assert_eq!(farm.prompts().len(), agents, "{change}");
+        until_at_work(&farm.host, &[]).await;
+        if change == "the folder is gone" {
+            continue;
+        }
+        assert!(farm.worktree().exists(), "{change}");
+
+        due["closedByPullRequestsReferences"]["nodes"][1]["state"] = "MERGED".into();
+        std::fs::write(farm.fake_file("go"), "").unwrap();
+        let stages = working(farm.teardown_held_by("go"));
+        farm.host.script(&triage_scenario(due, &[], stages));
+        wait_for(|| !farm.worktree().exists()).await;
+    }
+}
+
 /// An agent that shows nothing until it is paused.
 fn silent(farm: &TriageFarm) -> Value {
     let replay = farm.host.fakes.path().join("silent");
