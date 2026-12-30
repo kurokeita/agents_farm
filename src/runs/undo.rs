@@ -110,11 +110,8 @@ async fn end_git_in(table: &str, worktree: &Path) -> Option<bool> {
         // As in `Thu Jan  1 00:00:00 1970`.
         let (started, command) = rest.trim_start().split_at_checked(24)?;
         // With a space at the end, where a `git worktree remove` has the path.
-        Some((
-            pid.parse().ok()?,
-            started,
-            format!("{} ", command.trim_start()),
-        ))
+        let command = format!("{} ", command.trim_start());
+        Some((pid.parse().ok()?, started, command))
     });
     let gits = processes.filter(|(_, _, command)| has_the_name(command));
     let gits: Vec<_> = gits.collect();
