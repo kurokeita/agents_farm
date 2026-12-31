@@ -15,7 +15,7 @@ use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::kill_tree;
 use crate::projects::{AppState, run_read_only};
-use crate::stages::Stage;
+use crate::stages::{Stage, quoted};
 
 /// What a run start did so far.
 #[derive(Default, Serialize, Deserialize)]
@@ -269,19 +269,18 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
 }
 
 /// What the dev has to do about a cut-off start that the host never takes back.
-fn left_for_the_dev(begun: &Begun, cut: &Cut, worktree: &Path, stage: Stage) -> String {
-    let (clone, path) = (&cut.clone_path, worktree.display());
+fn left_for_the_dev(cut: &Cut, written: &StartWrites, worktree: &Path, stage: Stage) -> String {
+    let (clone, path) = (quoted(&cut.clone_path), quoted(&worktree.to_string_lossy()));
     let mut left = vec![if stage == Stage::Triage {
         "The worktree: leave it. The next triage of this work item replaces it.".into()
     } else {
-        format!("The worktree: run `git -C '{clone}' worktree remove --force --force '{path}'`.")
+        format!("The worktree: run `git -C {clone} worktree remove --force --force {path}`.")
     }];
     if let Some(branch) = &cut.branch {
         left.push(format!(
-            "The branch `{branch}`: run `git -C '{clone}' branch -D {branch}` after that."
+            "The branch `{branch}`: run `git -C {clone} branch -D {branch}` after that."
         ));
     }
-    let written = &begun.written;
     if written.claimed {
         left.push("The claim on the tracker: unassign yourself.".into());
     }
@@ -327,12 +326,12 @@ pub(super) async fn take_back_cut_off(
         let look = end_leftover_git(state, &worktree).await;
         if look == Err(Leftover::NotOurs) {
             let why = not_ours(&worktree);
-            let mut why = format!("What the cut-off start left could not be taken back: {why}");
+            let mut error = format!("What the cut-off start left could not be taken back: {why}");
             if is_last_try {
-                let left = left_for_the_dev(&begun, cut, &worktree, stage);
-                why = format!("{why}.\n\n{left}");
+                let left = left_for_the_dev(cut, &begun.written, &worktree, stage);
+                error += &format!(".\n\n{left}");
             }
-            return Err(why);
+            return Err(error);
         }
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. One
         // that git still knows is left to git: without its `.git` file, git would keep the record for
@@ -455,9 +454,8 @@ mod tests {
             moved: Some(("New".into(), "Committed".into())),
             ..StartWrites::default()
         };
-        let begun = Begun { cut: None, written };
 
-        let left = left_for_the_dev(&begun, &cut, Path::new("/clone/worktree"), Stage::Verify);
+        let left = left_for_the_dev(&cut, &written, Path::new("/clone/worktree"), Stage::Verify);
 
         let (_, left) = left.split_once("\n\n").unwrap();
         let remove = "git -C '/clone' worktree remove --force --force '/clone/worktree'";
