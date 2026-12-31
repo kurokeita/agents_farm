@@ -1582,7 +1582,7 @@ fn review_threads(url: &str, pages: &[&[Value]]) -> Value {
     })
 }
 
-fn gh_calls_for_repo(scenario: &Value, owner: &str, name: &str) -> Value {
+fn gh_calls_for_repo(scenario: &Value, owner: &str, name: &str) -> Vec<Value> {
     let ours = scenario["gh"].to_string();
     let theirs = ours
         .replace("owner=kurokeita", &format!("owner={owner}"))
@@ -1593,7 +1593,6 @@ fn gh_calls_for_repo(scenario: &Value, owner: &str, name: &str) -> Value {
 
 fn with_widgets_too(mut scenario: Value) -> Value {
     let theirs = gh_calls_for_repo(&scenario, "acme", "widgets");
-    let theirs = theirs.as_array().unwrap().clone();
     scenario["gh"].as_array_mut().unwrap().extend(theirs);
     scenario
 }
@@ -14680,7 +14679,7 @@ async fn a_worktree_name_has_only_lowercase_letters_digits_and_single_hyphens() 
         ("work", TriageFarm::held_scenario(stages)),
     ] {
         let farm = TriageFarm::start(&scenario).await;
-        scenario["gh"] = gh_calls_for_repo(&scenario, "Acme", "My__Shop.Api_");
+        scenario["gh"] = gh_calls_for_repo(&scenario, "Acme", "My__Shop.Api_").into();
         farm.host.script(&scenario);
         let (clone, data) = (farm.clone.path(), farm.data.path());
         let url = "https://github.com/Acme/My__Shop.Api_";
