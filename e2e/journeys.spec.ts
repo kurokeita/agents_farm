@@ -441,13 +441,8 @@ test("the Inbox button gets the focus when a pane opened from the pinned inbox c
 test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
 	page,
 }) => {
-	const access = "repo view acme/web --json nameWithOwner";
 	farm = await startFarm((at) => ({
-		gh: [
-			...ghCalls([ready]),
-			{ args: access.split(" "), stdout: "{}" },
-			{ args: unready.split(" ") },
-		],
+		gh: [...ghCalls([ready]), { args: unready.split(" ") }],
 		claude: { ...triage, asks: false, until: at("never") },
 	}));
 	await farm.addProject();
@@ -488,11 +483,9 @@ test("a work item leaves the other project on its tracker until its worktree is 
 test("a project's name of one long word wraps on a phone wherever it shows", async ({
 	page,
 }) => {
-	const access = "repo view acme/web --json nameWithOwner";
-	farm = await startFarm(() => ({
-		gh: [...ghCalls([issue]), { args: access.split(" "), stdout: "{}" }],
-		claude: triage,
-	}));
+	const another = { ...issue, number: 8, title: "Add a greeting" };
+	const gh = ghCalls([issue, another]);
+	farm = await startFarm(() => ({ gh, claude: triage }));
 	const name = "acmewidgets".repeat(8);
 	await farm.addProject({ name });
 	await farm.addWebProject();
@@ -511,12 +504,16 @@ test("a project's name of one long word wraps on a phone wherever it shows", asy
 	await fits(page.getByRole("dialog", { name: `Remove ${name}?` }));
 
 	await page.goto(`${farm.host.base}/projects/2`);
-	await toolbarButton(page, "Seed bag · 1").click();
+	await toolbarButton(page, "Seed bag · 2").click();
 	await page.getByRole("button", { name: "Plant for triage #7" }).click();
 	expect(await farm.post("/1/work-items/7/triage", workSettings)).toBe(200);
 	await page.getByRole("button", { name: "Start run" }).click();
 	const bag = page.getByRole("dialog", { name: /Seed bag/ });
 	await fits(bag.getByRole("alert"));
+	await bag.getByRole("button", { name: another.title }).click();
+	await fits(page.getByRole("dialog", { name: another.title }));
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(bag).toBeHidden();
 	await fits(page.getByRole("main").getByRole("alert"));

@@ -76,6 +76,7 @@ a {
 /* A project's name can be one long word. */
 .tab,
 .banner,
+.form-error,
 .pane > small {
 	overflow-wrap: anywhere;
 }
@@ -344,7 +345,6 @@ textarea.pixel-input {
 	order: 1;
 	max-height: 25vh;
 	overflow-y: auto;
-	overflow-wrap: anywhere;
 }
 
 .form-warning {

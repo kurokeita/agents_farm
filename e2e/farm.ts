@@ -70,7 +70,10 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 			[page({ pullRequest: { url: pullRequest, reviewThreads } })],
 		),
 		{ args: auth.split(" "), stdout: "[]" },
-		{ args: ["repo", "view", repo, "--json", "nameWithOwner"], stdout: "{}" },
+		...[repo, "acme/web"].map((of) => ({
+			args: ["repo", "view", of, "--json", "nameWithOwner"],
+			stdout: "{}",
+		})),
 	];
 }
 
