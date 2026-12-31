@@ -19,10 +19,12 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 13. [Farm view](#farm-view)
 14. [Daemon mode](#daemon-mode)
 15. [Config file](#config-file)
-16. [Linux](#linux)
-17. [Testing](#testing)
-18. [Unverified facts](#unverified-facts)
-19. [Out of scope](#out-of-scope)
+16. [Remote access](#remote-access)
+17. [Security of the page](#security-of-the-page)
+18. [Linux](#linux)
+19. [Testing](#testing)
+20. [Unverified facts](#unverified-facts)
+21. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -30,7 +32,7 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 
 agents_farm is a factory for one dev on one machine. It polls the work items of Azure DevOps and GitHub projects, shows each project as a farm, and runs Claude agents on a work item through a staged delivery pipeline. The dev reads live transcripts, answers agent questions in an inbox, and gives feedback while a run is in progress.
 
-- **Single user, localhost.** The factory serves one dev from their own machine. It has no accounts and no hosted mode.
+- **Single user, on the dev's own machine.** The factory serves one dev from their own machine: under `localhost` at the desk, and under the remote names for a trusted device of the dev's tailnet. It has no accounts and no hosted mode. See Remote access.
 - **Claude only.** Every agent is a Claude process.
 - **Trackers through the CLIs.** The factory reaches Azure DevOps through `az` and GitHub through `gh`, with the dev's existing logins. It stores no tracker credentials.
 - **The factory builds itself.** After the first release, this repository is the first project set up in the factory. Every rule in this spec must hold when the factory's agents edit the factory's own code.
@@ -525,7 +527,7 @@ Review threads and the clip:
 ### Polling, not push
 
 - The factory polls both trackers. See Backend for the interval and the loop.
-- It uses no webhooks and no service hooks, because both need an endpoint the tracker can reach and a localhost factory has none.
+- It uses no webhooks and no service hooks, because both need an endpoint the tracker can reach, and the factory has none: it answers at the desk and on the dev's tailnet only.
 - Polling is cheap on both trackers for one user, and on GitHub an idle poll with a conditional request is free.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)
@@ -1743,8 +1745,10 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
 | The binary on disk is no longer the one that the daemon runs | new version | the new version, and the command `agents_farm daemon restart` | none | the daemon is restarted |
 | The host cannot use the config file while it runs | config file | the file, the key and the reason, and that the last good `tracker_writes` value holds | none | the host can use the file again |
+| Remote access is down: its state is Log in needed or Waiting for approval, it is Reconnecting for 5 minutes without a break, or the `tailscaled` died | remote access down | the state of remote access | none | the next read shows the state On |
 
-- The new version Notice and the config file Notice belong to no project and to no work item. The factory has at most one of each at a time. See Daemon mode and Config file.
+- The new version Notice, the config file Notice and the Notice "Remote access is down" belong to no project and to no work item. The factory has at most one of each at a time. See Daemon mode, Config file and Remote access.
+- The Notice "Remote access is down" is not raised during setup. See Remote access.
 - A crash of the factory raises no Notice of its own. The restart Notice on each run that it interrupted is the only one, and a crash with no run in flight raises none.
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
@@ -1806,13 +1810,13 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 Checked against the documentation on 2026-12-25:
 
 - [Firefox allows a permission request only in response to a click or a similar gesture, since version 72](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static#browser_compatibility). [Chromium's source](https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/modules/notifications/notification.cc) only logs a violation without one. So the page waits for the first one instead of asking while it loads.
-- Both browsers need a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) for notifications, and `localhost` and `127.0.0.1` count as one.
+- Both browsers need a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) for notifications. `localhost` and `127.0.0.1` count as one, and a remote name is HTTPS, so it is one too.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7827954304), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29)
 
 ## Backend
 
-The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer.
+The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, and reads the state of its `tailscaled` while remote access is on. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
 
 ### Factory data folder
 
@@ -1851,13 +1855,16 @@ The SQLite file holds:
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
 - For each work item, the merged pull requests that a teardown was due for or that a run start stored, and whether a run start stored them, which makes them old. See Teardown.
+- For remote access: whether the switch is on, the remote names, and the salted hash of the password. See Remote access.
+- The trusted devices: for each one the hash of its token, its label, when it was let in and when it was last seen.
+- The count of wrong tries of the password, and the lock.
 
 The SQLite file never holds:
 
 - Local state. The host derives it again on every poll.
 - Tracker facts. They live in memory, and the host fetches them again at startup.
 - Stream log content.
-- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill.
+- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill. Of the password and of a trusted device's token it stores only a hash.
 
 A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
 
@@ -1894,7 +1901,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - Every event carries data, `{}` when it has nothing to say, because a browser drops an event without data.
-- Limit: each open tab holds one stream, and a browser allows about six connections to one host over HTTP/1.1. With a sixth tab of the factory in Chromium, or a seventh in Firefox, commands wait until a tab is closed.
+- Limit at the desk: each open tab holds one stream, and a browser allows about six connections to one host over HTTP/1.1. With a sixth tab of the factory in Chromium, or a seventh in Firefox, commands wait until a tab is closed. Under a remote name the stream also arrives over HTTP/2, seen through Tailscale Serve with client 1.106.7.
+- Under a remote name the stream answers 401 to a device that is not trusted. The open streams of a trusted device end at once when it is removed, when its 14 days end and when the password changes. See Remote access.
 - A transcript opened late loads from its stream log first, then follows the stream.
 - The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked at the same place of the same stage of the run before this one, the oldest first. Only a parallel stage has more than one place, so a reviewer never gets the events of another. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading. An agent that never started has no log of its own, so its load answers 410 when the logs of all the agents before it are gone.
@@ -1932,6 +1940,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
+- Remote access adds these commands: the login with the password, Log out, the list of the trusted devices and the Remove of one, and, at the desk only, the switch, the save of the remote names and the save of the password. See Remote access for each.
+- Under a remote name every command but the login answers 401 to a device that is not trusted, and each desk only command answers 403: those of remote access above, the add and the removal of a project, a save of a project field that names a folder on the machine, and the folder listing of a path picker.
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
 - Each request returns its own success or error.
 - The backend passes tracker content to the frontend untouched, except the quotes of Azure DevOps Markdown. See Frontend stack for rendering and sanitizing.
@@ -2011,19 +2021,6 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would find the released factory's data folder in use and end, or, with the released factory down, take over its runs.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
 
-### Pages of other sites
-
-A page of another site that is open in the dev's browser can reach `localhost` too. The backend keeps it out with three rules:
-
-- **The `Host` header.** The backend answers only requests whose `Host` header names `localhost` or `127.0.0.1`. Any other name gets 403, so a site that points its own name at this machine gets nothing.
-- **The origin check.** It covers every `/api` request, any method, the event stream included. A page load is not checked, so a link from another site still opens the farm.
-  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes. Any other value, `same-site` included, gets 403.
-  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
-  - A request with neither header passes. That is `curl` or a script, and a local process can do anything already.
-- **No framing and no CORS.** Every response carries `Content-Security-Policy: frame-ancestors 'none'`, a 403 included. The backend never sends an `Access-Control-*` header, so a preflight fails.
-
-Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
-
 ### Single-binary release
 
 - The release is one binary with the frontend bundle embedded in it.
@@ -2047,6 +2044,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - The frontend's event stream reconnects after the restart. See Frontend stack.
 - A development instance sets its own data folder and port through the environment overrides.
 - In development the dev turns tracker writes on and off in the `config.toml` of the development data folder, not in the repo's `.env`.
+- Development has no `Content-Security-Policy`, since Vite serves the page there. See Security of the page.
 
 ### Transcript retention and deletion
 
@@ -2116,6 +2114,8 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - Node is needed to build from source. It is never needed to run the released binary.
 - Nothing built is committed.
 - In a debug build, `rust-embed` reads the files from disk instead of embedding them.
+- The build never inlines an asset as a `data:` address: Vite's `assetsInlineLimit` is 0.
+- The login page and the 403 page are built files with no inline script and no inline style. See Security of the page.
 - The backend serves the embedded files. See Backend.
 
 ### Development setup
@@ -2137,6 +2137,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The frontend runs a watchdog: it opens a fresh stream on a stream error, or after 30 seconds without any event or heartbeat.
 - The watchdog runs in development and in release alike.
 - The reason for the watchdog: `EventSource` does not reconnect by itself through the Vite proxy after a backend restart.
+- A 401 from any API call or from the stream shows the login page in place of the farm. The installed app shows it full screen. See Remote access.
 - **Unverified:** that the watchdog recovers the stream through the Vite proxy in both failure modes: a stream left open forever, and a stream closed for good by the proxy's 502 response. Nothing was run in a browser.
 
 ### State and commands
@@ -2157,6 +2158,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - Tracker content arrives as Markdown or as HTML, and the frontend renders both.
 - The backend passes tracker content through untouched and says which of the two it is. The one exception is `&quot;` in Azure DevOps Markdown, which it turns back into a quote.
 - There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
+- DOMPurify is the first layer. The script policy of the page is the second. See Security of the page.
 - Comment bodies in threads go through the same path as the description.
 - Content that cannot be parsed, such as thousands of nested quotes, shows "The factory could not read this description." in its place. The rest of the page stays.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
@@ -2165,7 +2167,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 ### Tracker images
 
 - An image in tracker content shows as a placeholder that links to the work item in the tracker: a dashed box with the image's alt text, or "Image", and "open it in the tracker".
-- The reason: tracker images need a login that the browser on localhost does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
+- The reason: tracker images need a login that the factory's page does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
 - **Unverified:** that an image request without a cookie fails on either tracker. This is inferred from their docs.
 - v1 has no backend image proxy.
 
@@ -2442,6 +2444,8 @@ The Farmhands toolbar button opens the Farmhands pane. Its settings are one set 
 | Default model and effort, doing group | One model and one effort |
 | Tab title prefix | The start of the browser tab title. Starts as `Agents Farm`. See Inbox. |
 
+- A remote caller may change each of these settings. The password, the remote names and the switch of remote access are desk only: under a remote name they are hidden, with nothing in their place. See Remote access.
+
 ### Project dialog
 
 One dialog adds a project and edits one. It holds these fields:
@@ -2464,6 +2468,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Iteration | Azure DevOps projects |
 | Team | Azure DevOps projects with the team's current iteration |
 
+- **Desk only:** adding a project, removing one, every field that names a folder on the machine (the clone path, the instruction files, the working directories, and the setup and teardown scripts), and the folder listing that the pickers read. Under a remote name these are hidden at any width, with nothing in their place, and the API answers 403. A remote caller may change every other field. See Remote access.
 - The error of a refused save or removal, and the warning of a save whose auth check failed, stay in view while the dialog scrolls.
 - The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
 - The browser's Back and Forward leave the open dialog alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once the dialog is closed without a save. A save shows the project's farm.
@@ -2662,6 +2667,227 @@ The host cannot use a file that is not TOML, or that holds an unknown key, a val
 - It names every other `AGENTS_FARM_*` variable of its shell that it left out, and says to put the value in the config file.
 - A changed value in the config file needs `daemon restart`, never `daemon on` again.
 
+## Remote access
+
+Remote access lets the dev open the farm from another device of their tailnet, such as a phone. The factory still listens on loopback only. Two layers let a remote caller in: the tailnet policy decides who may connect, and the factory's own password decides who is let in. See [ADR 0005](adr/0005-remote-names-behind-a-tailscale-service-and-a-password.md).
+
+### The way in
+
+- A Tailscale Service named `farm` is the only way in from the tailnet. Its name is `farm.<tailnet>.ts.net`, with no port and no machine name in it, on the Service's own address.
+- The host of the Service is the tagged `tailscaled` that the factory runs as its child. See Daemon mode. The machine's own Tailscale stays logged in as the dev, untagged, and neither disturbs the other.
+- The `tailscaled` ends TLS, gets and renews the certificate of the name, and proxies plain HTTP to the factory's port on `127.0.0.1`. The factory has no TLS code, and it sees every remote request come from `127.0.0.1`.
+- Only the full name works over HTTPS. The short name and the IP address fail in the TLS handshake. The name lands in the public Certificate Transparency log.
+- The factory reads none of the headers that Tailscale sets, the identity headers included. Nothing may come to depend on them.
+- A Service needs Tailscale 1.86 or later on the host, and HTTPS certificates enabled for the tailnet. Services are in public beta on all plans.
+- The tagged `tailscaled` counts as one more device on the tailnet, named `farm-host`, with the tag as its owner and no key expiry.
+- The dev defines the Service `farm` in the tailnet's admin console, with the endpoint `tcp:443`, and pastes three entries into the tailnet policy. Both stay the dev's own steps:
+
+| Policy entry | What it says |
+| - | - |
+| `tagOwners` | `tag:farm-host` is owned by `autogroup:admin`. |
+| `autoApprovers` | Under `services`, `tag:farm-host` may host `svc:farm`. |
+| One grant | The dev's user may reach `svc:farm` on `tcp:443`. The tag gets no grant. |
+
+- Confirmed on macOS with Tailscale 1.106.7 and a stand-in server behind the Service: the name and its certificate opened with no warning on the Mac and in Chrome on iOS, the Mac's own Tailscale opened the name through the grant for the user, and a stream of server-sent events arrived with no buffering, 20 to 60 ms behind.
+
+**Unverified:** that the grant alone keeps out a caller that is not the dev's user. No such device was at hand.
+
+**Unverified:** the factory itself behind the Service: its own page, its event stream and the installed app. Every trial used a stand-in server.
+
+**Unverified:** Android, and Safari on iOS, through the Service.
+
+**Unverified:** that the Service and its certificate need no paid plan. The plan of the trial's tailnet is not recorded.
+
+**Unverified:** the login of the tagged `tailscaled`, the Service and the reads of its state on Linux.
+
+### The switch
+
+- Remote access has one switch, in the Remote access tab of Settings. There is no command for it.
+- **On:** the factory starts its `tailscaled`, logs it in with the tag `tag:farm-host` and the hostname `farm-host`, puts the Service `farm` in front of its own port, and fetches the certificate ahead, so no caller waits for it. The first request for a new certificate waits many seconds.
+- **The login:** the first On shows a login link once, for one browser login by the dev. A later On needs none, since the state stays in the data folder.
+- The tab shows the state of each step, and the policy entries to paste. It says that the tailnet can ask for the dev's Approve of the host in the admin console, also with the `autoApprovers` entry in place.
+- **After every login** of its `tailscaled` the factory sets the tag and the hostname, serves the Service and advertises it again by itself. A logout wipes all of them.
+- **Off:** the factory drains and clears the Service and stops its `tailscaled`. The state stays. The device stays on the tailnet until the dev removes it in the admin console, and the tab says so.
+- **A missing `tailscaled` binary:** the switch stays off, and the tab names the command that installs it.
+- The switch only opens the way in. See the next section for when the factory answers under a remote name.
+
+### The desk and remote names
+
+- **The desk** is any request under `localhost` or `127.0.0.1`. **The remote names** are the `ts.net` names that the dev typed in Settings. The factory never asks Tailscale for its name.
+- The factory checks the `Host` header of every request, and checks every request anew:
+
+| `Host` header | What the factory does |
+| - | - |
+| `localhost` or `127.0.0.1` | The request passes with no check of who calls, as in v1. The desk never gives the password. |
+| A remote name | The request passes only from a trusted device. This holds for the dev's own machine too, under the Service's name. |
+| Any other name | Status 403. |
+
+- **The 403** is a small page in the farm's style, for a page request and an API request alike. It holds only the text that says that the factory does not answer under that name. It has no login form.
+- The factory lets a caller in under a remote name only while there is at least one remote name and a password. Without either, it answers at the desk only, as v1, and Settings shows which of the two is missing.
+- The remote names are kept in the SQLite file. A change works at once, with no restart.
+- Any local process and any user of the machine is the desk.
+- A request to `127.0.0.1` and the factory's port carries no header of Tailscale, so only the `Host` header tells a remote request from the desk.
+
+### The password
+
+- The password is what a caller gives once per device to be let in.
+- It has at least 12 characters. There is no other rule.
+- The factory keeps it as a salted hash in the SQLite file.
+- A change works at once, with no restart, and removes every trusted device.
+- **The login page:** a page request under a remote name from a device that is not trusted gets a small login page in the farm's style. It has one password field and says nothing about the farm. After a right password the browser goes to the address that was asked for.
+- **The API:** every API call and the event stream answer 401 to a device that is not trusted. The page turns a 401 into the login page. See Frontend stack.
+- No action asks for the password again, Publish included. A remote device gets the same confirms as the desk.
+
+### Trusted devices
+
+- A trusted device is a browser that gave the right password. It stays let in for 14 days from its last request.
+- **The cookie:** a random token, of which the factory stores only the hash. Its name has the `__Host-` prefix, so it is `Secure`, has `Path=/` and no `Domain`, and no other machine under `ts.net` can set it. It is `HttpOnly` and `SameSite=Lax`, so a link from another site opens the farm logged in. The factory sends it again about once a day, which keeps the 14 days counting from the last request.
+- The cookie is for comfort. It does not stop a forged request. See Security of the page.
+- **The list:** Settings lists the trusted devices, each with a label that the factory derives from the browser, such as "Chrome on iOS", when it was let in and when it was last seen. The caller's own device is marked "this device". A device has no typed name.
+- **Remove:** each device has a Remove. The desk and every trusted device may remove any device, not only its own.
+- **Log out:** a remote page has a Log out, which removes its own device. The desk has none, since it has no session.
+- When a device is removed, its 14 days end or the password changes, its open event streams end at once, and its next request gets the login page.
+
+**Unverified:** that the installed app on iOS keeps its cookie for 14 days.
+
+### A wrong password
+
+- Every remote request reaches the factory from the same loopback address, so the factory keeps one count of wrong tries for all callers.
+- After 5 wrong tries in a row the factory refuses every try for 15 minutes. The login page says how long to wait.
+- A right password clears the count, and so does the desk.
+- The lock leaves the trusted devices let in.
+- The login is under the origin check, so a page of another site cannot spend the five tries. See Security of the page.
+
+### A lost phone
+
+- The dev removes the phone from the trusted devices, at the desk or from another trusted device.
+- The subscribed devices of push are a list apart, so a lost phone takes two Removes. A push holds only the entry's kind and the work item's ref. See Push notifications.
+
+### What a remote caller may do
+
+A remote caller is a trusted device under a remote name. It may do everything that the desk may, but for what is desk only.
+
+Open to a remote caller:
+
+- Every run action: Plant, Pause, Stop, Retry stage, Continue, Run setup again, feedback and Refresh.
+- Every inbox answer, and every tracker write: Publish, and the Post or Skip of a Proposed reply.
+- Take over of an outside session.
+- Reading transcripts and clips.
+- The factory-wide settings: the farmhand limit, the run defaults, the tab title prefix and Hide others' items.
+- Every field of a project that names no folder on the machine: the filters, the git identity and how each stage runs.
+- Both device lists. A remote caller subscribes its own device to push, and may Remove any trusted device and any subscribed device.
+
+Desk only:
+
+1. The password, the remote names, and the switch with the state of remote access. That is the whole Remote access tab of Settings.
+2. Adding a project and removing one.
+3. Any field of a project that names a folder on the machine.
+4. The folder listing that a path picker reads.
+
+- The API answers 403 to each of these under a remote name. This is a rule of the factory, not of the layout.
+- What is desk only is hidden under a remote name, with nothing in its place, at any width: on a remote laptop as on a phone.
+- Whoever holds an unlocked trusted device can publish, reply on a tracker and log the other devices out. They cannot change the password, add a remote name, read the machine's folders, or add or remove a project. One Remove, from the desk or from another trusted device, ends it.
+
+### The state of remote access
+
+- While the switch is on, the factory reads the state of its `tailscaled` every 60 seconds, and every 5 seconds while the Remote access tab is open. A read that runs out of time is killed, as a tracker call is.
+- One read takes four things: `BackendState`, `Health` and the key `service-host` in `Self.CapMap`, all from `tailscale status --json`, and the prefs from `tailscale debug prefs`.
+- The Remote access tab shows one state line while the switch is on. The factory goes down this table, and the first row that fits is the state. `BackendState` comes first, since a device that was removed from the tailnet keeps a stale `service-host`.
+
+| What the read shows | State line | What the tab shows |
+| - | - | - |
+| The read failed: the CLI errors, runs out of time or answers in a shape that the host cannot read | State unknown | The CLI's error line |
+| `BackendState` is `NeedsLogin`: a logout, a device removed from the tailnet, or an expired key | Log in needed | The login link, as in the first setup |
+| `BackendState` is `NoState`, or it is `Running` and `Self.Online` is false: the coordination server is lost, or could not be reached at the start | Reconnecting | That it passes by itself |
+| `Running`, and the pref `AdvertiseServices` lacks `svc:farm` | none | Nothing. The factory advertises the Service again by itself. |
+| `Running`, and `Self.CapMap` has no key `service-host` | Waiting for approval | The step in the admin console, and the policy entries to paste |
+| `Running`, `Self.Online` is true and `service-host` lists `svc:farm` | On | The remote names |
+
+- A `tailscaled` that died, and a missing binary, show on the same line with the reason. See Daemon mode and The switch.
+- The line "You are logged out" in `Health` is not a logout. Only `NeedsLogin` means that a login is needed.
+- **One action:** the login link under "Log in needed". No button restarts the `tailscaled`: the factory restarts a dead one itself, and Off then On does the rest.
+- In every state but On, a caller only gets a timeout. The factory cannot tell that caller anything, so it tells the dev with a Notice.
+- `agents_farm daemon status` prints the same state.
+- Confirmed on macOS with Tailscale 1.106.7, with a caller on the same Mac: every row from Log in needed down, but for an expired key. A lost coordination server came back by itself in about 10 seconds. A logout, a removed device and a revoked approval did not.
+
+**Unverified:** that an expired key shows as `NeedsLogin`. The key of a tagged device does not expire, so the trial could not make one.
+
+**Unverified:** that `tailscale debug prefs` is a stable way to read the advertised Services.
+
+**Unverified:** the states under a real loss of network, with a caller on another device, and for a Service that is deleted in the admin console. The trial faked the loss with a local proxy.
+
+**Unverified:** how long the `tailscaled` takes to notice a removal or a revoked approval. The first revoke showed nothing for about 4 minutes.
+
+### The Notice "Remote access is down"
+
+- The factory has one Notice for remote access, "Remote access is down". It belongs to no project and to no work item. See Inbox.
+- **Log in needed** and **Waiting for approval** raise it at the first read that shows the state.
+- **Reconnecting** raises it only after 5 minutes without a break.
+- **A `tailscaled` that died** and does not come back raises the same Notice.
+- **State unknown** raises none.
+- The next read that shows On clears it.
+- **Silent during setup:** the factory raises no such Notice until the state was On once since the switch was turned on. A factory that restarts with the switch already on counts as after setup.
+- With push on, the Notice still reaches a subscribed phone, since a push goes outbound.
+
+**Unverified:** the 5 minutes for Reconnecting. The longest loss in the trial was 160 seconds.
+
+## Security of the page
+
+The rules of this section hold for every response of the factory, at the desk and under a remote name alike.
+
+### Requests from other sites
+
+A page of another site that is open in the dev's browser can reach `localhost`, and a page on another machine of the tailnet can reach a remote name. The factory keeps both out:
+
+- **The `Host` header.** The factory answers only under `localhost`, `127.0.0.1` and the remote names. So a site that points its own name at this machine gets a 403. See Remote access.
+- **The origin check.** It covers every `/api` request, any method, the event stream included, and the login. A page load is not checked, so a link from a tracker, a mail or a chat still opens the farm.
+  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes on to the other checks. Any other value gets 403. That includes `same-site`, so a page on another machine of the tailnet cannot forge a request.
+  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
+  - A request with neither header passes. That is `curl` or a script, which no browser forges. At the desk a local process can do anything already. Under a remote name the request still needs the cookie of a trusted device.
+- **No CORS.** The factory never sends an `Access-Control-*` header, so a preflight fails.
+- **No framing.** See the script policy below.
+
+Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
+
+**Unverified:** that the installed app on iOS sends `Sec-Fetch-Site` on every call.
+
+### The script policy
+
+The factory sends one `Content-Security-Policy` header that allows only its own origin:
+
+```
+default-src 'none';
+script-src 'self';
+style-src 'self';
+img-src 'self';
+font-src 'self';
+media-src 'self';
+connect-src 'self';
+manifest-src 'self';
+worker-src 'self';
+base-uri 'none';
+form-action 'self';
+frame-ancestors 'none'
+```
+
+- The header is one constant on every response of the factory: the page, the assets, the API, the event stream, the login page and the 403 page.
+- It allows nothing inline, no `eval`, no `data:` address and no `blob:` address. It has no Trusted Types.
+- `frame-ancestors 'none'` keeps every other site from framing the page. It is part of this header, not a second one.
+- The factory enforces the policy from the first build. It has no report-only phase and no report endpoint.
+- **Development has no policy.** Vite serves the page there, not the factory.
+- **The login page and the 403 page** are built files with no inline script and no inline style. The login form posts to the factory itself.
+- **The build never inlines an asset** as a `data:` address. See Frontend stack.
+- **The favicon** is one of the icon files that the factory serves. The page never draws an icon or an image into a `data:` address.
+- **Styles:** React sets an element's styles through its `style` property, which the policy does not block. It blocks a `style` attribute in markup, and the sanitizer already forbids `style` tags and attributes in tracker content.
+- **Tracker content:** the sanitizer stays the first layer, and the policy is the second. An image in tracker content stays a placeholder, so `img-src 'self'` holds. See Frontend stack.
+- **Links out,** to a tracker or to a run's local port, are navigation, which the policy does not limit.
+- **Push:** the browser, not the page, talks to the push service, so `connect-src` does not apply to it.
+- The browser suite fails on any `securitypolicyviolation` event. See Testing.
+
+**Unverified:** the policy in a browser. It was never sent to one, and that the styles of React and of the transcript list pass `style-src 'self'` comes from how a policy treats the `style` property.
+
+**Unverified:** the policy in Safari and in the installed app on a phone.
+
 ## Linux
 
 ### What phase 2 claims
@@ -2716,6 +2942,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - Most tests are backend tests through the API.
 - The farm scene gets no pixel or screenshot comparison.
 - The browser suite is small. Each journey is a test of its own, so a failure names the journey that broke. Only the first one adds its project through the dialog.
+- The browser suite fails on any `securitypolicyviolation` event. See Security of the page.
 - **App survival.** One API-level test covers how the running app outlives the agent or script that started it. The fake `claude` and a real setup script each start one background child and one attached child. The test asserts which children are alive after a normal end, after Stop and after a factory restart. It runs on macOS and Linux. See Agent runner for the kill rule it checks.
 
 ### The gate
@@ -2865,10 +3092,29 @@ The tracker research lists four more untested items that no rule in this spec re
 | On Linux: `gh`, `az` and `claude` find their logins under a systemd user unit, `gh` in the Secret Service. | Daemon mode, Linux |
 | On Linux: the tagged `tailscaled` as the factory's child. | Daemon mode, Remote access, Linux |
 
+### Remote access
+
+| Fact | Relied on in |
+| - | - |
+| The grant in the tailnet policy alone keeps out a caller that is not the dev's user. | Remote access |
+| The factory itself behind the Service: its own page, its event stream and the installed app. The trials used a stand-in server. | Remote access |
+| Android, and Safari on iOS, through the Service. | Remote access |
+| The Service and its certificate need no paid plan. | Remote access |
+| The installed app on iOS keeps its cookie for 14 days. | Remote access |
+| An expired key of the `tailscaled` shows as `NeedsLogin`. | Remote access |
+| `tailscale debug prefs` is a stable way to read the advertised Services. | Remote access |
+| The states of remote access under a real loss of network, with a caller on another device, and for a Service that is deleted in the admin console. | Remote access |
+| How long the `tailscaled` takes to notice a removal from the tailnet or a revoked approval. | Remote access |
+| A loss of the coordination server that lasts the 5 minutes of Reconnecting. The longest loss in the trial was 160 seconds. | Remote access, Inbox |
+| On Linux: the login of the tagged `tailscaled`, the Service and the reads of its state. | Remote access, Linux |
+| The installed app on iOS sends `Sec-Fetch-Site` on every call. | Security of the page |
+| The script policy in a browser, and that the styles of React and of the transcript list pass `style-src 'self'`. | Security of the page |
+| The script policy in Safari and in the installed app on a phone. | Security of the page |
+
 ## Out of scope
 
 - Agents other than Claude.
-- Multi-user or hosted deployment. The factory serves a single user on localhost.
+- Multi-user or hosted deployment. The factory serves a single user from their own machine. See Remote access.
 - Trackers beyond Azure DevOps and GitHub.
 - A backend image proxy for tracker images. v1 shows placeholder links. See Frontend stack.
 - Windows support. The gate runs on macOS and Linux only. See Testing.
