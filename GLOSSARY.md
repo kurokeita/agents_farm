@@ -159,7 +159,7 @@ What a finished review run leaves for you to edit, then post or discard.
 _Avoid_: Draft (that is a draft pull request)
 
 **Thread checker**:
-The agent of a review run that checks your open review threads against the reviewed commit.
+The agent of a review run that checks the open review threads against the reviewed commit, and drafts a reply for each that you started.
 
 **Verdict**:
 Your choice at Post review: Comment only, Approve or Request changes. The factory never proposes one.

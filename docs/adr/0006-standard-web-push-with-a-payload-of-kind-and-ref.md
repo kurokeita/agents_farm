@@ -1,6 +1,6 @@
 # Push is standard Web Push, with a payload of the entry's kind and the work item's ref
 
-A new inbox entry reaches a subscribed device as a push notification, also with the app closed. The factory sends it by standard Web Push: it makes one VAPID key pair at its first start, keeps it, and posts to the endpoint that the device's browser gave. A push carries only the entry's kind and the work item's ref, and the service worker builds the text from those two, for example "Question waiting" and "#123". We chose standard Web Push because it needs no endpoint that the internet can reach, so it works for a factory that only a tailnet reaches. We chose the small payload because it crosses Apple's or Google's push service, and a work item may come from a private tracker.
+A new inbox entry reaches a subscribed device as a push notification, also with the app closed. The factory sends it by standard Web Push: it makes one VAPID key pair at its first start, keeps it, and posts to the endpoint that the device's browser gave. A push carries only the entry's kind, the entry's id and the work item's ref. The service worker builds the text from the kind and the ref, for example "Question waiting" and "#123", and uses the id, a number that says nothing of the work, as the notification's tag and to open the entry on a tap. We chose standard Web Push because it needs no endpoint that the internet can reach, so it works for a factory that only a tailnet reaches. We chose the small payload because it crosses Apple's or Google's push service, and a work item may come from a private tracker.
 
 ## Considered Options
 
@@ -10,7 +10,7 @@ A new inbox entry reaches a subscribed device as a push notification, also with 
 
 ## Consequences
 
-- The text of a notification is generic. The dev learns the kind and the ref, and opens the app for the rest. A Notice with no work item carries its kind alone.
+- The text of a notification is generic. The dev learns the kind and the ref, and opens the app for the rest. A Notice with no work item carries its kind and its id alone.
 - Every new inbox entry pushes, of every kind, and every push shows a notification, also with the app on screen. A subscribed browser therefore stops raising its own desktop notification.
 - The VAPID key pair lives with the factory's data. A new key pair breaks every subscription, and each device then has to subscribe again.
 - The factory makes outbound requests to the push services of the browsers, such as `fcm.googleapis.com` and `*.push.apple.com`. Nothing calls the factory.

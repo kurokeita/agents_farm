@@ -199,7 +199,7 @@ Each stage has two project settings. Both are empty by default, and empty means 
 
 | Setting | Meaning | Default |
 | - | - | - |
-| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify, Fix and both browser checks. The agent must pass every command before it writes a done outcome. A browser check that commits nothing skips them. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
+| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify, Fix and both browser checks. The agent must pass every command before it writes a done outcome. A browser check that commits nothing skips them. Prove's prompt has the list too. See Pipeline. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
 | Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is the git user name of the project's git identity when it is set, and `user.name` from the clone's git config only when it is empty. Either is lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is a file in the clone, stored as a path relative to it, and an optional line of arguments. The host runs the worktree's copy of the file in the worktree, so the file must be executable and on the default branch. A shell reads the arguments, so quotes and variables such as `$WORKTREE_PORT` work in them. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector and the same rules as the setup entry. It replaces plain teardown. A teardown uses the entry the project has at that moment, not the one from the run's start. | None: the host removes the worktree plainly |
@@ -1216,7 +1216,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
 - A project can add a stage note to any stage, and name a stage skill for Implement, Simplify, Review and Prove. This section describes each stage with neither. See Projects.
 - The rework run reuses some of the stages below in its own order, and adds a second Fix and a Push stage. See Rework.
-- The review run is a third kind of run, beside the working run and the rework run. Its stages are Review, then Judge. With its Prove tick they are setup, Prove, Review and Judge, in the order of a working run. It has no Fix, makes no claim and changes no code. See Reviewing pull requests.
+- The review run is a fourth kind of run, beside the triage run, the working run and the rework run. Its stages are Review, then Judge. With its Prove tick they are setup, Prove, Review and Judge, in the order of a working run. It has no Fix, makes no claim and changes no code. See Reviewing pull requests.
 - What a blocked or failed stage leads to is in Run lifecycle.
 
 ### Triage stage
@@ -2399,6 +2399,7 @@ The farm is the v1 view of a project.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages of v1, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
 - The two stages that only a rework run has get no growth step of their own: its first Fix shows the step of Fix, and its Push that of Draft PR.
+- Prove has no growth step either. While Prove runs, the crop shows the step of Simplify in a working run, and the step of the first Fix in a rework run.
 - Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
@@ -2642,7 +2643,7 @@ In daemon mode the system runs the factory in the background, as the daemon. It 
 `daemon on` does these steps in order:
 
 1. **The data folder.** When a foreground factory holds the data folder, the command names the folder, writes nothing and exits with 1.
-2. **The tools.** It looks for `claude`, `gh`, `az`, `git` and `tailscale` on the `PATH` of the shell that ran it. When one is missing, it names it, writes nothing and exits with 1.
+2. **The tools.** It looks for `claude`, `gh`, `az` and `git` on the `PATH` of the shell that ran it, and for `tailscale` only while the switch of remote access is on. When one is missing, it names it, writes nothing and exits with 1.
 3. **The unit.** It writes the unit with that `PATH`. When its shell set `AGENTS_FARM_DATA_DIR`, it writes that variable too. It writes no other variable. See Config file for what it says about the ones it left out.
 4. **Lingering, on Linux.** When lingering is off for the user, it prints the `loginctl enable-linger` command. It does not run it.
 5. **The start.** It loads the unit and waits until the factory answers on its port. When the factory does not answer, it prints the reason from `daemon.log` and exits with 1.
@@ -2703,7 +2704,7 @@ In daemon mode the system runs the factory in the background, as the daemon. It 
 
 - **The signal:** both systems stop the daemon with SIGTERM, and with SIGKILL when the unit's time to end has passed.
 - **The handler:** the factory handles SIGTERM, as the daemon and in the foreground. It ends every agent, setup script and teardown script by the kill rule in Agent runner, within the grace period. It stops its `tailscaled`. Then it exits with 0.
-- **The next start** treats those runs as any factory restart does: each comes up paused with the restart Notice, and the dev clicks Retry stage. Nothing starts unasked. See Run lifecycle.
+- **The next start** treats those runs as any factory restart does: each comes up paused with the restart Notice, and the dev clicks Retry stage or Continue. Nothing starts unasked. See Run lifecycle.
 - **The ask:** `daemon off` and `daemon restart` print how many runs work or wait. When there is at least one, they ask y/N before they stop the daemon. `--yes` skips the ask.
 - Both wait until the daemon is gone and say so. `daemon restart` then waits until the factory answers on its port, as `daemon on` does.
 - **What the system's stop reaches on macOS:** launchd ends the process group of the job whenever the job's process is gone, however it went. The factory starts each agent and script in its own process group, so launchd reaches none of them. Only the handler ends them. Confirmed on macOS 27.2.1.
@@ -2899,7 +2900,7 @@ Remote access lets the dev open the farm from another device of their tailnet, s
 ### A lost phone
 
 - The dev removes the phone from the trusted devices, at the desk or from another trusted device.
-- The subscribed devices of push are a list apart, so a lost phone takes two Removes. A push holds only the entry's kind and the work item's ref. See Push notifications.
+- The subscribed devices of push are a list apart, so a lost phone takes two Removes. A push holds only the entry's kind, its id and the work item's ref. See Push notifications.
 
 ### What a remote caller may do
 
@@ -3207,10 +3208,10 @@ A push notification tells a subscribed device of a new inbox entry, also with th
 
 ### What a push carries
 
-- Of an entry's content, a push carries only its kind and the ref of its work item. It never carries a title, a body or a project name.
-- The service worker builds the text from those two, for example "Question waiting" and "#123".
-- A Notice with no work item carries its kind alone.
-- The `tag` of the notification is the entry's id, as for a desktop notification.
+- A push carries three things: the entry's kind, the entry's id and the ref of its work item. The id is a number that says nothing of the work. A push never carries a title, a body or a project name.
+- The service worker builds the text from the kind and the ref, for example "Question waiting" and "#123".
+- A Notice with no work item carries its kind and its id alone.
+- The `tag` of the notification is the entry's id, as for a desktop notification, and a tap opens that entry.
 - A push has no badge count and no sound of its own.
 - **Every push shows a notification.** The service worker never asks the factory for anything before it shows one, since iOS takes the permission away from an app whose push shows nothing, and the phone can be off the tailnet.
 
@@ -3298,6 +3299,8 @@ A shortcut is one plain key, with no modifier.
 - So `204` puts `#204` above `#2041` and above a title with `2048`, and `set` puts the panel Settings above Reset, Offset and Unsettled.
 
 **Unverified:** the tier for the start of a word, and that projects and panels rank as on screen. Only the rule without them was run, in Node on 3,000 made-up work items and no real title.
+
+**Unverified:** that Search is fast enough on real work items. The timings are from the same run.
 
 ### Focus and Escape
 
@@ -3681,6 +3684,7 @@ The confirm says what becomes of the session's window. Its text goes by the kind
 
 - At the farmhand limit the session is stopped at once. The run's first agent then waits in the waiting line, ahead of every waiting Plant. See Run lifecycle.
 - When the stop or the fork fails, the run pauses with a Notice. See Inbox.
+- **Retry stage on that run repeats the Take over,** not the stage with a fresh agent: the host stops the session again when it still lives, then forks the same session id again. The conversation is kept.
 
 ### When the dev uses the old window again
 
@@ -3764,7 +3768,7 @@ Each pull request that can be reviewed carries one review mark.
 
 ### The review run and its stages
 
-- A review run is a run of a third kind, beside the working run and the rework run. See Pipeline.
+- A review run is a run of a fourth kind, beside the triage run, the working run and the rework run. See Pipeline.
 - It makes no claim, changes no local state and changes no code. It opens no pull request and pushes nothing.
 - Pause, Resume, Stop, Retry stage, feedback, the transcripts and the farmhand limit work as for any run. See Run lifecycle.
 

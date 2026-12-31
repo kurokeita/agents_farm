@@ -20,10 +20,10 @@ The rule for one request:
 
 - The check on the `Host` header stays, with a longer list of names, and every request is checked anew. The factory never asks Tailscale for its name.
 - The desk passes with no check, as in v1. Any local process and any user of the machine is the desk.
-- Four things are desk only, and the factory refuses them under a remote name: the password and the remote names, adding and removing a project, any project field that names a folder on the machine, and the folder listing. A remote caller may do everything else.
+- Four things are desk only, and the factory refuses them under a remote name: the password and the remote names with the switch of remote access, adding and removing a project, any project field that names a folder on the machine, and the folder listing. A remote caller may do everything else.
 - Whoever holds an unlocked trusted device can publish, reply on a tracker and remove the other devices. One Remove, from the desk or from another trusted device, ends it. A password change removes every trusted device.
 - The cookie of a trusted device does not stop a forged request. The origin check on every `/api` request and on the login does, at the desk and under a remote name alike. That check also keeps another site from spending the 5 tries.
-- There are two processes to keep up: the factory and its `tailscaled`. The setup needs a `tailscaled` binary beside the Tailscale app, one browser login by the dev, and three entries in the tailnet policy that the dev pastes in the admin console. The second `tailscaled` counts as one more device on the tailnet.
+- There are two processes to keep up: the factory and its `tailscaled`. The setup needs a `tailscaled` binary beside the Tailscale app, one browser login by the dev, the Service `farm` that the dev defines in the admin console, and three entries in the tailnet policy that the dev pastes there. The second `tailscaled` counts as one more device on the tailnet.
 - Only the full name works over HTTPS, and it lands in the public Certificate Transparency log. The first request for a new certificate waits many seconds, so the setup fetches the certificate ahead.
 - While the `tailscaled` is down, logged out or not approved, a caller only gets a timeout. The factory cannot tell that caller anything. It tells the dev with a Notice.
 - Requests from an untagged device still arrive with identity headers. The factory ignores them, so nothing may come to depend on them.
