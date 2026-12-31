@@ -1,6 +1,6 @@
-# agents_farm v1 spec
+# agents_farm spec
 
-The locked spec for agents_farm v1. Build tickets are sliced from this file and cite its sections.
+The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part. Build tickets are sliced from this file and cite its sections.
 
 ## Contents
 
@@ -17,9 +17,22 @@ The locked spec for agents_farm v1. Build tickets are sliced from this file and 
 11. [Backend](#backend)
 12. [Frontend stack](#frontend-stack)
 13. [Farm view](#farm-view)
-14. [Testing](#testing)
-15. [Unverified facts](#unverified-facts)
-16. [Out of scope](#out-of-scope)
+14. [Daemon mode](#daemon-mode)
+15. [Config file](#config-file)
+16. [Remote access](#remote-access)
+17. [Security of the page](#security-of-the-page)
+18. [Phone layout](#phone-layout)
+19. [Installed app](#installed-app)
+20. [Push notifications](#push-notifications)
+21. [Keyboard and Search](#keyboard-and-search)
+22. [Settings](#settings)
+23. [Signboard](#signboard)
+24. [Outside sessions](#outside-sessions)
+25. [Reviewing pull requests](#reviewing-pull-requests)
+26. [Linux](#linux)
+27. [Testing](#testing)
+28. [Unverified facts](#unverified-facts)
+29. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -27,15 +40,15 @@ The locked spec for agents_farm v1. Build tickets are sliced from this file and 
 
 agents_farm is a factory for one dev on one machine. It polls the work items of Azure DevOps and GitHub projects, shows each project as a farm, and runs Claude agents on a work item through a staged delivery pipeline. The dev reads live transcripts, answers agent questions in an inbox, and gives feedback while a run is in progress.
 
-- **Single user, localhost.** The factory serves one dev from their own machine. It has no accounts and no hosted mode.
+- **Single user, on the dev's own machine.** The factory serves one dev from their own machine: under `localhost` at the desk, and under the remote names for a trusted device of the dev's tailnet. It has no accounts and no hosted mode. See Remote access.
 - **Claude only.** Every agent is a Claude process.
 - **Trackers through the CLIs.** The factory reaches Azure DevOps through `az` and GitHub through `gh`, with the dev's existing logins. It stores no tracker credentials.
 - **The factory builds itself.** After the first release, this repository is the first project set up in the factory. Every rule in this spec must hold when the factory's agents edit the factory's own code.
 
 ### How to read this spec
 
-- This file is the locked spec for v1. It wins over every ticket of the map it came from. A change to the spec is a normal commit to this file.
-- Each section states the rule that stands. The Sources line at the end of a section links the tickets and change comments the rules came from. The tickets are history only.
+- This file is the locked spec for v1 and for phase 2. It wins over every ticket of the maps it came from. A change to the spec is a normal commit to this file.
+- Each section states the rule that stands. The Sources line at the end of a v1 section links the tickets and change comments the rules came from. A phase 2 section has no Sources line. The tickets are history only.
 - The spec uses the terms of `GLOSSARY.md`.
 - A rule marked **Unverified:** rests on a fact that no test has confirmed. The Unverified facts section lists every one.
 - Build tickets cite sections of this file, not map tickets.
@@ -56,7 +69,7 @@ agents_farm is a factory for one dev on one machine. It polls the work items of 
 - Files carry no license header, so an agent that adds a file has nothing to add and the gate has nothing to check.
 - The farmhand art is code and carries the same license.
 - v1 has no dependency license check.
-- The farm toolbar shows a Source link to the repository. See Farm view.
+- The farm toolbar shows a Source link to the repository. In a window less than 750 pixels wide the link is the Source row at the foot of the Factory group list of Settings. So the page offers the source at every width. See Farm view and Phone layout.
 - Code that the factory's agents write in this repository falls under the same license, with no extra step per run.
 
 Sources: [Existing agent orchestrators versus the must-haves](https://github.com/kurokeita/agents_farm/issues/3), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5), [Repository license](https://github.com/kurokeita/agents_farm/issues/31), [Form of the final spec and how it is assembled](https://github.com/kurokeita/agents_farm/issues/30)
@@ -69,12 +82,12 @@ Sources: [Existing agent orchestrators versus the must-haves](https://github.com
 - Every project has its own farm. See Farm view.
 - One project covers a whole monorepo.
 - The factory keeps every project in its own store. See Backend.
-- The project dialog is the only editor of a project. The factory writes nothing about a project into the project's repo.
+- The Add project dialog adds a project. Settings edits and removes one. Nothing else edits a project, and the factory writes nothing about a project into the project's repo.
 - The factory can hold zero projects, both at first start and after the last project is removed.
 
 ### What setup asks for
 
-The project dialog adds and edits a project. See Farm view for its layout.
+Setup asks for the fields of this table and for the quality gate commands. The Add project dialog holds them all, and Settings edits them afterwards. See The Add project dialog, and Settings.
 
 | Field | Rule |
 | - | - |
@@ -89,8 +102,8 @@ The project dialog adds and edits a project. See Farm view for its layout.
 - A GitHub project has no query filter. Its scope is every issue in the repo, open and closed.
 - A project polls every kind. There is no kind setting.
 - The tracker scope and the repo of a project sit on the same host. The dialog refuses a clone whose `origin` is on the other host. See Out of scope.
-- A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run.
-- The clone path is the exception. The save refuses another one while the project has a factory worktree in the present clone, or a run on its way to cut one. The error names the work items, and nothing is saved. The dev tears the worktrees down first.
+- A project can be edited at any time. A run in flight and an existing worktree keep the values they started with. A change applies from the next run. The git identity, the stage note and the stage skill are the exceptions on the other side: each agent start takes their present values. See Git identity, and Stage note and stage skill.
+- The clone path is another exception. The save refuses another one while the project has a factory worktree in the present clone, or a run on its way to cut one. The error names the work items, and nothing is saved. The dev tears the worktrees down first.
 - A run stores no clone path of its own: it always uses the project's present one. So the dev can move a clone together with its worktrees: move the folder, run `git worktree repair` in it with the path of each worktree, and save the new clone path. The factory then finds the worktrees in the new place.
 
 ### The auth check at setup
@@ -98,7 +111,7 @@ The project dialog adds and edits a project. See Farm view for its layout.
 - Setup runs an auth check of two read calls: one against that tracker scope and one against that repo.
 - Both calls use the CLI of the project's tracker.
 - A login alone does not pass. The check proves access to that tracker scope and that repo.
-- A failed check does not block the save. The project is saved and the dialog shows the failure as a warning. The project's poll then raises its Notice. See Inbox.
+- A failed check does not block the save. The project is saved, and the Add project dialog or the tab of Settings shows the failure as a warning. The project's poll then raises its Notice. See Inbox.
 
 Settled when the first Azure DevOps project shipped:
 
@@ -117,29 +130,96 @@ Settled when the first GitHub project shipped:
 - A clone path that is not a git clone, or whose clone has no `origin` remote, is refused and nothing is saved. So is a folder inside a clone, because a worktree holds the whole repository. The error names the root of the clone.
 - Tests script the fake `gh` with a JSON file named by `AGENTS_FARM_FAKE_SCENARIO`: `{"gh": [{"args": [...], "stdout": "", "stderr": "", "exit": 0}]}`. A call replays the entry whose args match exactly; any other call exits 99.
 - There is no router library. The open project is the path `/projects/<id>`, kept with `history.pushState`.
-- With no project and a live stream, the dialog stays open on Escape, because the screen has nothing else to show.
+- With no project and a live stream, the Add project dialog stays open on Escape at the desk, because the screen has nothing else to show. See With no project.
+
+### The Add project dialog
+
+- The Add project dialog adds a project. It holds only the fields that a project cannot start without:
+
+| Field | Shown for |
+| - | - |
+| Name | every project |
+| Tracker | every project |
+| Tracker URL | every project |
+| Clone path | every project |
+| Quality gate commands | every project |
+| Area path | Azure DevOps projects |
+| Iteration | Azure DevOps projects |
+| Team | Azure DevOps projects with the team's current iteration |
+
+- Every other project setting takes its default. The dev edits it in Settings afterwards.
+- The rules of What setup asks for and of The auth check at setup hold for these fields: the refusals, the auth check and the picker of the clone path. See Settings for the picker.
+- The `+` of the top bar opens the dialog. Settings has no add mode.
+- **Desk only.** Adding a project is desk only. A remote caller sees no `+`, at any width, and the API answers 403. See Remote access. A window less than 750 pixels wide shows no `+` either. See Phone layout.
+- **After Add:** the farm switches to the new project and the dialog closes. Settings does not open by itself.
+- **When the auth check fails,** the project is saved all the same. The dialog stays, with the warning and a Close button.
+- The error of a refused Add and the warning of a failed auth check stay in view while the dialog scrolls.
+- The browser's Back and Forward leave the open dialog alone, with the focus and what was typed.
+
+**Unverified:** whether the dialog takes an empty list of quality gate commands. Nothing of the dialog was built or run.
+
+### With no project
+
+- **At the desk,** in a window of 750 pixels or wider, the Add project dialog is open and stays open on Escape. This holds at a first start and after the last project is removed. Nothing else opens until a project exists, Settings included. So the desk cannot reach the Factory group of Settings, with the password and the remote names, before the first project.
+- **A remote caller, and any window less than 750 pixels wide,** sees the empty farm with the line "Add a project at the desk". The Factory group of Settings opens there, so a device can still be removed or logged out.
+
+### Git identity
+
+- The git identity is a project setting of two fields: a git user name and an email.
+- Both are set or both are empty. The save refuses one alone. Each is trimmed, and the save refuses a line break or an angle bracket in either.
+- The factory does not check that the email is real, or that it belongs to the tracker login.
+- **Set:** the host sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` in the environment of every agent of the project. So the identity is the author and the committer of every commit that an agent makes, in every stage.
+- **Empty:** the host sets none of the four. Git decides from the clone's config or the global one, as in v1.
+- The factory writes nothing into the git config of the clone.
+- **Agents only.** A setup or teardown script still gets no variable but the port.
+- **Beside the environment variables:** while the identity is set, its four variables win over the same names in the project's list of environment variables. While it is empty, the list's own values pass. The save of the list refuses nothing for it.
+- **A run stores no identity.** Each agent start takes the project's present values. So a branch can hold commits of two identities when the dev changes them during a run.
+- The identity covers the commits on the run's branch only. The merge commit is the tracker's, since the factory never merges.
+- The fields name no folder, so a remote caller may change them. See Remote access.
+
+**Unverified:** that the host reads the project's git identity again at each agent start. Nothing was run.
+
+### Stage note and stage skill
+
+Each stage has two project settings. Both are empty by default, and empty means the stage as this spec describes it.
+
+- **Stage note:** a text that the host adds to its own prompt for that stage. Every stage of a triage run, a working run and a rework run takes one. Setup and teardown take none. See Reviewing pull requests for the stages of a review run.
+- **Stage skill:** the name of a skill that the stage invokes in place of its default one. Only Implement, Simplify, Review and Prove take one. Triage does not.
+- Both are stored per stage name. So the Review of a rework run uses the same note and skill as the Review of a working run.
+- A project cannot replace a whole prompt, and cannot set a model. The model tier and the effort stay run settings. A stage note and a stage skill never show in the run settings dialog and change none of the run settings. See Pipeline.
+- **What the host keeps.** The dev never edits the host's own text: the outcome request, the approval line, the deny rules, the port, the instruction files and the quality gate commands stay. The host's fixed lines win over a stage note that says otherwise, and the prompt says so.
+- A line of the prompt that belongs to the default skill goes when a stage skill replaces that skill. Implement's line about the skill's own closing code review is one.
+- A stage skill goes through the skill check. A missing one pauses the run with the "missing skill" Notice, and Retry stage continues it. See Agent runner.
+- **A run stores neither.** Each stage reads the project's note and skill when it starts. So do a Resume and a Retry stage.
+- The fields name no folder, so a remote caller may change them. See Remote access.
+
+**Unverified:** that a project's own skill that says to fix what breaks obeys Prove's "find only". Nothing was built or run.
 
 ### Per-project settings
 
 | Setting | Meaning | Default |
 | - | - | - |
-| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify, Fix and both browser checks. The agent must pass every command before it writes a done outcome. A browser check that commits nothing skips them. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
-| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is `user.name` from the clone's git config, lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
+| Quality gate commands | One ordered list of shell commands for the whole project. The host puts the list into the prompts of Implement, Simplify, Fix and both browser checks. The agent must pass every command before it writes a done outcome. A browser check that commits nothing skips them. Prove's prompt has the list too. See Pipeline. The host does not run the commands, so the pipeline gains no stage. | Empty: the prompts name no gate |
+| Branch name template | The template the host fills in when it cuts a worktree. It accepts `{kind}`, `{id}`, `{slug}` and `{user}`, and the save refuses any other placeholder and any name that git refuses. `{kind}` is `fix` for a GitHub issue with the `bug` label or an Azure DevOps Bug, and `feat` for any other. `{slug}` is the title in lowercase, with a dash for every run of characters that are not ASCII letters or digits, cut after the last whole word that fits in 50 characters, or `work-item` when nothing is left. `{user}` is the git user name of the project's git identity when it is set, and `user.name` from the clone's git config only when it is empty. Either is lowercased, with spaces turned into dashes. | `{kind}/{id}-{slug}` |
 | Worktree setup | Optional. Names a script or a skill, chosen with a type selector (script or skill) beside the entry. The host runs a script itself, with no agent. For a skill the host starts a short agent. A script entry is a file in the clone, stored as a path relative to it, and an optional line of arguments. The host runs the worktree's copy of the file in the worktree, so the file must be executable and on the default branch. A shell reads the arguments, so quotes and variables such as `$WORKTREE_PORT` work in them. A skill entry is one word, and a `/` before it is dropped. | None: the host cuts a plain worktree |
 | Worktree teardown | Optional. Names a script or a skill, with the same type selector and the same rules as the setup entry. It replaces plain teardown. A teardown uses the entry the project has at that moment, not the one from the run's start. | None: the host removes the worktree plainly |
-| Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. | Empty |
+| Environment variables | A list of environment variables the host passes to every agent of the project. It lets a project switch off a user hook that would stop an agent before each commit. The factory knows nothing about any particular hook. The values are stored and shown as plain text, so they are no place for a secret. The four variables of a set git identity win over the same names in the list. See Git identity. | Empty |
 | Browser skill | Optional. The name of the skill each browser stage invokes to reach the running app and sign in. It is one word, and a `/` before it is dropped. The factory stores only the name: no secret, and no path to one. | None |
 | Instruction files | A list of files in the project's clone, as paths relative to the clone. The run settings dialog offers them at every Plant, and the dev ticks the ones that fit the work item. See Pipeline. | Empty |
 | Working directories | For a repository with several apps or packages. A list of folders in the project's clone, as paths relative to the clone, where `.` is the clone's root. One of them is the default. The run settings dialog offers them at every start of a run. The first folder added is the default, and when the default goes, the first one left takes its place. The save refuses a folder that does not exist or lies outside the clone, also through `..` or a symlink, a folder in `.git`, and the same folder twice. See Pipeline. | Empty: a run starts in the root of its worktree |
 | Saved filters | The tag and id filters of the project's seed bag and of its warehouse, saved per project and per panel. See Farm view. | See Farm view |
+| Git identity | A git user name and an email for the commits of the project's agents. See Git identity. | Empty: git decides |
+| Stage note | One per stage: a text that the host adds to its own prompt for that stage. See Stage note and stage skill. | Empty |
+| Stage skill | One each for Implement, Simplify, Review and Prove: the name of a skill that the stage invokes in place of its default one. See Stage note and stage skill. | Empty: the default skill or prompt |
 
+- The dev edits these settings in the This project group of Settings, all but the saved filters, which the panels save. See Settings.
 - A run of a project with no browser skill cannot have browser checks on. See Pipeline.
 - See Pipeline for what worktree setup must do. See Run lifecycle for when setup and teardown run and how a failure is handled.
 - The factory also stores each farm's plot places with the project. See Backend.
 
 ### What is not a project setting
 
-- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, the tab title prefix, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). See Farm view, Inbox and Pipeline.
+- These settings are one set for the whole factory, not per project: the farmhand limit, Hide others' items, the tab title prefix, and the default run settings (reviewer count, browser checks, model tier and effort for the judging and doing groups). They sit in the Factory group of Settings, on the tabs Farmhands and Run defaults. See Settings, Inbox and Pipeline.
 - The review thresholds of 50 and 80 are fixed, not settings. See Pipeline.
 - The poll interval is not a project setting. See Backend.
 
@@ -149,10 +229,10 @@ Settled when the first GitHub project shipped:
 
 ### Removing a project
 
-- The project dialog has a **Remove** action.
+- The Tracker tab of Settings has a **Remove project** action. It is desk only. See Settings and Remote access.
 - Removal has no kill path and never touches git.
 
-Two things block removal. While either holds, Remove is disabled and names what blocks it.
+Two things block removal. While either holds, Remove project is disabled and names what blocks it.
 
 | Blocker | How the dev clears it |
 | - | - |
@@ -167,7 +247,7 @@ Two things block removal. While either holds, Remove is disabled and names what 
 
 ### Removal confirmation
 
-- Remove opens a plain dialog with two buttons: Remove and Cancel.
+- Remove project opens a plain dialog with two buttons: Remove and Cancel.
 - The dialog names the project.
 - The dialog shows the transcript size, the run count and the number of unsent Proposed replies.
 
@@ -178,8 +258,8 @@ See Backend for what removal deletes.
 After removal:
 
 - Polling of the project stops.
-- The factory shows another project's farm: the first one, with no message. Every open tab that showed the removed project does so, and closes its project dialog or detail pane of that project.
-- When the last project is removed, the factory shows the add-project dialog of a first start, so the factory has one empty screen.
+- The factory shows another project's farm: the first one, with no message. Every open tab that showed the removed project does so, and closes its Settings or detail pane of that project.
+- When the last project is removed, the factory shows what a first start shows, so the factory has one empty screen: the Add project dialog at the desk, and the line "Add a project at the desk" elsewhere. See With no project.
 - The farmhand limit and the other factory-wide settings stay, since they belong to no project.
 
 ### What removal leaves alone
@@ -199,7 +279,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `gh api`).
 
-The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with two exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, and the Azure DevOps reads and work item writes were checked on a scratch project on 2026-12-23. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with three exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, the Azure DevOps reads and work item writes were checked on a scratch project on 2026-12-23, and the tracker writes of a review were tried on 2026-12-30 on pull requests that the dev wrote. See Reviewing pull requests. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
 
 ### What the factory reads and writes
 
@@ -223,8 +303,13 @@ The facts below come from the official documentation, the local help output and 
 | Read review threads | REST pull request threads endpoint through `az devops invoke`, field `status` | `gh api graphql`, field `isResolved` |
 | Reply in a review thread | POST to the `pullRequestThreadComments` resource through `az devops invoke` | `gh api graphql`, mutation `addPullRequestReviewThreadReply` |
 | Post the clip | Pull request attachment endpoint through `curl`, linked from a closed thread | `gh pr comment --attach` |
+| Fetch the head of a pull request | `git fetch` of the commit id that the pull request reports as `lastMergeSourceCommit` | `git fetch origin pull/<n>/head` |
+| Add the dev as a reviewer on a pull request | `az repos pr reviewer add` | POST to `pulls/<n>/requested_reviewers` through `gh api` |
+| Post a line comment of a review | POST of a thread with a `threadContext` to the `pullRequestThreads` resource through `az devops invoke` | Inside the review call |
+| Post the summary and the verdict of a review | The summary as a comment on the pull request, then `az repos pr set-vote --id P --vote approve` or `wait-for-author` | One POST to `pulls/<n>/reviews` through `gh api`, with the `commit_id`, the `body`, the `event` and the `comments` |
+| Resolve a review thread that the dev started | PATCH of the thread to the status `fixed`, through `az devops invoke` | `gh api graphql`, mutation `resolveReviewThread` |
 
-Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline and Rework.
+Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline, Rework and Reviewing pull requests.
 
 ### Azure DevOps: states and state categories
 
@@ -522,7 +607,7 @@ Review threads and the clip:
 ### Polling, not push
 
 - The factory polls both trackers. See Backend for the interval and the loop.
-- It uses no webhooks and no service hooks, because both need an endpoint the tracker can reach and a localhost factory has none.
+- It uses no webhooks and no service hooks, because both need an endpoint the tracker can reach, and the factory has none: it answers at the desk and on the dev's tailnet only.
 - Polling is cheap on both trackers for one user, and on GitHub an idle poll with a conditional request is free.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Tracker facts for Azure DevOps and GitHub](https://github.com/kurokeita/agents_farm/issues/4), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)
@@ -595,8 +680,8 @@ Which tags the factory removes or sets, and when, is in Commands and consent.
 A flag says who is acting on a work item. It sits on top of the local state and is never a state. There are three flags.
 
 - **agent active:** the work item has an unfinished run, whether the run is Waiting, Running or Paused. See Run lifecycle for the run states.
-- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox.
-- **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run.
+- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox. An outside session of the work item that waits for the dev sets the flag too, with no inbox entry and no push. See Outside sessions.
+- **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run. The flag is absent while an outside session stands on the plot, and comes back when the last one ends.
 
 The marker for unresolved review threads on Drafted and Ready-for-merge items is not a flag.
 
@@ -606,12 +691,13 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
 - A GitHub issue with several assignees is mine when I am one of them.
 - An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
-- An unassigned work item that is in progress is shown nowhere, unless it has an unfinished run, a run start on its way or a factory worktree. It stays in the seed bag and the warehouse in the other local states. See Farm view.
-- A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
+- An unassigned work item that is in progress has no plot, unless it has an unfinished run, a run start on its way or a factory worktree. Without a plot it shows in the Market when it is Ready-for-merge, and nowhere when it is Triaging, Working or Drafted. It stays in the seed bag and the warehouse in the other local states. See Farm view and Reviewing pull requests.
+- A work item owned by another person that is in progress gets no plot for its local state. In Ready-for-merge it shows in the Market, and stands on a plot for the length of a review. In Triaging, Working and Drafted it is shown nowhere: it gets no plot and no row. See Farm view for the one other exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
 - A work item owned by another person is read-only: it takes no command, Run setup again, Resume, Retry stage and Delete transcripts included. Tear down still works on the kept worktree of a work item that went to another assignee, and Pause and Stop work until the next poll stops its run.
-- The Hide others' items filter removes work items owned by others from view. See Farm view.
+- One group of commands is the exception: those of a review. In Ready-for-merge, a work item owned by another person takes Review on each of its pull requests. While it stands on a plot for a review it also takes Pause, Resume, Stop, Retry stage and feedback on the review run, Post review and Discard on the review draft, and Delete transcripts of the review. It takes nothing else. See Reviewing pull requests.
+- The Hide others' items filter removes work items owned by others from view, their rows in the Market included. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
 
 ### Holding
@@ -666,10 +752,11 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The dev gives commands in these places:
   - the top bar: Refresh of the project in view;
   - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
-  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the detail pane: the Move to menu, Start work, Take over, Fix, Review, Post review, Discard, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
-  - the project dialog: Remove.
-- See Rework for Fix. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove.
+  - the Tracker tab of Settings: Remove project.
+- See Rework for Fix. See Outside sessions for Take over. See Reviewing pull requests for Review, Post review and Discard. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove project.
+- No shortcut and nothing in Search gives a command on a work item. See Keyboard and Search.
 
 ### Plant
 
@@ -689,6 +776,10 @@ Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
 - The dev can undo a Plant while the seed waits in the seed bag. The undo is Stop on the waiting run: it takes the run out of the waiting line and undoes nothing on the tracker.
 
 **Start work.** A Working item with the "no agent" flag sits on a plot and has no Plant button. Its detail pane offers Start work. Start work opens the same run settings as Plant and starts a working run, which reuses a kept worktree if one exists.
+
+Start work is refused while an outside session is tied to the work item. The dev takes the session over, or ends it first. See Outside sessions.
+
+**Take over** starts a working run from an outside session. It makes the writes of a working run start below. See Outside sessions.
 
 **A triage run start** makes these writes:
 
@@ -714,7 +805,7 @@ See Pipeline for the stage a working run starts at, and Run lifecycle for worktr
 
 ### Move to menu
 
-The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
+The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. In a window less than 750 pixels wide a confirm is a bottom sheet that closes only by its buttons. See Phone layout. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
 
 | Action | From | What the host does |
 | - | - | - |
@@ -758,7 +849,7 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 
 ### What a run start consents to
 
-Starting a run is the dev's consent for that run's writes. No further prompt appears for any of them. All of them can be undone.
+Starting a run is the dev's consent for that run's writes. No further prompt appears for any of them. All of them can be undone, but for the one write of a review run's start.
 
 | Actor | Writes the run start authorizes |
 | - | - |
@@ -766,9 +857,12 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 | Triage agent | The triage tag, creation of that label when a GitHub repo lacks it, comments on the work item |
 | Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
 | Rework agents | More commits pushed to the same branch |
+| Host, at the start of a review run | Adding the dev as a reviewer on the pull request. Nothing on a pull request that the dev wrote. |
+| Review agents | Nothing |
 
-- The Plant or Fix click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
-- Two things wait for a click of their own: a reply to a review thread, and publishing a pull request. The run start covers the clip comment and the triage agent's work item comments.
+- The Plant, Fix or Take over click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
+- The Start review click is the one exception. Its write, which adds the dev as a reviewer on the pull request, may notify the author and cannot be taken back. So the review dialog says so in a consent line, above its buttons. See Reviewing pull requests.
+- Three things wait for a click of their own: a reply to a review thread, publishing a pull request, and Post review. The run start covers the clip comment and the triage agent's work item comments.
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
 
@@ -783,7 +877,8 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 - A rework run proposes one reply per review thread it fixed. Each becomes a Proposed reply. See Rework and Inbox.
 - Post is a host call that sends the text as it stands under the dev's login, with no agent. It goes only into the thread that the run fixed, on the run's own pull request. The text reaches the CLI through stdin, never through a shell.
 - While tracker writes are off, Post is refused and says so. Skip still works.
-- Nobody in the factory resolves a review thread.
+- Post review is a host call too, with no agent. It writes on a pull request that no run of the factory needs to have opened, another person's included: one line comment for each kept finding, one summary, the verdict, and the replies and resolves on the threads that the dev started. See Reviewing pull requests.
+- No agent resolves a review thread, and a rework run resolves none. The host resolves one in a single case: a thread that the dev started, on the dev's Post review click, when the thread checker found it fixed and its resolve switch is on. The host never resolves any other thread.
 
 ### What the factory never does
 
@@ -794,7 +889,7 @@ Neither the host nor any agent ever does any of these:
 - Force push.
 - Push to a branch other than the run's own.
 - Delete a remote branch.
-- Resolve a review thread.
+- Resolve a review thread that the dev did not start. No agent resolves any thread. See Review threads for the one case in which the host resolves a thread of the dev's own.
 
 The dev merges and closes in the tracker. The farm view has no control for either. Done is reached only by a merge or a manual close in the tracker.
 
@@ -802,7 +897,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 
 - Every agent runs in the `auto` permission mode: every stage agent, and the agent of a setup or teardown skill. An organization's managed settings can switch `bypassPermissions` off, and the CLI then falls back to `default` without an error. See [ADR 0003](adr/0003-agents-run-in-auto-permission-mode.md).
 - No permission prompt reaches the inbox. The host denies a permission request for any tool other than `AskUserQuestion` at once, with a reason the agent can read, and the run goes on. See Agent runner.
-- Read-only agents (triage, reviewers, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
+- Read-only agents (triage, reviewers, the thread checker, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
 - There is no sandbox in v1.
 
 ### Built-in deny list
@@ -848,7 +943,7 @@ The Rust host is the pipeline state machine. It starts one fresh Claude process 
 ### One process per stage
 
 - Each stage of a run gets a new `claude -p` process with its own session. This process is the agent.
-- The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event.
+- The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event. The first agent of a Take over run is the exception: the host reads its session id from the agent's output. See Resume.
 - The agent's working directory is the run's start directory in the run's worktree, or the root of the worktree when the project has no working directories. This holds for every stage, also for a read-only agent.
 - When the start directory or an added one is not in the worktree, no agent starts and the run pauses with a Notice that names it. A folder that a symlink leads out of the worktree counts as missing. Retry stage looks again.
 - Nothing carries over between stages except the worktree, the outcome file and queued feedback.
@@ -875,6 +970,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 | `--replay-user-messages` | Echoes each stdin user message on stdout, with `isReplay: true`, so each agent has one ordered stream. |
 | `--permission-prompt-tool stdio` | Sends questions to the host as control requests. |
 | `--session-id` | Carries the host-chosen session id. |
+
+- Two spawns have other flags in place of `--session-id`: a resume has `--resume <session id>`, and the first agent of a Take over run has `--resume <id> --fork-session`. See Resume.
 
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
 - After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome. Any other agent gets `--add-dir` with its run's folder, where it writes its outcome.
@@ -976,6 +1073,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host writes each stage's prompt and sends it as the first user message on stdin.
 - A stage's slash command is the first text of its prompt, because the CLI documents expansion only there. The host's own text follows as the command's arguments.
 - The prompt carries the outcome file path and the previous stage's summary.
+- The prompt carries the project's stage note for that stage, when it has one, and says that the host's fixed lines win over it. See Projects.
 - Queued feedback goes at the top of the host's own text, after the slash command. See Feedback. The command still expands then. This was tested once, on CLI 2.1.357.
 - See Pipeline for how the prompt invokes the stage's skill, and Commands and consent for the fixed lines every prompt carries.
 
@@ -1064,7 +1162,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - A resumed agent counts as a new agent of the run: it has its own stream log and its own outcome file. The host passes the outcome schema again, and the outcome comes from the resumed agent's result as for a fresh one.
 - A resume does not restore the stored permission mode, so the host passes the permission mode again.
-- Resume is the one exception to the fresh-agent rule. See Run lifecycle for when the host resumes.
+- Resume is one of two exceptions to the fresh-agent rule. See Run lifecycle for when the host resumes.
+- **The first agent of a Take over run** is the other exception. The host starts it with `--resume <id> --fork-session` in place of `--session-id`, where `<id>` is the session id of the outside session, and sends a "continue" message. The fork has a new session id, which the host reads from the agent's output. See Outside sessions.
+- `--resume <id> --fork-session` was run with the flags of the spawn command on macOS with CLI 2.1.358. It ended with the result `success`, a new session id and a new transcript file that holds the earlier conversation, and it left the first file unchanged.
 
 **Unverified:** `--session-id` combined with `--resume` was not tested, so the host never passes both.
 
@@ -1072,7 +1172,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - There is no startup check. The factory always starts, and the farm view works with a skill missing.
 - The check runs per stage, from the agent's first `init` event. Its `skills` field lists the skills the process actually loaded.
-- The host compares that list with every skill the stage's prompt names. This covers plugin skills, `/simplify`, review skills, and a project's setup or teardown skill.
+- The host compares that list with every skill the stage's prompt names. This covers plugin skills, `/simplify`, review skills, a project's stage skill, and a project's setup or teardown skill.
 - A plugin skill is listed as `plugin:skill`, for example `mattpocock-skills:triage` and `mattpocock-skills:implement`. `/simplify` is listed as `simplify`.
 - The host does not use `claude plugin list`, because it reports what is installed and enabled for the user while a clone can still have the plugin disabled.
 - Binaries are not checked. The poll and the agent spawn already fail loudly without them.
@@ -1088,8 +1188,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host starts each agent and each script in its own process group.
 - The host records each process id together with the process's start time.
-- The host kills an agent or a script on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` (or its checkout alone) or `git worktree remove` of its own that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process. It also ends a `ps` or `lsof` of its own that it no longer waits for, that process alone.
+- The host kills an agent or a script on four occasions only: a missed grace period after Stop or Pause, a skill miss, orphan cleanup at startup, and a SIGTERM to the factory. On a SIGTERM the host ends every agent, setup script and teardown script by this kill rule, within the grace period, and then exits with 0. See Daemon mode. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` (or its checkout alone) or `git worktree remove` of its own that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process. It also ends a `ps` or `lsof` of its own that it no longer waits for, that process alone.
 - The host kills nothing when an agent or script exits by itself.
+- The SIGTERM that Take over sends to an outside session is no kill by this rule: it is one signal to one process, with no SIGKILL after it. See Outside sessions.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
 - Before a kill the host compares the start time that it recorded or read earlier, so a reused process id is never killed.
@@ -1108,11 +1209,14 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ### Shape
 
-- The pipeline has two kinds of first run: a triage run with one stage, and a working run with ten stages in a straight line.
+- The pipeline has two kinds of first run: a triage run with one stage, and a working run with eleven stages in a straight line.
+- A working run that Take over starts begins at Implement, in the worktree that it adopts. It has no setup and no Verify. Its first agent carries the conversation of the outside session on. After Implement it runs the stages as any working run does, Prove included. See Outside sessions.
 - The host has no backward edge. A stage never sends the run back to an earlier stage.
 - Each stage is a fresh Claude process. See Agent runner.
 - A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
+- A project can add a stage note to any stage, and name a stage skill for Implement, Simplify, Review and Prove. This section describes each stage with neither. See Projects.
 - The rework run reuses some of the stages below in its own order, and adds a second Fix and a Push stage. See Rework.
+- The review run is a fourth kind of run, beside the triage run, the working run and the rework run. Its stages are Review, then Judge. With its Prove tick they are setup, Prove, Review and Judge, in the order of a working run. It has no Fix, makes no claim and changes no code. See Reviewing pull requests.
 - What a blocked or failed stage leads to is in Run lifecycle.
 
 ### Triage stage
@@ -1132,9 +1236,9 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - See Projects for the branch name template.
 - The host picks one free port when it cuts the worktree. See The port and the running app.
 - The agent of a setup skill or a teardown skill uses the doing group's model tier and effort.
-- Setup is a stage of its own, `setup`, before Verify. A run has it only when its worktree needs setup. It is not one of the ten working stages.
+- Setup is a stage of its own, `setup`, before Verify. A run has it only when its worktree needs setup. It is not one of the eleven working stages.
 - A setup skill's agent writes an outcome file, as every agent of a working stage that may write does. A failed, blocked or missing outcome means that setup failed. A setup script writes none: exit status 0 means that setup is done.
-- A working run then starts at Verify.
+- A working run then starts at Verify. A Take over run starts at Implement instead. See Shape.
 
 ### Working stages
 
@@ -1144,19 +1248,21 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | 2 | Implement | 1 | always |
 | 3 | Browser check | 1 | browser checks on for this run |
 | 4 | Simplify | 1 | always |
-| 5 | Review | N in parallel, read-only | reviewer count above 0 |
-| 6 | Judge | 1, read-only | reviewer count above 0 |
-| 7 | Fix | 1 | reviewer count above 0, and the Judge left something to fix |
-| 8 | Final browser check | 1 | browser checks on for this run |
-| 9 | Draft PR | 1 | always |
-| 10 | Summary | 1 | always |
+| 5 | Prove | 1 | always |
+| 6 | Review | N in parallel, read-only | reviewer count above 0 |
+| 7 | Judge | 1, read-only | reviewer count above 0, or Prove found something |
+| 8 | Fix | 1 | the Judge ran and left something to fix |
+| 9 | Final browser check | 1 | browser checks on for this run |
+| 10 | Draft PR | 1 | always |
+| 11 | Summary | 1 | always |
 
 - **Verify** has no skill. Its prompt has it check the work item against the latest main branch and ask every question up front, through the inbox. It changes no file. Its summary is all that Implement learns from it: what to build, what the code looks like, and every answer of the dev.
-- **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it.
+- **Implement** invokes the `implement` skill of the `mattpocock-skills` plugin. Its prompt tells the agent to skip that skill's own closing code review, because Review replaces it. That line goes when a stage skill replaces the skill. See Projects.
 - **Browser check** walks the acceptance criteria in the running app. On a failing criterion the same agent fixes it in place and rechecks, with one commit per break.
 - When a criterion still fails after that, the browser check ends blocked, the run pauses, and the Notice names the criterion. So no draft pull request opens on work that is known to be broken. The host enforces this from the results in the outcome, whatever status the agent reports.
 - **Simplify** invokes `/simplify`.
 - There is no security scan stage in v1. See Out of scope.
+- **Prove** runs the change and tries to break it. See Prove. Verify keeps its name and its job.
 - **Review, Judge and Fix** are described under Review.
 - **Final browser check** repeats the walk on the fixed code and records the clip.
 - **Draft PR** has no skill. Its prompt has it push the run's branch and open the pull request as a draft. When the branch already has an open pull request, the agent uses that one. On GitHub the agent writes the work item link into the description, as `Fixes <owner>/<repo>#<number>`. On Azure DevOps it links the work item with `--work-items` when it opens the pull request, or with `az repos pr work-item add` on one that is open. See The clip for when the host posts the clip.
@@ -1188,6 +1294,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 | Stage | Extras |
 | - | - |
+| Prove | findings |
 | Review | findings |
 | Judge | scored findings, each with a verdict |
 | Fix | result per finding |
@@ -1196,19 +1303,40 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Draft PR | pull request link |
 | First Fix of a rework run | result per picked row: its number, fixed, skipped or failed, the reason, the commit, and a reply text for a review thread it fixed |
 
+### Prove
+
+- Prove runs the change and tries to break it.
+- Every working run has Prove, after Simplify and before Review. No run setting and no project setting switches it off. A rework run has it too. See Rework.
+- A review run has Prove only when the dev ticks it in the review dialog. It is off by default. See Reviewing pull requests.
+- Prove is one agent, in the judging group.
+- **Prove only finds.** It fixes nothing and commits nothing. Its findings have the shape of a reviewer's, and go into its outcome file.
+- On a change with nothing to run, the agent says so and ends done with no finding.
+- **Prove has no skill.** Its default is a prompt of the host, as Verify, Draft PR and Summary have one. The prompt has the agent do four things:
+  1. Build the change.
+  2. Run the project's quality gate commands.
+  3. Run the change the way a user would.
+  4. Try to break it, and report each break as a finding. It changes no tracked file and makes no commit.
+- A project with its own skill for this names it as Prove's stage skill. See Projects.
+- **Its findings** join the reviewers' findings in one list, which goes to the Judge. See Review.
+- Nothing proves the change again after Fix.
+
+**Unverified:** that the prompt alone keeps Prove from changing a tracked file. Prove is not read-only, since it builds and runs, and the host does not check it. Nothing was built or run.
+
+**Unverified:** that the Judge scores a break that was seen happening high enough for Fix to take it.
+
 ### Review
 
 - The reviewer count is the number of reviewers that run in parallel in one pass. There is no second pass after the fixes.
-- A reviewer count of 0 skips Review, Judge and Fix.
+- A reviewer count of 0 skips Review. The Judge and Fix still run when Prove found something. With no reviewer and no finding of Prove, the run goes from Prove to Draft PR, or to Final browser check when browser checks are on.
 - **Review:** each reviewer works alone and read-only. Its findings go into its own outcome file, which the host writes. See Agent runner.
 - Each reviewer invokes the CLI's own `/code-review` skill at high effort, on the changes of the run's branch. That the skill runs inline, live and headless and still ends with a structured outcome was tested once, on CLI 2.1.358, on a small change.
 - The CLI reads the skill's options, such as `--fix`, anywhere in the prompt. The host puts any that a summary or a note mentions in backticks, so that they stay text.
 - Review at the farmhand limit: see Run lifecycle.
-- **Judge:** one read-only agent. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code.
+- **Judge:** one read-only agent. It gets the findings of the reviewers and of Prove as one list. It merges duplicate findings, scores each finding from 0 to 100, and verifies those at 50 or higher against the code. Its prompt says which findings are Prove's, and that a finding of Prove was seen happening.
 - A Judge that leaves a finding at 50 or higher unchecked, or drops every finding, counts as failed.
 - **Fix:** one agent. It fixes each verified finding at 80 or higher, with one commit per finding.
 - With nothing to fix there is no Fix stage: the run goes from Judge to Draft PR, or to Final browser check when browser checks are on.
-- Every other finding is parked for the summary, with its score and reason. So is one that Fix left alone, with the reason that Fix gave.
+- Every other finding is parked for the summary, with its score and reason. So is one that Fix left alone, with the reason that Fix gave. A finding of Prove is parked by the same rules, and the draft pull request opens all the same.
 - The host derives the parked findings from the outcome files of Judge and Fix. Nothing else stores them.
 - The thresholds 50 and 80 are fixed in the code. They are not settings.
 - Parked findings feed the Fix dialog. See Rework.
@@ -1216,9 +1344,9 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 ### Run settings
 
 - The dev sets the run settings each time a run starts. Every Plant that starts a run opens the run settings first.
-- The defaults come from the Farmhands pane, which holds one set for the whole factory. No project holds a run default.
+- The defaults come from the Run defaults tab of Settings, which holds one set for the whole factory. No project holds a run default. A project's stage notes and stage skills are no run settings. See Settings and Projects.
 - A run stores its settings. See Backend.
-- The Default column below holds the starting values of the Farmhands pane.
+- The Default column below holds the starting values of the Run defaults tab.
 
 | Setting | Values | Default |
 | - | - | - |
@@ -1232,11 +1360,12 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Start in | one of the project's working directories | the project's default |
 | Added directories | a tick per other working directory of the project | none ticked |
 
-- The judging group is Triage, Verify, Review and Judge.
+- The judging group is Triage, Verify, Prove, Review and Judge. The thread checker of a review run is in it too.
 - The doing group is Implement, Simplify, Fix, both browser checks, Draft PR, Summary and the Push stage of a rework run.
 - Each group has one tier and one effort. There is no per-stage row.
 - The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
+- A review run has a dialog of its own, with a reviewer count from 1 to 5, a Prove tick and no doing group. See Reviewing pull requests.
 - Start in and the added directories are there for every kind of run, but only in a project with working directories. See Agent runner for what an agent makes of them.
 - The host refuses a start that names a directory outside the project's list, that adds the start directory too, or that names no start directory in a project with a list.
 - Every later stage, Resume, Retry stage, a waiting start and a restart use the directories that the run was started with. A change of the project's list counts from the next run.
@@ -1346,13 +1475,13 @@ A rework run is a new, short run on a work item that already has a pull request.
 - One dialog-wide instructions box covers anything not tied to a row.
 - The Fix action is enabled when at least one row is ticked or the dialog-wide box is not empty. Free-text instructions alone can start a rework run.
 - The dialog shows the same run settings as Plant, with the project's instruction files all unticked and its default working directory chosen. See Pipeline for the settings.
-- The run settings are filled from the factory-wide defaults in the Farmhands pane, except the reviewer count.
+- The run settings are filled from the factory-wide defaults in the Run defaults tab of Settings, except the reviewer count.
 - The reviewer count is filled with 1. The 1 is fixed in the code, not a setting. The dev can raise it for this run.
 
 ### What stays listed
 
 - There is no dismiss action. The factory stores nothing about rows the dev does not want fixed.
-- A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
+- A review thread leaves the list when someone resolves it on the tracker. A rework run never resolves one. The host resolves a thread only at Post review, and only one that the dev started. See Commands and consent and Reviewing pull requests.
 - A row counts as fixed only when the first Fix of its run reported it so and git shows a commit of that Fix. It counts as pushed only when the remote branch has that commit, whatever the Push agent reported.
 - A parked finding stays listed until a rework run fixes it. The run need not get to its push: the commit is on the local branch, and the next push takes it along. When the local branch goes before that push, the finding is listed again.
 - A finding joins the list once its run is finished or stopped.
@@ -1369,13 +1498,15 @@ A rework run goes through these stages in order:
 | # | Stage | Runs when |
 | - | - | - |
 | 1 | Fix | always |
-| 2 | Review | the run made a commit and the reviewer count is above 0 |
-| 3 | Judge | the run made a commit and the reviewer count is above 0 |
-| 4 | Fix (second) | the run made a commit, the reviewer count is above 0 and the Judge left something to fix |
-| 5 | Final browser check | the run made a commit and browser checks are on for this run |
-| 6 | Push | the run made a commit, or an earlier run left commits that the remote branch lacks |
-| 7 | Summary | always |
+| 2 | Prove | always |
+| 3 | Review | the run made a commit and the reviewer count is above 0 |
+| 4 | Judge | Review ran, or Prove found something |
+| 5 | Fix (second) | the Judge ran and left something to fix |
+| 6 | Final browser check | the run made a commit and browser checks are on for this run |
+| 7 | Push | the run made a commit, or an earlier run left commits that the remote branch lacks |
+| 8 | Summary | always |
 
+- **Prove** always runs, after the first Fix and before Review. It works as in a working run: its findings join those of the reviewers and go through the Judge to the second Fix, and the ones it parks join the Fix dialog list. See Pipeline.
 - The Review and Judge pass covers only the new commits of this rework run.
 - There is one Review and Judge pass. The second Fix fixes what that pass confirms.
 - The Review pass uses the reviewer count of this run. The thresholds of 50 and 80 apply as in a first run, and findings it parks join the Fix dialog list.
@@ -1384,7 +1515,7 @@ A rework run goes through these stages in order:
 - The host sees whether the run made a commit: it compares the last commit of the branch with the one from before the run. A Retry stage of the first Fix keeps the commits of the agent before it, and they count.
 - When the first Fix reports a row as fixed, makes no commit and leaves uncommitted changes, the run pauses as failed and names the changes. With no row reported as fixed it goes on.
 - After Push the host reads the remote branch. When it lacks the worktree's last commit, the run pauses as failed and says so. With tracker writes off the run goes on, and nothing counts as pushed.
-- An earlier run can stop before its push. When the next rework run commits nothing itself, it goes from the first Fix straight to Push, which takes the earlier commits along. The host sees them at the start, when it compares the branch with the remote one.
+- An earlier run can stop before its push. When the next rework run commits nothing itself, it goes from the first Fix through Prove to Push, which takes the earlier commits along. The host sees them at the start, when it compares the branch with the remote one.
 - In the stored run, the outcome files and the API the first Fix is `rework`, the second `fix` and the push `push`.
 - The push adds the new commits to the same branch. It never forces, merges or rebases. A rework run opens no pull request.
 - In a rework run, the host posts the clip on the pull request after the push. See Pipeline.
@@ -1402,7 +1533,7 @@ A rework run goes through these stages in order:
 - A row with Details ticked is explained before it is fixed.
 - The rework run's Fix agent sends one inbox Question per Details row. The Question carries the explanation and the answers Fix and Skip, plus free text. See Inbox.
 - The Fix agent waits for the answers, then fixes what the dev kept.
-- When the run makes no commit (every Details row skipped and nothing else asked for), it goes straight to Summary. Review, Judge, the second Fix, Final browser check and the push are skipped, and no reply is proposed. Only commits that an earlier run left unpushed still get their push. See Stages.
+- When the run makes no commit (every Details row skipped and nothing else asked for), it goes through Prove to Summary. Review, Final browser check and the push are skipped, and so are the Judge and the second Fix unless Prove found something. No reply is proposed. Only commits that an earlier run left unpushed still get their push. See Stages.
 
 ### Outcome and proposed replies
 
@@ -1420,7 +1551,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Run lifecycle
 
-A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below, the end of a plain teardown that a restart cut off, and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
+A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below, the end of a plain teardown that a restart cut off, and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working, rework and review runs.
 
 ### Run states
 
@@ -1439,7 +1570,9 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 ### One run per work item
 
-- A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
+- A work item with an unfinished run refuses Plant, Fix and Review until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
+- A review run is a run under this rule. So a work item has one review run at a time, also when it has two pull requests, and Plant and Fix are refused while a review run of it is unfinished. See Reviewing pull requests.
+- While a work item has an unfinished run, Take over is not offered on any outside session of it. See Outside sessions.
 - Runs on different work items run side by side, each in its own worktree.
 - No two agents write to one worktree. The parallel reviewers are read-only.
 
@@ -1451,13 +1584,15 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A lower limit interrupts nobody. No agent starts until fewer than the new limit run, and that includes the next stage of a run that is at work.
 - When a farmhand frees up, the oldest request starts first, across every farm. A Plant that waits for the first good poll of another project lets the others go ahead. See Holding.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
-- Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
+- Every agent takes a farmhand: the stage agents of triage, working, rework and review runs, the thread checker of a review run among them, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
+- The first agent of a Take over run takes a farmhand as any agent does. At the farmhand limit the outside session is stopped at once all the same, and that agent waits in the line, ahead of every waiting Plant. See Outside sessions.
+- An outside session takes no farmhand and does not count against the limit: it is no agent.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
 - The farmhands of a parallel stage stay with the run until the stage ends. While reviewers of the run still wait, the farmhand of a reviewer that ends goes back to the line instead.
-- A rework run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
+- A rework run, a review run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
 - Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant.
 - A waiting Plant has no Pause. Pause on a waiting Resume or Retry stage takes it out of the line and puts the run back to paused, with its Notice, its queued feedback and its session. A note that the dev typed for it is dropped.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
@@ -1540,7 +1675,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Factory restart
 
 - Nothing starts unasked after a restart, with three exceptions: the clean teardown, the end of a plain teardown that the restart cut off, and the waiting line. See Teardown.
-- **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
+- **What counts as a restart:** every start after a factory ended, however it ended: a stop by SIGTERM, a crash, a kill by the system, and a start by the unit of daemon mode. The rules of this section hold for each alike. A run whose agent the SIGTERM handler ended comes up paused with the same Notice as a run that a crash interrupted. See Daemon mode.
+- **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner. So a daemon that the unit started again never has two agents on one run.
 - **A copied, moved or older data folder:** the host kills no agent and no script at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. Give the projects of a copy other clones before you start a run there. At no start on it does a copy end a git of the original, nor the original one of the copy. See the next point.
 - **A git of another factory in the worktree:** the host ends a `git worktree add`, its checkout or a `git worktree remove` only when its own factory started it. Each such git gets the data folder as its stdin, which the checkout inherits. The host reads that stdin before a kill, with `lsof` on macOS and in `/proc` on Linux. The system names the folder by its present path, so the host still knows its own git after a move of the data folder on the same volume. A git with another stdin stays alive: one of the factory on the original or on a copy, one that the dev or an agent started, and one from a factory before this rule. While it lives, a run start for the same work item is refused, or ends in the "not started" Notice when it waited in the line. The message names the worktree. It says to leave the work item to the other factory, and to try again later only when the git is not that of another factory. Once that git has ended, a triage start, a start into a kept worktree and a take-back take the worktree of the other factory for their own. While such a git lives, the take-back of a cut-off start changes nothing, in the clone or on the tracker. An un-plant answers with the error and leaves the run waiting. A Plant whose turn came ends in the "not started" Notice, and the host does not take back later what it left. The Notice lists what the start can have left and what the dev does about each once that git has ended, unless it is another factory's: the worktree and the new branch, with the command that removes each, and the claim, the ready tags and the Azure DevOps state, each only when the start was about to write it. The worktree of a triage start needs nothing, since the next triage of the work item replaces it. When the folder may not be the one that the start made, the Notice says to save first what the dev needs from it.
 - **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent. In Review it starts only the reviewers that were not done.
@@ -1563,6 +1699,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Worktree setup
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
+- A Take over run is the exception: the host cuts no worktree and runs no setup. The run adopts the worktree of its outside session. See Outside sessions.
+- A review run gets a worktree of its own, detached at the head of its pull request. The host runs the project's setup in it only when Prove is ticked. See Reviewing pull requests.
 - Every worktree is in the project's clone, under `.claude/worktrees`. See Backend for its name and for how git comes to ignore it.
 - See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
@@ -1619,12 +1757,14 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice, a Done one after the wait above.
 - A stopped run that never merges keeps its worktree and local branch until the dev removes them.
 - **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work. It names the commits that go with the worktree, on no branch or in a submodule, apart from those that a local branch keeps.
-- Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
+- Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included. In a window less than 750 pixels wide the confirm is a bottom sheet that closes only by its buttons. See Phone layout.
 - When the check for unsaved work fails, the confirm shows the error and still lets the dev tear down.
 - The dev's click takes uncommitted work along. A branch with a commit that is nowhere else still stays.
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
 - No run and no second setup starts on the work item while its worktree is torn down.
 - The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
+- An adopted worktree, that of a Take over run, is no factory worktree. The factory never removes it: no teardown runs on it, unasked or asked, and it gets no Tear down action and no teardown Notice. See Outside sessions.
+- The worktree of a review run is not under the rules of this section either. The host removes it when the review is posted or discarded, and when the dev stops the review run. With Prove ticked, the project's teardown entry runs first. No merge removes it, and it gets no Tear down action and no teardown Notice. See Reviewing pull requests.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
@@ -1668,7 +1808,7 @@ The inbox has exactly three entry kinds.
 Every entry carries:
 
 - kind
-- project
+- project, if any
 - work item, if any
 - run, stage and agent, if any
 - created time
@@ -1725,6 +1865,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A working directory that the run was started with is not in its worktree | failed | the name of the directory, and the worktree | Retry stage, Stop | the run is retried or stopped |
 | A waiting Plant cannot start when its turn comes | not started | why, such as that the work item was closed, and what the tracker or a cut-off start kept | Dismiss | the dev dismisses it |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
+| The stop of the outside session or the fork fails at a Take over | failed | which of the two failed, and the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request that the project counts for a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
@@ -1737,6 +1878,18 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A final browser check passed without a usable clip, the upload of the clip fails, or the factory ended during the upload | clip failed | the reason, with the tracker's own error for a failed upload | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run, or a run whose worktree folder is gone, it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
+| The Judge of a review run ends, and the review draft waits | review ready | the pull request | none | the review draft is posted or discarded |
+| A Post review fails | post failed | the tracker's error, and what is left to send | Retry | a Retry sends what is left |
+| The binary on disk is no longer the one that the daemon runs | new version | the new version, and the command `agents_farm daemon restart` | none | the daemon is restarted |
+| The host cannot use the config file while it runs | config file | the file, the key and the reason, and that the last good `tracker_writes` value holds | none | the host can use the file again |
+| Remote access is down: its state is Log in needed or Waiting for approval, it is Reconnecting for 5 minutes without a break, or the `tailscaled` died | remote access down | the state of remote access | none | the next read shows the state On |
+
+- The new version Notice, the config file Notice and the Notice "Remote access is down" belong to no project and to no work item. The factory has at most one of each at a time. See Daemon mode, Config file and Remote access.
+- The Notice "Remote access is down" is not raised during setup. See Remote access.
+- A crash of the factory raises no Notice of its own. The restart Notice on each run that it interrupted is the only one, and a crash with no run in flight raises none.
+- A high gauge of the Signboard raises no Notice, and so no push. Its warning is its color alone. See Signboard.
+- The Notice "Review ready" pushes as any inbox entry does. The dev acts on it in the Review tab of the detail pane. Retry on the Notice of a failed post sends only what the tracker does not have yet. See Reviewing pull requests.
+- A review run makes no Proposed reply. Its replies to the dev's own threads are part of the review draft.
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
 - An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
@@ -1771,16 +1924,17 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 ### Tab title
 
 - The browser tab title is `<prefix> ● <project name>`, with the project on screen. With no project it is the prefix alone.
-- The prefix is `Agents Farm` until the dev sets another one in the Farmhands pane. A blank prefix goes back to `Agents Farm`. A saved prefix changes the title of every open tab at once.
+- The prefix is `Agents Farm` until the dev sets another one in the Farmhands tab of Settings. A blank prefix goes back to `Agents Farm`. A saved prefix changes the title of every open tab at once.
 - The count of open entries goes in front, for example `(3) Agents Farm ● agents-farm`. With no open entry there is no count.
 
 ### Desktop notifications
 
 - Desktop notifications use the browser's Notification API.
 - Every new entry of any kind notifies, unless the page has the keyboard focus. So one also arrives while the tab shows on a second monitor, or behind another app.
+- A browser that is subscribed to push raises no desktop notification. The push shows in its place, also while the page has the focus, so each entry shows once. The rules of this section hold for a browser that is not subscribed. See Push notifications.
 - Nothing arrives when the tab is closed.
 - A click on a notification focuses the tab and opens the entry's work item on the Inbox tab of its detail pane, or the inbox for an auth-failed or poll-failed Notice.
-- One on/off switch sits in the inbox panel header. It is on by default, and the browser remembers when the dev turns it off.
+- One on/off switch sits in the Notifications tab of Settings. It is on by default, and the browser remembers when the dev turns it off.
 - The page asks for the browser permission at the first click or key press anywhere on it, and when the dev turns the switch on. It asks nothing while the switch is off. The switch shows on until the dev answers. When the dev refuses, or the browser blocks it, the switch flips off and says why. A question that the dev closes without an answer flips it off too, and the page asks again after the next load. In a browser without the Notification API the switch is disabled and says so.
 - The switch's hint says that nothing arrives when the tab is closed, and that the system settings must allow notifications too. The page cannot see that setting: with the browser blocked there, the switch shows on and nothing arrives. While the permission is missing, the reason takes the place of the second part.
 - The entries of the first snapshot of a stream, at start and after every reconnect, do not notify.
@@ -1790,37 +1944,41 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - An entry that changes in place, such as a poll-failed Notice that becomes auth-failed, does not notify again.
 - When the permission is taken away later, the switch shows off with the reason. The browser still remembers the dev's choice, so the switch is on again once the permission returns. The page learns of it from the `change` event of the browser's permission status, which [Chromium has since 43 and Firefox since 46](https://developer.mozilla.org/en-US/docs/Web/API/PermissionStatus/change_event).
 - A click closes the detail pane when an inbox that is not pinned has to show, and opens a pinned inbox that was closed.
-- A click also closes an open project dialog. When the dialog holds unsaved changes, a warning over it says that they will be lost. Leave closes the dialog and opens what the notification points to. Cancel and Escape close only the warning, and the dialog keeps what was typed. A field changed back to its saved value is not a change. While the warning shows, a click on another notification replaces the first.
+- A click also closes an open Settings and an open Add project dialog. When the open tab of Settings or the dialog holds unsaved changes, a warning over it says that they will be lost. Leave closes it and opens what the notification points to. Cancel and Escape close only the warning, and what was typed stays. A field changed back to its saved value is not a change. While the warning shows, a click on another notification replaces the first.
 - While a save is on its way, the warning shows with Leave disabled. Once the save succeeds nothing can be lost, so the click goes on by itself, also when the auth check failed. When the save fails, the dev chooses.
-- With no project left, a click only focuses the tab, and the add-project dialog stays as it is.
+- With no project left, a click only focuses the tab. At the desk the Add project dialog stays as it is.
+- A tap on a push notification follows the same rules as a click. See Push notifications.
 
 Checked against the documentation on 2026-12-25:
 
 - [Firefox allows a permission request only in response to a click or a similar gesture, since version 72](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static#browser_compatibility). [Chromium's source](https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/modules/notifications/notification.cc) only logs a violation without one. So the page waits for the first one instead of asking while it loads.
-- Both browsers need a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) for notifications, and `localhost` and `127.0.0.1` count as one.
+- Both browsers need a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) for notifications. `localhost` and `127.0.0.1` count as one, and a remote name is HTTPS, so it is one too.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Board transitions and what each one triggers](https://github.com/kurokeita/agents_farm/issues/7), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Pipeline stages and per-project switches](https://github.com/kurokeita/agents_farm/issues/9), [Pipeline stages and per-project switches, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/9#issuecomment-7828626117), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7827954304), [Stage failure, resume and restart recovery, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/10#issuecomment-7828627182), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Autonomy and consent boundaries](https://github.com/kurokeita/agents_farm/issues/13), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Check for the skills a run depends on](https://github.com/kurokeita/agents_farm/issues/17), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29)
 
 ## Backend
 
-The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer.
+The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, reads the state of its `tailscaled` while remote access is on, sends a push notification for each new inbox entry, and reads Claude's usage and the machine's resources on a timer. See Push notifications and Signboard. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
 
 ### Factory data folder
 
 - The factory keeps everything it stores in one data folder.
 - The data folder defaults to a folder under the home directory.
-- The data folder holds the SQLite file and the run files.
-- One factory runs on a data folder at a time. It holds a lock on a file in the folder, and a second one says so and ends before it opens the SQLite file. On a file system without locks the factory prints that and goes on.
+- The data folder holds the SQLite file, the run files and the config file `config.toml`. In daemon mode it also holds the daemon's log, `daemon.log` and `daemon.log.1`. While remote access is on, or was on before, it holds the folder `tailscale`. See Config file, Daemon mode and Remote access.
+- One factory runs on a data folder at a time, daemon or foreground. It holds a lock on a file in the folder, and a second one says so and ends before it opens the SQLite file. That is a refused start: the second one exits with 1 in the foreground, and with 0 under the unit of daemon mode, after it wrote the reason to `daemon.log`. See Daemon mode. On a file system without locks the factory prints that and goes on.
 - Nothing the factory stores lands in a project's clone or in a worktree, with three exceptions in the clone: the factory worktrees, git's own record of each, and one ignore rule in the clone's exclude file. See Factory worktrees below.
 
 ### What the SQLite file stores
 
 The SQLite file holds:
 
-- Each project's setup and settings. See Projects. For an Azure DevOps project also the id of its repo, once the host has read it. See Trackers.
+- Each project's setup and settings, with its git identity and with its stage notes and stage skills per stage name. See Projects. For an Azure DevOps project also the id of its repo, once the host has read it. See Trackers.
 - Each project's saved filters for its seed bag and its warehouse. See Farm view.
 - Each farm's plot list: the position and the work item of every plot, empty plots included, so a plot keeps its place across a restart.
-- Each run, with its run settings: reviewer count, browser checks, model tiers and efforts.
+- Each run, with its run settings: reviewer count, browser checks, model tiers and efforts. For a review run also its Prove tick.
+- With each review run: its pull request, and the commit that it read. These records are the one source of the four review marks. See Reviewing pull requests.
+- Each review draft: its summary, its findings with the dev's edits and whether each is dropped, and the replies to the dev's own threads with the switch of each reply and of each resolve.
+- Each item of a review that the tracker took at Post review, and the verdict that the dev picked. So a Retry after a failed post sends only what is left, and a posted review stays readable.
 - The instruction files ticked when the run started, its start directory and its added directories.
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
@@ -1842,13 +2000,17 @@ The SQLite file holds:
 - With each run: whether its work item was ever seen without `ready-for-human`, and the outside edit that the teardown Notice names. See Run lifecycle.
 - Open inbox entries, and whether the Post of a Proposed reply is on its way or was cut off. See Inbox.
 - For each work item, the merged pull requests that a teardown was due for or that a run start stored, and whether a run start stored them, which makes them old. See Teardown.
+- For remote access: whether the switch is on, the remote names, and the salted hash of the password. See Remote access.
+- The trusted devices: for each one the hash of its token, its label, when it was let in and when it was last seen.
+- The count of wrong tries of the password, and the lock.
+- For push: the VAPID key pair, and one subscription per push endpoint, with the endpoint, the `p256dh` key and the `auth` secret that the browser gave, the device's name and the time it subscribed. See Push notifications.
 
 The SQLite file never holds:
 
 - Local state. The host derives it again on every poll.
 - Tracker facts. They live in memory, and the host fetches them again at startup.
 - Stream log content.
-- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill.
+- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill. Of the password and of a trusted device's token it stores only a hash. The one exception is push: the VAPID key pair, which the factory made itself, and the keys of each subscription.
 
 A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
 
@@ -1873,6 +2035,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - `<tracker>` is the owner and the repo on GitHub, and the organization and the project on Azure DevOps. The whole name holds only lowercase letters, digits and single hyphens, since a setup script often makes a container name or a host name of it. So capitals become lowercase, each run of other characters in `<tracker>` becomes one hyphen, and none starts or ends it. Two trackers can give the same `<tracker>`: the project id keeps the folders of two projects apart.
 - Limit: one project whose Tracker URL changes to one with the same `<tracker>` keeps the same paths. A new triage run then deletes the folder of an unfinished triage run on the same number under the earlier URL. A new working run is refused while the earlier one's folder is there, so no work is lost.
 - The dev's own worktrees and those of another factory can be in the same folder. The host lists, reuses, counts and tears down only the folders whose name carries its own factory id. So two factories can share a clone, also when both hold the project under the same project id. See Run lifecycle for a copied data folder.
+- One worktree is not under this rule: the one that a Take over run adopts. It is a git worktree other than the project's clone, wherever the dev put it. It keeps its own name, which carries no factory id. The run works in it, and the host never removes it. It is no factory worktree. See Outside sessions.
+- A review run's worktree is a detached checkout at the head commit of its pull request, with no branch. It is cut for that one review, also when the work item has the worktree of a working run, and the host removes it when the review is posted or discarded. It is not the work item's factory worktree, and the rules of Teardown do not cover it. See Reviewing pull requests.
 - Before the host cuts a worktree, it makes git ignore `.claude/worktrees/`, so `git status` in the clone shows no factory worktree. The rule goes into the clone's local exclude file, `info/exclude`, so no tracked file changes and nothing is committed. Git names the file, which for a clone that is itself a linked worktree is in the main repository.
 - The host writes the rule once. An exclude file that already has a line for `.claude` or `.claude/worktrees` stays as it is. When the file cannot be written, the run does not start, and the error names the file.
 
@@ -1882,10 +2046,12 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - One server-sent event stream carries farm updates, token-level transcript events and inbox entries to the frontend.
 - Every connect starts with a full snapshot of the farm and the inbox, then live events.
+- The first snapshot of every stream carries the build version of the factory. See Installed app for what the page does with it.
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - Every event carries data, `{}` when it has nothing to say, because a browser drops an event without data.
-- Limit: each open tab holds one stream, and a browser allows about six connections to one host over HTTP/1.1. With a sixth tab of the factory in Chromium, or a seventh in Firefox, commands wait until a tab is closed.
+- Limit at the desk: each open tab holds one stream, and a browser allows about six connections to one host over HTTP/1.1. With a sixth tab of the factory in Chromium, or a seventh in Firefox, commands wait until a tab is closed. Under a remote name the stream also arrives over HTTP/2, seen through Tailscale Serve with client 1.106.7.
+- Under a remote name the stream answers 401 to a device that is not trusted. The open streams of a trusted device end at once when it is removed, when its 14 days end and when the password changes. See Remote access.
 - A transcript opened late loads from its stream log first, then follows the stream.
 - The transcript load is `GET /api/agents/{agent}/transcript`. It returns `events`, each with its `line`, and `lastEventAt`. It also returns `earlier`: the events of the agents that worked at the same place of the same stage of the run before this one, the oldest first. Only a parallel stage has more than one place, so a reviewer never gets the events of another. An earlier agent whose log is deleted or whose files are damaged is left out. An unknown agent answers 404.
 - When the stream log is gone, the load answers 410 and the transcript shows "transcript deleted" instead of loading. An agent that never started has no log of its own, so its load answers 410 when the logs of all the agents before it are gone.
@@ -1900,7 +2066,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - Plant for triage is `POST /api/projects/{id}/work-items/{number}/triage`. Plant and Start work for a working run are `/work` on the same path. Both return once the run-start writes are through and the run is stored. When no farmhand is free, they return once the Waiting run is stored. Both answer with the run's id as `run`.
 - The body of both is the run's full settings: `reviewerCount`, `browserChecks`, `judging` and `doing` (each a `model` and an `effort`, null while unset) and `instructionFiles`. Settings outside the offered values, and a file that is not in the project's list, are refused before anything is written. A work item that another project holds answers 409.
-- Save in the Farmhands pane sends four requests, one per setting. `PUT /api/farmhand-limit` has the `farmhandLimit`, and answers 400 for anything but a whole number in the range. `PUT /api/run-defaults` has the same body without `instructionFiles`, and the snapshot carries the defaults as `runDefaults`. `PUT /api/tab-title-prefix` has the `tabTitlePrefix`. It answers with the stored one, trimmed or back to the default, and the snapshot carries it under the same name. `PUT /api/hide-others` has `hideOthers`, true or false, and the snapshot carries it under the same name. When one of them fails, the pane stays open with the error, and what the others saved stays saved.
+- Each tab of Settings has its own Save, which saves the values of that tab alone. See Settings. The farmhand limit is refused for anything but a whole number in the range. A saved tab title prefix comes back as stored, trimmed or back to the default. The snapshot carries the farmhand limit, the run defaults, the tab title prefix and Hide others' items. When a Save fails, the pane stays open on that tab with the error, and what the other tabs saved stays saved.
 - A filter is saved with `PUT /api/projects/{id}/filters/{panel}`, where the panel is `seed-bag` or `warehouse`. The body is the whole filter: `tags`, `match` (`or` or `and`) and `id`. It answers 404 for an unknown project and 409 for one that is being removed. The snapshot carries the saved ones as `filters`, by project id and then by panel.
 - Every action of the Move to menu is `POST /api/projects/{id}/work-items/{number}/move` with an `action`: `ready-for-agent`, `ready-for-human`, `new`, `publish`, `unpublish` or `send-back`. The host reads the work item before the writes and again after them, and then returns. It answers 409 for an action that does not apply, for a work item with an unfinished run or another move on its way, for one that another project holds, and while tracker writes are off. A run start on a work item that is being moved answers 409 too. A pending move keeps the plot of its work item, so a move that fails finds it in its old place.
 - Dismiss is `POST /api/inbox/{id}/dismiss`. It answers 409 for an entry that has no Dismiss.
@@ -1923,6 +2089,8 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Feedback is `POST /api/runs/{id}/feedback` with the `text`, and `now` for interrupt now. Empty text answers 400 and a finished or stopped run 409. A run in the snapshot carries `feedback`: what no agent has read yet, oldest first.
 - A run start reads the work item's facts again first, so an assignment made since the last poll is never taken for the run's own claim. It cuts the worktree before it writes, so a failed cut leaves the tracker untouched. The claim and the tag removal are two `gh issue edit` calls, and the host releases the claim when the tag removal fails.
 
+- Remote access adds these commands: the login with the password, Log out, the list of the trusted devices and the Remove of one, and, at the desk only, the switch, the save of the remote names and the save of the password. See Remote access for each.
+- Under a remote name every command but the login answers 401 to a device that is not trusted, and each desk only command answers 403: those of remote access above, the add and the removal of a project, a save of a project field that names a folder on the machine, and the folder listing of a path picker.
 - Every command from the frontend is an ordinary HTTP POST request: a Plant, an answer, feedback and every other action.
 - Each request returns its own success or error.
 - The backend passes tracker content to the frontend untouched, except the quotes of Azure DevOps Markdown. See Frontend stack for rendering and sanitizing.
@@ -1982,7 +2150,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Override | Default | Reason |
 | - | - | - |
 | Data folder | A folder under the home directory | A development instance never opens another instance's SQLite file. |
-| Port | | Same as the data folder. |
+| Port | 4510 | Same as the data folder. |
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
@@ -1991,27 +2159,16 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 
-- The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
-- Any value but `on` is off, so a typo never writes to a tracker.
+- Each override is an environment variable. All but the data folder are also keys of the config file, `config.toml` in the data folder. A variable that is set wins over the file, and the file wins over the default. See Config file for the keys, the variables and a file that the host cannot use.
+- The data folder has a variable only, `AGENTS_FARM_DATA_DIR`, since the config file lives in that folder.
+- Tracker writes is the only setting that the host reads while it runs. It reads `tracker_writes` from the config file again on every use, so a change needs no restart. A set `AGENTS_FARM_TRACKER_WRITES` variable wins over the file and pins the switch until a restart. No other file is read: the factory has no env file.
+- For the variable, any value but `on` is off, so a typo never writes to a tracker. In the file the key is a TOML boolean, and any other type makes the file one that the host cannot use.
 - The host checks the switch every second. It logs the setting at startup and on every change, and sends a fresh snapshot, whose `trackerWrites` says whether they are on. The top bar shows "Tracker writes off" while they are off.
 - While tracker writes are off, the host skips the claim, the state move, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment, or its pull request's title and description, in the outcome's summary. It cannot push either.
 - An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
 
 - The data folder and port override is a requirement, not a convenience. An agent may build and run the backend in its worktree to test it. Without the override that instance would find the released factory's data folder in use and end, or, with the released factory down, take over its runs.
 - In development the backend port is also the target of the frontend dev server's proxy. See Frontend stack.
-
-### Pages of other sites
-
-A page of another site that is open in the dev's browser can reach `localhost` too. The backend keeps it out with three rules:
-
-- **The `Host` header.** The backend answers only requests whose `Host` header names `localhost` or `127.0.0.1`. Any other name gets 403, so a site that points its own name at this machine gets nothing.
-- **The origin check.** It covers every `/api` request, any method, the event stream included. A page load is not checked, so a link from another site still opens the farm.
-  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes. Any other value, `same-site` included, gets 403.
-  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
-  - A request with neither header passes. That is `curl` or a script, and a local process can do anything already.
-- **No framing and no CORS.** Every response carries `Content-Security-Policy: frame-ancestors 'none'`, a 403 included. The backend never sends an `Access-Control-*` header, so a preflight fails.
-
-Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
 
 ### Single-binary release
 
@@ -2024,6 +2181,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - The build makes a draft release with one archive per platform and their checksums. The dev publishes it by hand.
 - Publishing the release pushes a formula with the same archives to the Homebrew tap `kurokeita/homebrew-brew`. Not earlier: nobody can download the archives of a draft.
 - The macOS binaries are not signed or notarized, so macOS blocks a downloaded copy until the dev allows it.
+- The formula has no `service` block, so `brew services` does not run the factory. Its caveats say that the daemon keeps running the old binary after an upgrade until `agents_farm daemon restart`. See Daemon mode for the binary's command line and for an upgrade.
 - No crate is chosen for SQLite or for server-sent events.
 
 **Unverified:** no Rust crate was checked for SQLite or server-sent events, and `rust-embed` was checked in its registry and docs only, never run.
@@ -2034,6 +2192,8 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - A reload is a real restart: agents die and their runs come up paused. See Run lifecycle.
 - The frontend's event stream reconnects after the restart. See Frontend stack.
 - A development instance sets its own data folder and port through the environment overrides.
+- In development the dev turns tracker writes on and off in the `config.toml` of the development data folder, not in the repo's `.env`.
+- Development has no `Content-Security-Policy`, since Vite serves the page there. See Security of the page.
 
 ### Transcript retention and deletion
 
@@ -2047,7 +2207,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - What a setup or teardown script printed is not a transcript, so its `agent-<agent id>.output.log` stays.
 - Where the transcript was, the detail pane shows "transcript deleted". Stream logs removed by hand from the data folder show the same text.
 - The factory leaves the Claude CLI's own session store alone. A deleted transcript may still exist there until the CLI prunes it.
-- There is no factory-wide disk usage view in v1.
+- The factory shows no size of the transcripts apart from that confirmation. The Signboard shows how full the disk is and the size of the worktrees. See Signboard.
 
 **Unverified:** a size of 10 to 100 MB of stream logs per run is an estimate from local Claude session file sizes, not from a real factory run.
 
@@ -2057,7 +2217,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - The inbox entries are Notices, and Proposed replies, which are dropped unsent. No Question can exist, since a Question belongs to an unfinished run. See Inbox.
 - Removal is the only action that deletes outcome files and run records.
 - The run folders go first, and then all rows in one transaction. When a folder cannot be deleted, the project stays listed with all its rows and the error names the folder. Remove then continues where it stopped.
-- The factory-wide farmhand limit and the Farmhands pane settings belong to no project and stay.
+- The values of the Factory group of Settings belong to no project and stay, the farmhand limit included.
 - See Projects for what blocks removal, its confirmation, what follows it and what it leaves alone.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7827954694), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828369933), [Backend architecture: persistence, polling and realtime channel, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/12#issuecomment-7828772825), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [Concurrency and cleanup of runs and worktrees, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/20#issuecomment-7828626834), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [Keeping the app alive past the agent that started it](https://github.com/kurokeita/agents_farm/issues/26), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5)
@@ -2103,6 +2263,9 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - Node is needed to build from source. It is never needed to run the released binary.
 - Nothing built is committed.
 - In a debug build, `rust-embed` reads the files from disk instead of embedding them.
+- The build never inlines an asset as a `data:` address: Vite's `assetsInlineLimit` is 0.
+- The login page and the 403 page are built files with no inline script and no inline style. See Security of the page.
+- The build draws the icon files of the installed app and the favicon from the farmhand art, and the binary embeds them. The service worker is one built file. See Installed app.
 - The backend serves the embedded files. See Backend.
 
 ### Development setup
@@ -2124,6 +2287,9 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The frontend runs a watchdog: it opens a fresh stream on a stream error, or after 30 seconds without any event or heartbeat.
 - The watchdog runs in development and in release alike.
 - The reason for the watchdog: `EventSource` does not reconnect by itself through the Vite proxy after a backend restart.
+- While the stream is down the farm stays visible, is marked as out of date, and every action is disabled. After 60 seconds without the stream the page shows a full-screen notice with the reason and a Retry button. The page also retries by itself when the device is online again and when the app returns to the foreground. This holds on a phone and at the desk alike. See Installed app.
+- A snapshot whose build version differs from the page's own reloads the page, or shows the bar "New version, reload" while a text is unsent. See Installed app.
+- A 401 from any API call or from the stream shows the login page in place of the farm. The installed app shows it full screen. See Remote access.
 - **Unverified:** that the watchdog recovers the stream through the Vite proxy in both failure modes: a stream left open forever, and a stream closed for good by the proxy's 502 response. Nothing was run in a browser.
 
 ### State and commands
@@ -2144,6 +2310,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - Tracker content arrives as Markdown or as HTML, and the frontend renders both.
 - The backend passes tracker content through untouched and says which of the two it is. The one exception is `&quot;` in Azure DevOps Markdown, which it turns back into a quote.
 - There is one rendering path, in the browser: `marked` turns Markdown into HTML, then DOMPurify sanitizes the result. Azure DevOps HTML goes straight to DOMPurify.
+- DOMPurify is the first layer. The script policy of the page is the second. See Security of the page.
 - Comment bodies in threads go through the same path as the description.
 - Content that cannot be parsed, such as thousands of nested quotes, shows "The factory could not read this description." in its place. The rest of the page stays.
 - Links open in a new tab with `rel=noopener`. A DOMPurify hook sets both.
@@ -2152,7 +2319,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 ### Tracker images
 
 - An image in tracker content shows as a placeholder that links to the work item in the tracker: a dashed box with the image's alt text, or "Image", and "open it in the tracker".
-- The reason: tracker images need a login that the browser on localhost does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
+- The reason: tracker images need a login that the factory's page does not have. Azure DevOps attachment reads need the `vso.work` scope, and GitHub private repo attachments need a login.
 - **Unverified:** that an image request without a cookie fails on either tracker. This is inferred from their docs.
 - v1 has no backend image proxy.
 
@@ -2161,15 +2328,16 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The accessibility bar is keyboard and focus only.
 - Every action is reachable by keyboard.
 - Dialogs trap focus while open and restore it when they close.
-- Escape closes a dialog.
+- Escape closes one layer for each press: a menu, then a dialog, then a panel, then the detail pane.
 - The focus ring is visible.
 - There is no screen reader testing.
-- The farm canvas is mouse-first. The seed bag and the detail pane are the keyboard path.
+- The plots and the lists take the arrow keys, a shortcut opens each panel, and Search goes to a work item, a project or a panel. See Keyboard and Search.
 
 ### Browser targets
 
 - The targets are current stable Firefox and current stable Chromium.
-- Safari is not tested.
+- Phase 2 adds one trial on a phone, and no target: Chrome 159 on an iPhone with iOS 27.3.1, and the installed app there, which reports itself as Safari 27.3.1. See Phone layout and Installed app.
+- Safari is not tested, on a Mac or as the browser that installs on iOS. No Android browser is tested.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Frontend stack, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/14#issuecomment-7828194401), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12)
 
@@ -2180,18 +2348,23 @@ The farm is the v1 view of a project.
 ### Screen layout
 
 - Every project has its own farm. The screen shows one farm at a time.
-- A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, a Refresh button that polls the active project now, and a `+` that opens the project dialog to add a project.
+- The rules of this section describe a window of 750 pixels or wider. In a narrower window the top bar is one row with a project sheet, the toolbar is a dock, and every panel is a bottom sheet. See Phone layout.
+- A fixed top bar holds one tab per project, a gear that opens Settings on its This project group, a Refresh button that polls the active project now, and a `+` that opens the Add project dialog. The `+` shows at the desk only. See Settings, Projects and Remote access.
+- Under 750 pixels the header also holds the Signboard button, after Refresh. At 750 pixels and wider the Signboard is a signboard in the scene instead. See Signboard.
 - The Refresh button is dimmed and takes no press while a poll of the project is reading, a timed one included. When the poll that it asked for fails, the top bar shows the error until the next press or the next good poll that the page sees, or until the dev opens another project. See Backend.
-- A long project name wraps wherever it shows, so it does not make the page scroll sideways, down to a window of 360 pixels.
-- A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none.
-- A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
+- A long project name wraps wherever it shows, so it does not make the page scroll sideways. Under 750 pixels the name sits in the project sheet, which holds down to a window of 360 pixels.
+- A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none. Under 750 pixels each row of the project sheet shows the same count.
+- A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands. Under 750 pixels it is the dock, with each button an icon over its label and its count.
+- The Market has no toolbar button. It opens from its stall in the scene, from Search and with its key. See Reviewing pull requests, and Keyboard and Search.
+- The Farmhands button opens Settings on the Farmhands tab. See Settings.
+- The tooltip of each button names its key. See Keyboard and Search.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.
 - A Pin button in the inbox panel header puts the panel beside the farm, and then reads Unpin. The farm moves right by the panel's width and stays usable. A pinned inbox stays open until the dev unpins or closes it, also while another panel or the detail pane is open. The Inbox button closes a pinned inbox and opens it again. Closing it, there or in the panel, keeps the pin. The browser remembers the pin but not that the inbox was closed, so a reload opens a pinned inbox.
-- In a window less than 720 pixels wide the inbox behaves as if it were not pinned, so the farm keeps the whole width. The browser keeps the pin, and a wider window shows the inbox beside the farm again, unless the dev had closed it while it was beside the farm.
-- The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public.
+- In a window less than 720 pixels wide the inbox behaves as if it were not pinned, so the farm keeps the whole width. The browser keeps the pin, and a wider window shows the inbox beside the farm again, unless the dev had closed it while it was beside the farm. Under 750 pixels the inbox is a bottom sheet and is never pinned, so this rule has nothing left to do there.
+- The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public. Under 750 pixels the dock does not show it, and the link is the Source row at the foot of the Factory group list of Settings.
 - The scene sits between the top bar and the toolbar. It scrolls vertically under them.
 - The scene never scrolls by itself to follow a walk.
-- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. See Inbox.
+- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. Under 750 pixels its row of the project sheet carries the mark. See Inbox.
 - A project whose poll fails has its data marked as stale on its farm. See Backend for the stale mark, after startup too.
 - The stale mark is a status banner on the farm: "Tracker data is stale: the last poll failed.", or "Waiting for the first poll…" before the first poll returns.
 - The open project and the open work item are in the URL.
@@ -2199,15 +2372,17 @@ The farm is the v1 view of a project.
 
 ### The scene
 
-- The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
+- The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack. The one exception is the icon files that the build draws from the farmhand art. See Installed app.
 - The look follows variant N, Farm scene, of the `prototype/board-layout-plots` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
-- The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
+- The scene holds a fenced field of plots, the rest bed, a barn, a shed and the Market stall, with a pond, paths and a border of trees.
+- The Market stall stands beside the shed. It carries a name sign with a count. Clicking the stall opens the Market. See Reviewing pull requests.
 - Three fish circle in the pond, under the lily pads. Every nine seconds one of them, in turn, leaps out and leaves ripples. They carry no meaning. With reduced motion they stay still in the water.
 - The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
-- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways.
+- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways. Under 750 pixels the scene keeps that readable size and the dev pans it: it is not scaled to the width, and no list of plots takes its place.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
+- At 750 pixels and wider a signboard on a pole stands beside the barn, in the gap before the fence of the plots. It shows the five gauges of the Signboard, and clicking it opens the details. Under 750 pixels the scene has no signboard. See Signboard.
 - The field has four plots to a row and grows downward.
 - Plots are not grouped by local state.
 - Opening a farm or switching to it shows its current state at once, with each working farmhand already at its plot. Nothing is replayed.
@@ -2215,13 +2390,16 @@ The farm is the v1 view of a project.
 
 ### Plots and crops
 
-- A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
-- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
-- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree. Any other is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
-- One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
+- A plot holds the crop of one work item in progress or under review, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
+- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one for its local state.
+- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree.
+- A Ready-for-merge work item with no plot shows in the Market: another person's, and an unassigned one with no run and no worktree. In Triaging, Working and Drafted such a work item is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
+- A plot holds a work item of the Market for the length of a review: from the Review click until the review is posted or discarded, or the dev stops the review run. So a plot can hold another person's work item, and an unassigned one with no run of its own. See Reviewing pull requests.
+- One more exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
-- The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
+- The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages of v1, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
 - The two stages that only a rework run has get no growth step of their own: its first Fix shows the step of Fix, and its Push that of Draft PR.
+- Prove has no growth step either. While Prove runs, the crop shows the step of Simplify in a working run, and the step of the first Fix in a rework run.
 - Setup has no growth step. During setup the crop shows the step of the local state, which is that of Verify for a Working item.
 - A Working item with no run shows the step of Verify, the first working stage, since the tracker proves only that work began.
 - A sign under each plot with a crop shows the title, the local state and the flag of its work item. The "no agent" flag follows the state as text: "Working · no agent". The sign of an empty plot says "Bare soil".
@@ -2243,6 +2421,7 @@ The farm is the v1 view of a project.
 - A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties when another project comes to hold the work item and this one does not. See Holding.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
 - A paused run keeps its plot.
+- A work item of the Market gets a plot at the Review click, by the placement rule of a planted seed. It keeps the plot while its review run works and while its review draft waits. The plot empties when the review is posted or discarded, or when the dev stops the review run. A work item that has a plot already is reviewed on that plot, and keeps it afterward. See Reviewing pull requests.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
 - An empty plot between two crops stays for reuse.
 - Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot stays until one is free. A plot never vanishes at once, except with reduced motion.
@@ -2259,7 +2438,8 @@ The farm is the v1 view of a project.
 - A farmhand stays on its plot through a stage change, when the run hands straight on to the next stage's agent. There is no walk at every stage.
 - A farmhand leaves its plot when its agent ends with no next agent to take its place: the run pauses, finishes or is stopped, or a parallel group such as the reviewers ends and fewer agents follow it.
 - When a stage needs more agents than the stage before it, the extra farmhands walk in from the rest bed.
-- The scene never shows more farmhands than the limit.
+- The scene never shows more farmhands with a hat than the limit.
+- An outside session stands on its work item's plot as a farmhand without a hat. That farmhand is no agent, does not count against the limit and does not come from the rest bed. So the scene can show more farmhands than the limit. See Outside sessions.
 
 ### Farmhand looks
 
@@ -2296,18 +2476,19 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - **Hat colors:** a palette of eight colors. Some hats keep a fixed color, such as the straw hat and the pumpkin. The rest take the farmhand's color.
 - **Extras, 4:** nothing, neckerchief, satchel, daisy pin.
-- **Hats, 62,** bare head included:
+- A farmhand of a run always wears a hat, so a farmhand without a hat is always an outside session. See Outside sessions.
+- **Hats, 61:**
   - Everyday: straw hat, kerchief, knit cap, bucket hat, ball cap, cowboy hat, sun hat, beret, hard hat, top hat, bowler, rain hat, feather hat, sailor hat, fez, sombrero, cone hat, tricorn, ushanka, nightcap, graduation cap.
   - Farm and garden: daisy, sprout, eggshell, leaf, mushroom, acorn cap, pumpkin, apple, strawberry, carrot, corn cob, sunflower, tulip, clover, cherries, nest, lily pad, wheat wreath, flower crown, flower pot.
   - Playful: party hat, crown, tiara, halo, propeller cap, umbrella hat, cloud, fried egg, cupcake, cheese, teacup, cooking pot, horned helmet.
   - Bands and ears: headband, bow, feather band, earmuffs, bunny ears, antlers, boppers.
-  - Bare head.
 
 ### Rest bed
 
 - Every farm's rest bed shows only the farmhands that are free right now. A farmhand busy on another farm is absent.
 - The rest bed grows with the farmhand limit so every farmhand fits. It wraps into more rows as the limit grows.
 - Its sign shows how many of the limit are resting: "Rest bed · 9 of 12".
+- A farmhand without a hat never rests there, and the sign does not count it. See Outside sessions.
 
 ### Lanes and walks
 
@@ -2318,6 +2499,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The farmhand stops for 0.7 seconds at the seed bag, takes 1 second to build a new plot, top to bottom, and 0.8 seconds to plant. It holds the seed on the way to the plot and while it plants.
 - Until the seed is planted, its plot shows bare soil without a sign, and a new plot does not show before the farmhand starts to build it.
 - The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
+- A Review walk has the same two legs, with the Market stall in place of the seed bag: from the rest bed to the stall, where the farmhand takes the crop, then by the lanes to a free plot. The farmhand plants the crop there, and creates the new plot first when the farm has no empty one, as for a Plant. A work item that has a plot already gets its farmhand straight from the rest bed, with no stop at the stall.
+- When a review is posted or discarded, the crop of a Market work item goes back to the stall, and its plot is free. See Reviewing pull requests.
 - A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
 - A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. That includes a run that pauses. The farmhand of a run with an open Question is not free, because its agent has not ended. See Run lifecycle.
 - Farmhands may overlap each other in a lane.
@@ -2333,12 +2516,12 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 ### Seed bag
 
-- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
+- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed. Under 750 pixels it is a bottom sheet, with its groups as the pages of one carousel. See Phone layout.
 - It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
 - A work item that stands on a plot never shows in the seed bag, whatever its local state is. Neither does one that another project holds.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
-- The error of a failed Plant or move stays in view while the panel scrolls.
+- The error of a failed Plant or move stays in view while the panel scrolls. The reason for a refused Plant sticks to the top of the seed bag, at every width.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
@@ -2358,8 +2541,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The page filters by itself, since the snapshot has every work item with its tags.
 - Filters are saved per project and per panel, in the factory's SQLite file. They do not reset when the panel closes, and they survive a reload and a restart.
 - Each change is saved with one request, and typing in the id filter saves after a short pause. A filter that could not be saved stays on in the page, with the error in the panel.
-- Work items owned by others show in the seed bag and the warehouse only. Their row takes no command, says that it is read-only and names whom it is assigned to. Plots never hold them, with the one exception in Plots and crops.
-- The Hide others' items setting in the Farmhands pane takes them out of both panels, in every project.
+- Work items owned by others show in the seed bag, the warehouse and the Market. In the seed bag and the warehouse their row takes no command, says that it is read-only and names whom it is assigned to. A plot holds one only for the length of a review, or by the exception of a kept worktree. See Plots and crops.
+- The Hide others' items setting in the Farmhands tab of Settings takes them out of the three panels, in every project. In the Market it hides the rows of others' work items, and never those of unassigned ones.
 - The counts on the toolbar, the shed, the barn and the title of a panel leave out what Hide others' items hides. They ignore the filters, so a filter never makes work look gone. The counts of the seed bag's four groups follow the filters.
 
 ### Run settings dialog
@@ -2370,17 +2553,23 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - For a New or Ready-for-human seed the choice between triage and work sits at the top of the same dialog. Start work there reveals the other settings.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
 - The Fix dialog ends with the same settings. See Rework for how it fills them.
+- **The review dialog** is the run settings dialog of a review run. The Review click opens it. It shows, in this order: Reviewers, from 1 to 5; Prove, a tick that is off by default; Browser checks; the model and effort of the judging group; the working directories; the instruction files, to tick as in Plant; the consent line; then Cancel and Start review.
+- The review dialog has no row for the doing group, since every agent of a review run is in the judging group.
+- Its Browser checks tick is disabled while Prove is off, and in a project with no browser skill.
+- Its consent line reads "This adds you as a reviewer on the pull request. The author may be notified, and that cannot be taken back." On a pull request that the dev wrote the line is absent. See Reviewing pull requests.
 
 ### Detail pane
 
-- The detail pane opens as an overlay on the right. It does not move the farm.
-- Clicking the background closes it.
-- It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
+- The detail pane opens as an overlay on the right. It does not move the farm. Under 750 pixels it is a taller bottom sheet with the same tabs. See Phone layout.
+- Clicking the background closes it. Under 750 pixels a swipe down on its handle closes it too.
+- It opens from a plot's soil or sign, and from the title of a card in the seed bag, the warehouse or the Market. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
-- The header holds the title, the state, how many review threads are unresolved, Refresh and Close.
-- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Review, Judge, `fix`, Final browser check, `push` and Summary.
-- For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
+- The header holds the title, the state, how many review threads are unresolved, Refresh and Close. Under 750 pixels Close comes first among its buttons.
+- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a desktop notification or a tap on a push notification.
+- A work item with a review draft or a posted review has a fifth tab, Review. See Reviewing pull requests.
+- A work item with an outside session has one more tab for each session, after these. The tab is there while the session's process lives. See Outside sessions.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chip for Review, and none for Judge and Fix unless Prove found something. One without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Prove, Review, Judge, `fix`, Final browser check, `push` and Summary. A review run has the chips of Review and Judge, and before them those of `setup` and Prove when Prove is ticked.
+- For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on. The Review stage of a review run lists its thread checker there too.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
@@ -2406,60 +2595,1369 @@ The pane shows:
 - **Time since the agent's last event.**
 - **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. The page keeps an unsent text for its run until a reload. A paused or waiting run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
-- A plot with the "no agent" flag offers Start work. See Commands and consent.
+- A plot with the "no agent" flag offers Start work. See Commands and consent. While an outside session is tied to the work item, the plot has no such flag and Start work is refused.
+- **An outside session's tab:** the transcript of that session, read-only, with no feedback box and no run action. A line that the host cannot read is skipped, and the tab says once that parts may be missing. See Outside sessions.
+- **Take over:** a button on an outside session's tab, behind a confirm whose text goes by the kind of the session. It shows only when the session sits in a git worktree other than the project's clone and the work item has no unfinished run. See Outside sessions.
+- The transcript of a Take over run starts with the conversation of the outside session. One line, "Taken over from an outside session", stands where the run begins.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button in the header that opens the Fix dialog. It shows on a Drafted or Ready-for-merge work item whose pull request a factory run opened, unless a run is unfinished or the work item is another person's. A waiting rework run offers Stop there, and no Un-plant, since its work item stays on its plot. See Rework.
-- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says so and names the project, and the button stays enabled. See Run lifecycle.
+- **Review:** one button for each open pull request of a Ready-for-merge work item that the project counts, with the review mark of that pull request, and its asked mark when it asks the dev as a person. The button opens the review dialog. It shows on a work item of mine, an unassigned one and another person's. See Reviewing pull requests for when it is refused.
+- **Review tab:** the review draft of a pull request: the summary, the findings by file, and the replies under "Your threads", with Post review and Discard. After Post review it shows the posted review, with nothing to edit. See Reviewing pull requests.
+- A work item of another person that stands on a plot for a review has the run actions of its review run, the feedback box, Post review, Discard and Delete transcripts. It has no Move to menu, no Fix, no Start work and no Tear down.
+- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says `Teardown waits for the first good poll of <project>`, at every width, and the button stays enabled. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - **Clip:** the Transcript tab plays the clip of a run from its run files, above the transcript of its Final browser check, with the browser's own controls. It never starts by itself.
 - **Delete transcripts:** one action that deletes the transcripts of every finished run of the work item, at the top of the Transcript tab, above the runs. It shows only when there is a run, and is disabled while one is unfinished. See Backend.
 
-### Farmhands pane
+### Settings and adding a project
 
-The Farmhands toolbar button opens the Farmhands pane. Its settings are one set for the whole factory and belong to no project.
+- The factory-wide values and the settings of the project on screen are in one pane, Settings. The Farmhands button and the gear open it. See Settings.
+- A project is added in the Add project dialog, which the `+` opens. See Projects.
+- The keys, the shortcuts and Search are in Keyboard and Search.
+
+Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
+
+## Daemon mode
+
+In daemon mode the system runs the factory in the background, as the daemon. It starts the daemon at login and starts it again when it ends by a fault. A factory that the dev starts in a terminal is the foreground factory. Both are the same binary, and every other rule of this spec holds for both.
+
+### The command line
+
+| Command | What it does |
+| - | - |
+| `agents_farm` | Runs the foreground factory. |
+| `agents_farm --version` | Prints the version. |
+| `agents_farm daemon on` | Writes the unit, loads it and sets the start at login. |
+| `agents_farm daemon off` | Stops the daemon and removes the unit. |
+| `agents_farm daemon restart` | Stops the daemon and starts it again. |
+| `agents_farm daemon status` | Says whether the daemon runs, with its process id, version, port and data folder, the unit's variables and the state of remote access. |
+| `agents_farm daemon logs` | Follows the file `daemon.log`. |
+
+- Any other argument is an error, and no factory starts.
+- The `daemon` subcommand is the only way to turn daemon mode on and off. The Homebrew formula has no `service` block. See Backend.
+- The unit is a launchd agent on macOS and a systemd user unit on Linux.
+
+### What `daemon on` checks and writes
+
+`daemon on` does these steps in order:
+
+1. **The data folder.** When a foreground factory holds the data folder, the command names the folder, writes nothing and exits with 1.
+2. **The tools.** It looks for `claude`, `gh`, `az` and `git` on the `PATH` of the shell that ran it, and for `tailscale` only while the switch of remote access is on. When one is missing, it names it, writes nothing and exits with 1.
+3. **The unit.** It writes the unit with that `PATH`. When its shell set `AGENTS_FARM_DATA_DIR`, it writes that variable too. It writes no other variable. See Config file for what it says about the ones it left out.
+4. **Lingering, on Linux.** When lingering is off for the user, it prints the `loginctl enable-linger` command. It does not run it.
+5. **The start.** It loads the unit and waits until the factory answers on its port. When the factory does not answer, it prints the reason from `daemon.log` and exits with 1.
+
+- **Already on:** `daemon on` writes the unit again with the present `PATH` and data folder, and then restarts the daemon by the same ask as `daemon restart`. That is how the dev gives the daemon a new `PATH` after they install a tool.
+- A unit written with the `PATH` of the shell finds every tool. Confirmed on macOS 27.2.1 with `claude` 2.1.358, `gh` 2.108.0 and `tailscale` 1.106.7, for a unit loaded by hand.
+
+**Unverified:** the check for lingering, and that `loginctl enable-linger` keeps the daemon alive after the last logout.
+
+### The unit
+
+- **Its place:** `~/Library/LaunchAgents` on macOS, where the agent runs in the dev's GUI session. `~/.config/systemd/user` on Linux.
+- **No shell:** neither launchd nor systemd runs a shell, so the daemon reads no shell profile. The unit carries the `PATH` for that reason. The `PATH` of a bare launchd job is `/usr/bin:/bin:/usr/sbin:/sbin`, where only `git` and `ssh` are found. Confirmed on macOS 27.2.1.
+- **The start:** at login. On macOS the daemon lives only while the dev is logged in to the GUI. On Linux the user's service manager ends about 10 seconds after the user's last session, and the daemon with it, unless lingering is on.
+- **The time to end:** the unit gives the daemon the grace period plus a margin before the system kills it.
+- **The output:** the unit sends stdout and stderr to `daemon.log` in the data folder, on both systems. Linux does not use the journal.
+- **The mark:** the unit marks its start, so the factory knows that it runs as the daemon. A refused start rests on it.
+- **Start again:** see the next section.
+
+**Unverified:** a start at login on macOS. The unit was loaded by hand in a session that was logged in. No logout, restart, locked screen or locked Keychain was tried.
+
+**Unverified:** the systemd user unit on Linux: its place, its load and its start at login, the end of the user's service manager after the last session, and its output to a file instead of the journal.
+
+**Unverified:** the released binary under the unit that `daemon on` writes. The trials ran the 0.1.0 binary under a unit written by hand, and a script under the unit as specified.
+
+### When the unit starts the daemon again
+
+- The unit starts the daemon again after every end but an exit with 0: a panic, any other exit that is not 0, and a kill by the system, such as for lack of memory.
+- It never starts the daemon again after a stop. The SIGTERM handler ends in an exit with 0, and `daemon off` unloads the unit.
+- It waits 10 seconds before each start and has no limit on the tries. A daemon that fails at every start is tried again until the dev turns daemon mode off.
+- **launchd:** `KeepAlive` with `SuccessfulExit` false, no `Crashed` key and no `ThrottleInterval`. The 10 seconds are launchd's own default. launchd cannot tell one exit code that is not 0 from another. Confirmed on macOS 27.2 with a script in place of the factory: a start 10 seconds after exit 101, exit 1, SIGKILL, SIGABRT and a death by SIGTERM, and none after exit 0.
+- **systemd:** `Restart=on-failure`, `RestartSec=10` and `StartLimitIntervalSec=0`. Under `Restart=on-failure` a death by SIGTERM counts as a clean end, unlike on launchd. The handler makes that case an exit with 0 on both.
+- A crash raises no Notice of its own. See Inbox.
+
+**Unverified:** the three systemd settings, and that a death by SIGTERM counts as clean under them. Nothing was run on Linux.
+
+**Unverified:** a real Rust panic and a real kill for lack of memory under the unit, and a daemon that fails at every start over more than a few tries.
+
+### Refused start
+
+- A refused start is a start that the factory stops itself, with a worded reason, before it serves. It is not a crash.
+- There are three: another factory holds the lock on the data folder, the host cannot use the config file, and the port is taken.
+- **In the foreground** the factory prints the reason and exits with 1.
+- **Under the unit** the factory writes the reason to `daemon.log` and exits with 0, so nothing starts it again.
+- The lock has no exit code of its own. Whichever factory comes second on a data folder ends, daemon or foreground. See Backend.
+- `daemon on` and `daemon restart` print the reason and exit with 1.
+- `daemon status` shows the reason while the unit is loaded and nothing runs.
+- A refused start at login shows only in `daemon status` and in the log.
+
+### The daemon's log
+
+- The log is `daemon.log` in the data folder. It holds stdout and stderr of the daemon, in order.
+- The daemon appends to it.
+- A start that finds the file over 10 MB first moves it to `daemon.log.1`, in place of the one that was there. So at most two files exist.
+- The foreground factory writes to its terminal and not to the log.
+
+### Stop, restart and SIGTERM
+
+- **The signal:** both systems stop the daemon with SIGTERM, and with SIGKILL when the unit's time to end has passed.
+- **The handler:** the factory handles SIGTERM, as the daemon and in the foreground. It ends every agent, setup script and teardown script by the kill rule in Agent runner, within the grace period. It stops its `tailscaled`. Then it exits with 0.
+- **The next start** treats those runs as any factory restart does: each comes up paused with the restart Notice, and the dev clicks Retry stage or Continue. Nothing starts unasked. See Run lifecycle.
+- **The ask:** `daemon off` and `daemon restart` print how many runs work or wait. When there is at least one, they ask y/N before they stop the daemon. `--yes` skips the ask.
+- Both wait until the daemon is gone and say so. `daemon restart` then waits until the factory answers on its port, as `daemon on` does.
+- **What the system's stop reaches on macOS:** launchd ends the process group of the job whenever the job's process is gone, however it went. The factory starts each agent and script in its own process group, so launchd reaches none of them. Only the handler ends them. Confirmed on macOS 27.2.1.
+- **What it reaches on Linux:** systemd signals every process of the unit, the agents and scripts included.
+- **After a SIGKILL or a crash** the agents and scripts live on as orphans until the next start, which kills them before it answers the first request. See Run lifecycle.
+
+**Unverified:** the SIGTERM handler on Linux, and that systemd ends every process of the unit, those in their own process group included.
+
+**Unverified:** whether an orphaned agent keeps working once its pipes to the dead daemon are closed.
+
+### Upgrade
+
+- An upgrade of the installed binary does not restart the daemon. The old process keeps running the old binary.
+- The daemon sees that the binary on disk is no longer the one that it runs, and raises one Notice. The Notice names the new version and the command `agents_farm daemon restart`. See Inbox.
+- The daemon never restarts itself, and no button restarts it.
+
+### Logins and the environment under the unit
+
+- The daemon uses the same logins as the foreground factory. The system gives it `HOME`, which `az`, `gh`, `claude` and `git` need to find them.
+- **On macOS** each of these worked from a launchd job, with no prompt and no dialog: `claude` read its login from the Keychain, `gh` read its token from its plain file `hosts.yml`, `az` read its files under `~/.azure`, and `git` and `ssh` reached GitHub over SSH, since launchd gives the job `SSH_AUTH_SOCK`. One agent ran there to its end and made a tool call. Confirmed on macOS 27.2.1 with `claude` 2.1.358, `gh` 2.108.0, `azure-cli` 2.90.0 with `azure-devops` 1.0.11, `git` 2.54.0 and OpenSSH 10.5p1.
+- **On Linux** `az` reads plain files under `~/.azure`, and `claude` reads `~/.claude/.credentials.json`. `gh` keeps its token in the Secret Service.
+
+**Unverified:** `gh` reading its token from the Keychain in a launchd job. On the trial Mac it read the plain file.
+
+**Unverified:** every login on Linux under a systemd user unit, and `gh` reading its token from the Secret Service in a background job.
+
+**Unverified:** the factory's own calls under the unit. The trial's agent got its prompt as an argument, not as stream-json on stdin, and ran without `--permission-prompt-tool` and `--settings`.
+
+### The child `tailscaled`
+
+- While remote access is on, the factory runs the tagged `tailscaled` as its own child. There is no second unit. See Remote access for the switch, the states of remote access and the Service.
+- Remote access does not need daemon mode. A foreground factory with remote access on starts its `tailscaled` too.
+- **Start:** the factory starts it as a plain child in the factory's own process group, unlike an agent: `tailscaled --tun=userspace-networking --statedir=<data folder>/tailscale --socket=<data folder>/tailscale/tailscaled.sock --port=0`. It needs no root.
+- **State:** the folder `tailscale` in the data folder. The state outlives a stop, so a later start needs no login. A factory on another data folder has no state.
+- **A `tailscaled` that dies or will not start:** the factory starts it again with a growing wait, up to one try a minute.
+- **A missing `tailscaled` binary:** the factory starts nothing. See Remote access for what the dev sees.
+- **End:** the factory stops its `tailscaled` when remote access goes off and on its own stop.
+- **After a crash or a SIGKILL of the factory on macOS:** launchd ends the `tailscaled` with the process group of the job. So it never outlives the daemon, and the daemon that starts next finds the socket free.
+- A `tailscaled` that the unit started again was back online with no login 3.6 seconds after the load, with its tag and its serve config. Confirmed on macOS 27.2.1 with `tailscaled` 1.106.7, with a script as its parent.
+
+**Unverified:** the `tailscaled` with the released binary as its parent, and as the child of a foreground factory, where no launchd ends it after a crash.
+
+**Unverified:** the `tailscaled` as the factory's child on Linux.
+
+## Config file
+
+The config file is `config.toml` in the data folder. It holds the host's own settings. It is not Settings, the pane, whose values are in the SQLite file.
+
+### The file and its keys
+
+- At a start that finds no config file, the host creates it with all eight keys at their default values. It writes the defaults, not the values of variables that are set.
+- That is the host's only write to the file. It never rewrites a file that is there, and the page neither shows nor changes a value of it. After the first start only the dev edits the file, by hand.
+- The keys are flat, with no sections. Each key is its variable's name without the prefix, in lower case.
+
+| Key | Variable | Default |
+| - | - | - |
+| `port` | `AGENTS_FARM_PORT` | 4510. 0 picks a free port. |
+| `poll_interval_ms` | `AGENTS_FARM_POLL_INTERVAL_MS` | 60000 |
+| `heartbeat_ms` | `AGENTS_FARM_HEARTBEAT_MS` | 15000 |
+| `grace_ms` | `AGENTS_FARM_GRACE_MS` | 10000 |
+| `tracker_timeout_ms` | `AGENTS_FARM_TRACKER_TIMEOUT_MS` | 60000 |
+| `git_timeout_ms` | `AGENTS_FARM_GIT_TIMEOUT_MS` | 300000 |
+| `max_farmhands` | `AGENTS_FARM_MAX_FARMHANDS` | 24 |
+| `tracker_writes` | `AGENTS_FARM_TRACKER_WRITES` | `true` |
+
+- `tracker_writes` is a TOML boolean. Its variable keeps the values `on` and `off`.
+- Each value has the bounds of its variable.
+- A key that the file leaves out takes its default.
+- A default that a later version changes does not reach a file that already holds the old value.
+- See Backend for what each setting is for.
+
+### What stays in the environment
+
+- The data folder: `AGENTS_FARM_DATA_DIR` is the only way to move it, since the file lives in it.
+- The Vite port, the variables of the live suite and the scenario variable of the fakes. No released factory reads these three.
+
+### What wins
+
+- A variable that is set wins over the file. The file wins over the default.
+- The variables stay, so the tests of the gate and the dev scripts set them as before.
+
+### What applies with no restart
+
+- Only `tracker_writes`. The host reads it from the file on every use. See Backend.
+- The host reads the other seven keys at its start. A changed value needs a restart.
+- A set `AGENTS_FARM_TRACKER_WRITES` variable pins the switch until a restart.
+
+### A file that the host cannot use
+
+The host cannot use a file that is not TOML, or that holds an unknown key, a value of the wrong type or a value out of its bounds.
+
+- **At a start** that is a refused start. The message names the file, the key and the reason. See Daemon mode for where it goes and the exit code.
+- **While the host runs** it keeps the last good `tracker_writes` value and raises a Notice. See Inbox.
+- **A file that disappears while the host runs** means the default: tracker writes are on, with no Notice. The host creates the file again only at its next start. So the dev deletes the file to go back to the defaults.
+
+### The config file and the unit
+
+- `daemon on` writes only the `PATH` and the data folder variable into the unit. See Daemon mode.
+- It names every other `AGENTS_FARM_*` variable of its shell that it left out, and says to put the value in the config file.
+- A changed value in the config file needs `daemon restart`, never `daemon on` again.
+
+## Remote access
+
+Remote access lets the dev open the farm from another device of their tailnet, such as a phone. The factory still listens on loopback only. Two layers let a remote caller in: the tailnet policy decides who may connect, and the factory's own password decides who is let in. See [ADR 0005](adr/0005-remote-names-behind-a-tailscale-service-and-a-password.md).
+
+### The way in
+
+- A Tailscale Service named `farm` is the only way in from the tailnet. Its name is `farm.<tailnet>.ts.net`, with no port and no machine name in it, on the Service's own address.
+- The host of the Service is the tagged `tailscaled` that the factory runs as its child. See Daemon mode. The machine's own Tailscale stays logged in as the dev, untagged, and neither disturbs the other.
+- The `tailscaled` ends TLS, gets and renews the certificate of the name, and proxies plain HTTP to the factory's port on `127.0.0.1`. The factory has no TLS code, and it sees every remote request come from `127.0.0.1`.
+- Only the full name works over HTTPS. The short name and the IP address fail in the TLS handshake. The name lands in the public Certificate Transparency log.
+- The factory reads none of the headers that Tailscale sets, the identity headers included. Nothing may come to depend on them.
+- A Service needs Tailscale 1.86 or later on the host, and HTTPS certificates enabled for the tailnet. Services are in public beta on all plans.
+- The tagged `tailscaled` counts as one more device on the tailnet, named `farm-host`, with the tag as its owner and no key expiry.
+- The dev defines the Service `farm` in the tailnet's admin console, with the endpoint `tcp:443`, and pastes three entries into the tailnet policy. Both stay the dev's own steps:
+
+| Policy entry | What it says |
+| - | - |
+| `tagOwners` | `tag:farm-host` is owned by `autogroup:admin`. |
+| `autoApprovers` | Under `services`, `tag:farm-host` may host `svc:farm`. |
+| One grant | The dev's user may reach `svc:farm` on `tcp:443`. The tag gets no grant. |
+
+- Confirmed on macOS with Tailscale 1.106.7 and a stand-in server behind the Service: the name and its certificate opened with no warning on the Mac and in Chrome on iOS, the Mac's own Tailscale opened the name through the grant for the user, and a stream of server-sent events arrived with no buffering, 20 to 60 ms behind.
+
+**Unverified:** that the grant alone keeps out a caller that is not the dev's user. No such device was at hand.
+
+**Unverified:** the factory itself behind the Service: its own page, its event stream and the installed app. Every trial used a stand-in server.
+
+**Unverified:** Android, and Safari on iOS, through the Service.
+
+**Unverified:** that the Service and its certificate need no paid plan. The plan of the trial's tailnet is not recorded.
+
+**Unverified:** the login of the tagged `tailscaled`, the Service and the reads of its state on Linux.
+
+### The switch
+
+- Remote access has one switch, in the Remote access tab of Settings. There is no command for it.
+- **On:** the factory starts its `tailscaled`, logs it in with the tag `tag:farm-host` and the hostname `farm-host`, puts the Service `farm` in front of its own port, and fetches the certificate ahead, so no caller waits for it. The first request for a new certificate waits many seconds.
+- **The login:** the first On shows a login link once, for one browser login by the dev. A later On needs none, since the state stays in the data folder.
+- The tab shows the state of each step, and the policy entries to paste. It says that the tailnet can ask for the dev's Approve of the host in the admin console, also with the `autoApprovers` entry in place.
+- **After every login** of its `tailscaled` the factory sets the tag and the hostname, serves the Service and advertises it again by itself. A logout wipes all of them.
+- **Off:** the factory drains and clears the Service and stops its `tailscaled`. The state stays. The device stays on the tailnet until the dev removes it in the admin console, and the tab says so.
+- **A missing `tailscaled` binary:** the switch stays off, and the tab names the command that installs it.
+- The switch only opens the way in. See the next section for when the factory answers under a remote name.
+
+### The desk and remote names
+
+- **The desk** is any request under `localhost` or `127.0.0.1`. **The remote names** are the `ts.net` names that the dev typed in Settings. The factory never asks Tailscale for its name.
+- The factory checks the `Host` header of every request, and checks every request anew:
+
+| `Host` header | What the factory does |
+| - | - |
+| `localhost` or `127.0.0.1` | The request passes with no check of who calls, as in v1. The desk never gives the password. |
+| A remote name | The request passes only from a trusted device. This holds for the dev's own machine too, under the Service's name. |
+| Any other name | Status 403. |
+
+- **The 403** is a small page in the farm's style, for a page request and an API request alike. It holds only the text that says that the factory does not answer under that name. It has no login form.
+- The factory lets a caller in under a remote name only while there is at least one remote name and a password. Without either, it answers at the desk only, as v1, and Settings shows which of the two is missing.
+- The remote names are kept in the SQLite file. A change works at once, with no restart.
+- Any local process and any user of the machine is the desk.
+- A request to `127.0.0.1` and the factory's port carries no header of Tailscale, so only the `Host` header tells a remote request from the desk.
+
+### The password
+
+- The password is what a caller gives once per device to be let in.
+- It has at least 12 characters. There is no other rule.
+- The factory keeps it as a salted hash in the SQLite file.
+- A change works at once, with no restart, and removes every trusted device.
+- **The login page:** a page request under a remote name from a device that is not trusted gets a small login page in the farm's style. It has one password field and says nothing about the farm. After a right password the browser goes to the address that was asked for.
+- **The API:** every API call and the event stream answer 401 to a device that is not trusted. The page turns a 401 into the login page. See Frontend stack.
+- No action asks for the password again, Publish included. A remote device gets the same confirms as the desk.
+
+### Trusted devices
+
+- A trusted device is a browser that gave the right password. It stays let in for 14 days from its last request.
+- **The cookie:** a random token, of which the factory stores only the hash. Its name has the `__Host-` prefix, so it is `Secure`, has `Path=/` and no `Domain`, and no other machine under `ts.net` can set it. It is `HttpOnly` and `SameSite=Lax`, so a link from another site opens the farm logged in. The factory sends it again about once a day, which keeps the 14 days counting from the last request.
+- The cookie is for comfort. It does not stop a forged request. See Security of the page.
+- **The list:** Settings lists the trusted devices, each with a label that the factory derives from the browser, such as "Chrome on iOS", when it was let in and when it was last seen. The caller's own device is marked "this device". A device has no typed name.
+- **Remove:** each device has a Remove. The desk and every trusted device may remove any device, not only its own.
+- **Log out:** a remote page has a Log out, which removes its own device. The desk has none, since it has no session.
+- When a device is removed, its 14 days end or the password changes, its open event streams end at once, and its next request gets the login page.
+
+**Unverified:** that the installed app on iOS keeps its cookie for 14 days.
+
+### A wrong password
+
+- Every remote request reaches the factory from the same loopback address, so the factory keeps one count of wrong tries for all callers.
+- After 5 wrong tries in a row the factory refuses every try for 15 minutes. The login page says how long to wait.
+- A right password clears the count, and so does the desk.
+- The lock leaves the trusted devices let in.
+- The login is under the origin check, so a page of another site cannot spend the five tries. See Security of the page.
+
+### A lost phone
+
+- The dev removes the phone from the trusted devices, at the desk or from another trusted device.
+- The subscribed devices of push are a list apart, so a lost phone takes two Removes. A push holds only the entry's kind, its id and the work item's ref. See Push notifications.
+
+### What a remote caller may do
+
+A remote caller is a trusted device under a remote name. It may do everything that the desk may, but for what is desk only.
+
+Open to a remote caller:
+
+- Every run action: Plant, Pause, Stop, Retry stage, Continue, Run setup again, feedback and Refresh.
+- Every inbox answer, and every tracker write: Publish, and the Post or Skip of a Proposed reply.
+- A review: Review, Post review and Discard. See Reviewing pull requests.
+- Take over of an outside session.
+- Reading transcripts and clips.
+- The factory-wide settings: the farmhand limit, the run defaults, the tab title prefix and Hide others' items.
+- Every field of a project that names no folder on the machine: the filters, the git identity and how each stage runs.
+- Both device lists. A remote caller subscribes its own device to push, and may Remove any trusted device and any subscribed device.
+
+Desk only:
+
+1. The password, the remote names, and the switch with the state of remote access. That is the whole Remote access tab of Settings.
+2. Adding a project and removing one.
+3. Any field of a project that names a folder on the machine.
+4. The folder listing that a path picker reads.
+
+- The API answers 403 to each of these under a remote name. This is a rule of the factory, not of the layout.
+- What is desk only is hidden under a remote name, with nothing in its place, at any width: on a remote laptop as on a phone.
+- Whoever holds an unlocked trusted device can publish, reply on a tracker, post a review with its verdict and log the other devices out. They cannot change the password, add a remote name, read the machine's folders, or add or remove a project. One Remove, from the desk or from another trusted device, ends it.
+
+### The state of remote access
+
+- While the switch is on, the factory reads the state of its `tailscaled` every 60 seconds, and every 5 seconds while the Remote access tab is open. A read that runs out of time is killed, as a tracker call is.
+- One read takes four things: `BackendState`, `Health` and the key `service-host` in `Self.CapMap`, all from `tailscale status --json`, and the prefs from `tailscale debug prefs`.
+- The Remote access tab shows one state line while the switch is on. The factory goes down this table, and the first row that fits is the state. `BackendState` comes first, since a device that was removed from the tailnet keeps a stale `service-host`.
+
+| What the read shows | State line | What the tab shows |
+| - | - | - |
+| The read failed: the CLI errors, runs out of time or answers in a shape that the host cannot read | State unknown | The CLI's error line |
+| `BackendState` is `NeedsLogin`: a logout, a device removed from the tailnet, or an expired key | Log in needed | The login link, as in the first setup |
+| `BackendState` is `NoState`, or it is `Running` and `Self.Online` is false: the coordination server is lost, or could not be reached at the start | Reconnecting | That it passes by itself |
+| `Running`, and the pref `AdvertiseServices` lacks `svc:farm` | none | Nothing. The factory advertises the Service again by itself. |
+| `Running`, and `Self.CapMap` has no key `service-host` | Waiting for approval | The step in the admin console, and the policy entries to paste |
+| `Running`, `Self.Online` is true and `service-host` lists `svc:farm` | On | The remote names |
+
+- A `tailscaled` that died, and a missing binary, show on the same line with the reason. See Daemon mode and The switch.
+- The line "You are logged out" in `Health` is not a logout. Only `NeedsLogin` means that a login is needed.
+- **One action:** the login link under "Log in needed". No button restarts the `tailscaled`: the factory restarts a dead one itself, and Off then On does the rest.
+- In every state but On, a caller only gets a timeout. The factory cannot tell that caller anything, so it tells the dev with a Notice.
+- `agents_farm daemon status` prints the same state.
+- Confirmed on macOS with Tailscale 1.106.7, with a caller on the same Mac: every row from Log in needed down, but for an expired key. A lost coordination server came back by itself in about 10 seconds. A logout, a removed device and a revoked approval did not.
+
+**Unverified:** that an expired key shows as `NeedsLogin`. The key of a tagged device does not expire, so the trial could not make one.
+
+**Unverified:** that `tailscale debug prefs` is a stable way to read the advertised Services.
+
+**Unverified:** the states under a real loss of network, with a caller on another device, and for a Service that is deleted in the admin console. The trial faked the loss with a local proxy.
+
+**Unverified:** how long the `tailscaled` takes to notice a removal or a revoked approval. The first revoke showed nothing for about 4 minutes.
+
+### The Notice "Remote access is down"
+
+- The factory has one Notice for remote access, "Remote access is down". It belongs to no project and to no work item. See Inbox.
+- **Log in needed** and **Waiting for approval** raise it at the first read that shows the state.
+- **Reconnecting** raises it only after 5 minutes without a break.
+- **A `tailscaled` that died** and does not come back raises the same Notice.
+- **State unknown** raises none.
+- The next read that shows On clears it.
+- **Silent during setup:** the factory raises no such Notice until the state was On once since the switch was turned on. A factory that restarts with the switch already on counts as after setup.
+- With push on, the Notice still reaches a subscribed phone, since a push goes outbound.
+
+**Unverified:** the 5 minutes for Reconnecting. The longest loss in the trial was 160 seconds.
+
+## Security of the page
+
+The rules of this section hold for every response of the factory, at the desk and under a remote name alike.
+
+### Requests from other sites
+
+A page of another site that is open in the dev's browser can reach `localhost`, and a page on another machine of the tailnet can reach a remote name. The factory keeps both out:
+
+- **The `Host` header.** The factory answers only under `localhost`, `127.0.0.1` and the remote names. So a site that points its own name at this machine gets a 403. See Remote access.
+- **The origin check.** It covers every `/api` request, any method, the event stream included, and the login. A page load is not checked, so a link from a tracker, a mail or a chat still opens the farm.
+  - A `Sec-Fetch-Site` header of `same-origin` or `none` passes on to the other checks. Any other value gets 403. That includes `same-site`, so a page on another machine of the tailnet cannot forge a request.
+  - Without `Sec-Fetch-Site`, an `Origin` header passes only when its name and port equal the `Host` header.
+  - A request with neither header passes. That is `curl` or a script, which no browser forges. At the desk a local process can do anything already. Under a remote name the request still needs the cookie of a trusted device.
+- **No CORS.** The factory never sends an `Access-Control-*` header, so a preflight fails.
+- **No framing.** See the script policy below.
+
+Behind the Vite dev server the `Host` header is the backend's own and `Origin` is Vite's, so there only `Sec-Fetch-Site` lets the page through. Chromium and Firefox send it to `localhost`.
+
+**Unverified:** that the installed app on iOS sends `Sec-Fetch-Site` on every call.
+
+### The script policy
+
+The factory sends one `Content-Security-Policy` header that allows only its own origin:
+
+```
+default-src 'none';
+script-src 'self';
+style-src 'self';
+img-src 'self';
+font-src 'self';
+media-src 'self';
+connect-src 'self';
+manifest-src 'self';
+worker-src 'self';
+base-uri 'none';
+form-action 'self';
+frame-ancestors 'none'
+```
+
+- The header is one constant on every response of the factory: the page, the assets, the API, the event stream, the login page and the 403 page.
+- It allows nothing inline, no `eval`, no `data:` address and no `blob:` address. It has no Trusted Types.
+- `frame-ancestors 'none'` keeps every other site from framing the page. It is part of this header, not a second one.
+- The factory enforces the policy from the first build. It has no report-only phase and no report endpoint.
+- **Development has no policy.** Vite serves the page there, not the factory.
+- **The login page and the 403 page** are built files with no inline script and no inline style. The login form posts to the factory itself.
+- **The build never inlines an asset** as a `data:` address. See Frontend stack.
+- **The favicon** is one of the icon files that the factory serves. The page never draws an icon or an image into a `data:` address.
+- **Styles:** React sets an element's styles through its `style` property, which the policy does not block. It blocks a `style` attribute in markup, and the sanitizer already forbids `style` tags and attributes in tracker content.
+- **Tracker content:** the sanitizer stays the first layer, and the policy is the second. An image in tracker content stays a placeholder, so `img-src 'self'` holds. See Frontend stack.
+- **Links out,** to a tracker or to a run's local port, are navigation, which the policy does not limit.
+- **Push:** the browser, not the page, talks to the push service, so `connect-src` does not apply to it.
+- The browser suite fails on any `securitypolicyviolation` event. See Testing.
+
+**Unverified:** the policy in a browser. It was never sent to one, and that the styles of React and of the transcript list pass `style-src 'self'` comes from how a policy treats the `style` property.
+
+**Unverified:** the policy in Safari and in the installed app on a phone.
+
+## Phone layout
+
+The phone layout is how the page shows the farm in a narrow window. It changes where things sit and how they open. It changes no rule of the factory.
+
+### Where it applies
+
+- The phone layout applies in a window less than 750 pixels wide. From 750 pixels up the page has the layout of Farm view.
+- 750 pixels is a width of phase 2, beside the 360, 720 and 1080 pixels of v1.
+- Only the width decides. A narrow window at the desk gets the phone layout, and a wide remote window gets the layout of Farm view. What a remote caller may do is a rule apart. See Remote access.
+- The trial of the layout ran on an iPhone in Chrome, over plain HTTP on the local network. The sheets, the swipe down that closes one, the project sheet, the confirm sheets of Tear down and Publish, the Plant dialog and the Threads tab held up under a thumb.
+
+**Unverified:** the layout in Safari on iOS, where the browser's bottom bar meets the dock, and on any Android phone.
+
+**Unverified:** the layout in the installed app, which has no browser bars, and through the Service, with its HTTPS and its slow first request.
+
+### The farm
+
+- The farm stays the home screen. There is no list of plots.
+- The scene keeps its readable size. It is not scaled to the width, and the dev pans it.
+
+### Header and the project sheet
+
+- The header is one row: the project, Refresh, the Signboard button and the search button. See Signboard, and Keyboard and Search.
+- The header has no project tabs, no gear and no `+`.
+- **The project** shows the name of the project on screen. A tap opens the project sheet, a bottom sheet that lists the projects. It is not the system's own select.
+- Each row of the project sheet is at least 44 pixels high. It shows the project's name, its count of working farmhands and its mark for an auth-failed or poll-failed Notice. A tap on a row switches to that project.
+- A long project name sits in the project sheet, so it never makes the page scroll sideways, down to a window of 360 pixels.
+
+**Unverified:** that the project, Refresh, the Signboard button and the search button fit in one row at 360 pixels.
+
+### The dock
+
+- The toolbar is a dock across the bottom edge. It holds the four buttons of the toolbar: Inbox, Seed bag, Warehouse and Farmhands.
+- Each button is an icon over its label and its count.
+- The Farmhands button opens Settings. See Settings.
+- The dock shows no Source link. The link is the Source row at the foot of the Factory group list of Settings, so the source offer of the License section holds at every width.
+
+**Unverified:** the dock under a thumb. The dev named no fault in the trial and was not asked about it.
+
+### Bottom sheets
+
+- Each panel slides up over the farm as a bottom sheet with a backdrop: the inbox, the seed bag, the warehouse and Settings. So do the project sheet and Search.
+- **The inbox** is always a sheet. It is never pinned, and the browser keeps the pin for a wider window.
+- **The seed bag** shows its four groups as the pages of one carousel. A swipe sideways goes to the next group.
+- **The detail pane** is a taller bottom sheet with the same tabs. Close comes first among the buttons of its header.
+- **The Plant dialog**, which is the run settings dialog of a Plant, is a bottom sheet too. Its buttons span the full width and are at least 44 pixels high.
+- **Heights are fixed.** No sheet drags between two heights.
+- **A sheet closes** in three ways: a swipe down on its handle, a tap on the backdrop, and its Close button. This holds for every panel, the detail pane and the Plant dialog.
+
+### Confirms
+
+- A confirm is a bottom sheet with its buttons across the full width, each at least 44 pixels high.
+- A confirm closes only by its buttons. A swipe down and a tap on the backdrop do nothing, so a stray swipe never answers one.
+- The phone adds no confirm and drops none. Stop has no confirm, as at the desk.
+
+**Unverified:** that a confirm ignores the swipe. No confirm was swiped in the trial.
+
+### What the phone leaves out
+
+- Under 750 pixels the page offers no Add project and no setting of a project, with no notice in their place. Settings shows its Factory group only. See Settings.
+- No other input changes: every action on a work item, every inbox answer and every filter works as at the desk.
+- No tooltip names a key. See Keyboard and Search.
+
+### Rules that hold at every width
+
+- The reason for a refused Plant sticks to the top of the seed bag while the list scrolls.
+- While an unasked teardown waits for the first good poll of another project, the detail pane says `Teardown waits for the first good poll of <project>`.
+- The 720 pixel rule of the pinned inbox stays as v1 has it. A window that narrow has the inbox as a sheet.
+
+**Unverified:** the refused Plant that sticks in view on a phone. The dev named no fault in the trial and was not asked about it.
+
+## Installed app
+
+The installed app is the page installed as a PWA on a phone or a desktop. It is the same page under the same address, with the same rules. Under a remote name it needs a trusted device, as a browser tab does. See Remote access.
+
+### What install needs
+
+- **HTTPS, or the desk.** A browser installs the page, runs its service worker and takes a push subscription only over HTTPS or under `localhost`. A remote name is HTTPS behind the certificate of the Service. A plain `http://` address of the tailnet never qualifies.
+- **The manifest** names the app, its icons of 192 and 512 pixels, its start address and its standalone display. The factory serves it.
+- **The service worker** is one built file that the factory serves from its own origin. The manifest and the worker fit the script policy. See Security of the page.
+- **On iOS** the dev installs from the Share menu of the browser. **On Android** the dev installs from the menu of Chrome.
+- A browser that registers no service worker shows the page as a tab does in v1, with no installed app and no push.
+- Confirmed on an iPhone with iOS 27.3.1 and Chrome 159, with a stand-in page behind the Service: the page installed, opened standalone and ran its service worker behind the `ts.net` certificate. The installed app reports itself as Safari 27.3.1.
+
+**Unverified:** Android: that Chrome installs a site that only the tailnet reaches as an app and not as a shortcut, and that an Android browser takes the `ts.net` certificate with no warning.
+
+**Unverified:** Safari on iOS as the browser that installs, and with it the `apple-touch-icon` link. Chrome on iOS took the icon from the manifest and never asked for that file. The link stays in the page.
+
+### Name and frame
+
+- The app is named `Agents Farm`, as its full name and as its short name. A tab title prefix that the dev sets does not change it.
+- It opens standalone, with no browser bar, and follows the rotation of the phone.
+- It starts at the farm of the project that was open last, as the page does.
+
+### Icon and favicon
+
+- The app icon and the favicon both show a duckling farmhand with a hat. The page has a favicon at the desk too.
+- The duckling stands in its idle pose, first frame, facing front, with no extra.
+- **A pick** is a hat and, for a hat that takes the farmhand's color, one of the eight hat colors. A pick runs over the 61 hats. See Farm view.
+- **The app icon** is scaled by whole pixels with no smoothing. It sits on the farm's grass green, with enough margin that a round mask cuts no hat.
+- **The favicon** has a transparent ground. It is the farmhand at its own size in a file of 18 pixels, which the browser smooths down to 16.
+- **The build draws every pick** as icon files from the page's own artwork and embeds them in the binary. The factory serves the file that a pick names and draws nothing itself. An unknown pick gets the straw hat.
+- The dark icon style of iOS puts black in place of the grass green. The factory has no second icon for it.
+
+### The pick
+
+- **The app's pick** is made once, on the first load of the page in a browser. A cookie holds it, and that browser keeps it.
+- The address of the manifest and the iOS touch icon always carry the app's pick, and the manifest names its icons with it. So every icon size of one install wears the same hat, and the installed app keeps it on every later launch and on every later fetch of the manifest.
+- Installing again from the same browser gives the same hat. Only clearing the site's data, or installing from another browser or another phone, makes a new pick.
+- **The favicon's pick** is its own. The page makes a new one on every load.
+- Confirmed on an iPhone with iOS 27.3.1 and Chrome 159: the phone asked for the manifest with the pick in its address, the icon on the home screen wore the pick's hat, and the installed app sent the same cookie on its first request, since iOS copies the cookie at the install. The favicon of 18 pixels read well in a tab in Edge 159 and Firefox 163 on a Mac.
+
+**Unverified:** that the hat stays after the system fetches the manifest again. iOS fetched it once in the trial.
+
+**Unverified:** the icon behind a round mask, and under the tinted icon style of iOS.
+
+**Unverified:** the favicon at 16 pixels on a screen that is not dense.
+
+### When the factory cannot be reached
+
+- The service worker caches only the shell of the page: its HTML, scripts, styles and icons. It never caches an answer of `/api`.
+- Nothing works offline. The app never shows a farm from an earlier visit.
+- **At the start:** when the factory cannot be reached, the page shows a full-screen notice in place of the farm. It names the reason that the page can tell, "No network" or "The factory does not answer", and has a Retry button.
+- The page also retries by itself when the device is online again and when the app returns to the foreground.
+- The service worker treats an answer that is not OK as no answer, and serves the cached shell. With the factory down and its `tailscaled` up, the Service answers 502 at once. A timeout comes only when the `tailscaled` is down too.
+- A 401 is not this notice. It shows the login page. See Frontend stack.
+- This holds at the desk and under a remote name, in a tab and in the installed app.
+- Confirmed on an iPhone with iOS 27.3.1, in the installed app: both notices showed, with the app open and on a cold start, the shell came from the cache, and Retry brought the page back once the server answered.
+
+**Unverified:** how long a cold start from the cached shell takes with the factory down.
+
+**Unverified:** what an iOS installed app shows when the host cannot be reached and nothing is cached, and how a `ts.net` name fails with Tailscale off.
+
+### When the event stream drops
+
+- While the event stream is down and a farm is on screen, the farm stays visible with a mark that says that it is out of date, and every action is disabled. The mark is apart from the stale mark of a failed poll.
+- When the stream returns, its snapshot replaces the farm, and the mark and the block go.
+- After 60 seconds without the stream, the page shows the full-screen notice of the section above.
+- See Frontend stack for the watchdog that opens a fresh stream.
+
+**Unverified:** the farm that is marked as out of date with its disabled actions, the notice after 60 seconds, and the retry on a return to the foreground. They were decided and not tried.
+
+### A new version of the page
+
+- The first snapshot of every stream carries the build version of the factory. See Backend.
+- When it differs from the version that the page was built with, the page reloads by itself at once.
+- **Unsent text holds the reload back:** a text in a feedback box, or an edit of a Proposed reply. The page then shows a bar, "New version, reload", and waits for the dev.
+- The new service worker takes over on that reload. The dev never has a waiting worker to deal with.
+
+**Unverified:** that a new version of the page reaches the installed app.
+
+## Push notifications
+
+A push notification tells a subscribed device of a new inbox entry, also with the app closed. See [ADR 0006](adr/0006-standard-web-push-with-a-payload-of-kind-and-ref.md).
+
+### How a push is sent
+
+- Push is standard Web Push. It needs no Firebase project, no Apple Developer membership and no native app.
+- The factory makes one VAPID key pair at its first start and keeps it. A new key pair would break every subscription.
+- For each push the factory sends one POST to the endpoint that the device's browser gave. The body is encrypted for that device as `aes128gcm` and stays under 4 KB. The request carries a `TTL` header and a VAPID token that is good for 24 hours at most.
+- **The VAPID contact** is the address of this repository on GitHub. No email address is in the binary or in a setting.
+- The factory only makes outbound requests, to the push service that the browser chose, such as `fcm.googleapis.com` for Chrome and `*.push.apple.com` for iOS. No push service calls the factory, so push needs no address that the internet can reach.
+- The push service cannot read a push.
+- The phone gets a push over its own link to Apple or Google, not over the tailnet. So a push arrives with the tailnet off.
+- **An answer of 404 or 410** deletes that subscription. Any other failure is logged, and the other devices still get theirs. The factory does not send that push again.
+
+**Unverified:** push against this factory. Nothing was sent from it. Push to an iPhone with the app closed, and a tap that lands on the work item, were seen only in an earlier factory of the dev with the same design.
+
+**Unverified:** delivery on Android.
+
+**Unverified:** that no push service needs to reach the server that sends. It follows from the protocol.
+
+### What pushes
+
+- Every new inbox entry pushes, of every kind: a Question, a Notice and a Proposed reply. There is no switch per kind.
+- An entry that changes in place does not push again, as with a desktop notification.
+- A push is not taken back when its entry closes.
+
+### What a push carries
+
+- A push carries three things: the entry's kind, the entry's id and the ref of its work item. The id is a number that says nothing of the work. A push never carries a title, a body or a project name.
+- The service worker builds the text from the kind and the ref, for example "Question waiting" and "#123".
+- A Notice with no work item carries its kind and its id alone.
+- The `tag` of the notification is the entry's id, as for a desktop notification, and a tap opens that entry.
+- A push has no badge count and no sound of its own.
+- **Every push shows a notification.** The service worker never asks the factory for anything before it shows one, since iOS takes the permission away from an app whose push shows nothing, and the phone can be off the tailnet.
+
+### Subscribed devices
+
+- Any installed app may subscribe, on a phone or at the desk. A browser tab may not.
+- **The button:** Settings has an "Enable notifications" button in the installed app. A press asks for the permission of the system and subscribes the device. It is the only way to subscribe, and nothing asks for that permission by itself. The same button turns push off for that device.
+- On iOS, push works only in the installed app.
+- **A subscription** is a record of its own, one per push endpoint: the endpoint, the two keys that the browser gave, the device's name and the time. Subscribing again from the same browser updates it.
+- **The list:** Settings lists every subscribed device, with a name from its browser and system, such as "Safari on iPhone", and the time it subscribed. A device is not renamed.
+- **Remove:** each device has a Remove. See Remote access for who may press it.
+- The subscribed devices are a list apart from the trusted devices. Removing a trusted device does not end its pushes.
+
+### Push beside desktop notifications
+
+- A push always shows, also with the app on screen and in focus.
+- On a subscribed browser the page raises no desktop notification, so each entry shows once. A browser that is not subscribed keeps the rules of Desktop notifications. See Inbox.
+- **A tap** does what a click on a desktop notification does: it opens the entry's work item on the Inbox tab of its detail pane, or the inbox for a Notice with no work item.
+- When the factory cannot be reached, the installed app shows its full-screen notice first. See Installed app.
+
+**Unverified:** what a tap does on iOS with the tailnet off.
+
+## Keyboard and Search
+
+Phase 2 adds arrow keys, shortcuts and Search to the page. Every button stays a Tab stop, as in v1.
+
+### Arrow keys
+
+- **The plots are one Tab stop.** Left, right, up and down go to the neighbor plot as the farm draws it, and stop at an edge. Home and End go to the first and the last plot.
+- Enter or Space on a plot opens the detail pane, as a click does.
+- The farm remembers its last focused plot.
+- **Each list is one Tab stop too:** the seed bag, the warehouse, the Market and the inbox. Up and down go through the rows, Home and End go to the ends, and Enter opens the row's work item.
+- A button inside a row is reached with Tab from the row.
+- The tabs of the detail pane move with the arrow keys already, through Base UI.
+- A farmhand is no focus stop of its own.
+
+### Shortcuts
+
+A shortcut is one plain key, with no modifier.
+
+| Key | What it does |
+| - | - |
+| `S` | Opens the seed bag |
+| `W` | Opens the warehouse |
+| `M` | Opens the Market. See Reviewing pull requests. |
+| `I` | Opens the inbox |
+| `F` | Opens Settings on the Farmhands tab |
+| `U` | Opens the Signboard. See Signboard. |
+| `P` | Opens the project switch |
+| `R` | Refresh of the project on screen |
+| `,` | Opens Settings |
+| `/` | Opens Search |
+| `?` | Opens the key list |
+
+- The key of an open panel closes it.
+- Shortcuts are off while a field, a menu or a dialog has the focus.
+- **No shortcut acts on a work item.** Start work, Plant, Pause, Stop, Take over and Send stay buttons, reached with Tab.
+- No setting turns the shortcuts off.
+- **The key list** is a dialog that names every key. `?` opens it.
+- The tooltip of each button names its key.
+
+### Search
+
+- `/` opens Search. Search finds the work items of every project by ref or title, with a plot or without one, the projects, and the panels: the seed bag, the warehouse, the Market, the inbox, the Signboard and Settings.
+- With nothing typed, Search lists the panels and the projects.
+- **Enter goes there.** On a work item it opens the detail pane, on a project it switches to that project, and on a panel it opens the panel. A work item of another project switches the project first.
+- Nothing in Search writes.
+
+### How Search matches and ranks
+
+- The rule is the factory's own. The page uses no library for it.
+- **A match:** the typed letters appear in order in the ref or in the title, in any letter case. So `kbnav` and `ab47` can match.
+- Search forgives no typo: swapped letters or a wrong letter do not match.
+- **The order** has four tiers, the best first:
+
+| Tier | The match |
+| - | - |
+| 1 | The exact ref |
+| 2 | An unbroken match at the start of a word |
+| 3 | An unbroken match inside a word |
+| 4 | A broken match |
+
+- Inside a tier the project on screen comes first, then the factory's own order.
+- Projects and panels count as on screen: inside a tier they rank with the work items of the project on screen, before those of the other projects.
+- So `204` puts `#204` above `#2041` and above a title with `2048`, and `set` puts the panel Settings above Reset, Offset and Unsettled.
+
+**Unverified:** the tier for the start of a word, and that projects and panels rank as on screen. Only the rule without them was run, in Node on 3,000 made-up work items and no real title.
+
+**Unverified:** that Search is fast enough on real work items. The timings are from the same run.
+
+### Focus and Escape
+
+- A key that opens a panel puts the focus on the panel's first row.
+- Closing a panel gives the focus back to what had it.
+- Escape closes one layer for each press: a menu, then a dialog, then a panel, then the detail pane.
+- The rules of v1 for a dialog and a menu stay. See Frontend stack.
+
+### On the phone
+
+- Under 750 pixels the header has a search button. It opens Search as a bottom sheet of the full height. See Phone layout.
+- No tooltip names a key, and nothing on the screen opens the key list.
+- The keys still work with a hardware keyboard.
+
+## Settings
+
+Settings is the one pane for the factory-wide values and for the settings of the project on screen. This section lays out the pane. The rules of each value are in the section that its tab points to.
+
+### One pane, two groups
+
+- A rail on the left lists the tabs in two groups, Factory and This project. The fields of the picked tab show on the right.
+- The Farmhands button of the toolbar and the `F` key open Settings on the Farmhands tab. The gear of the top bar opens it on the This project group. See Farm view, and Keyboard and Search.
+- The This project group holds the settings of the project on screen. Settings adds no project. See Projects for the Add project dialog.
+
+| Group | Tab | Holds |
+| - | - | - |
+| Factory | Farmhands | Farmhand limit, Hide others' items, Tab title prefix |
+| Factory | Run defaults | Default reviewer count, default browser checks, and the default model and effort of the judging group and of the doing group |
+| Factory | Remote access | The switch, the state line, the remote names and the password |
+| Factory | Devices | The trusted devices and the subscribed devices |
+| Factory | Notifications | The desktop notification switch and the "Enable notifications" button |
+| This project | Tracker | Name, Tracker, Tracker URL, Area path, Iteration, Team, and Remove project |
+| This project | Repository | Clone path, Branch name template, the git identity, Working directories, Worktree setup and Worktree teardown |
+| This project | Agents | Quality gate commands, Instruction files, Browser skill, Environment variables |
+| This project | Stages | The stage note and the stage skill of each stage |
+
+**Unverified:** the rail with the keyboard alone. The prototype was used with a pointer.
+
+### Factory tabs
+
+The values of the Factory group are one set for the whole factory and belong to no project.
+
+- **Farmhands:**
 
 | Setting | Detail |
 | - | - |
-| Farmhand limit | The most agents dispatched at once. From 1 to 24, unless an override sets another highest number. Starts at 12. |
-| Hide others' items | On or off |
+| Farmhand limit | The most agents dispatched at once. From 1 to 24, unless an override sets another highest number. Starts at 12. See Run lifecycle. |
+| Hide others' items | On or off. See Farm view. |
+| Tab title prefix | The start of the browser tab title. Starts as `Agents Farm`. See Inbox. |
+
+- **Run defaults:**
+
+| Setting | Detail |
+| - | - |
 | Default reviewer count | Fills the run settings dialog |
 | Default browser checks | On or off |
 | Default model and effort, judging group | One model and one effort |
 | Default model and effort, doing group | One model and one effort |
-| Tab title prefix | The start of the browser tab title. Starts as `Agents Farm`. See Inbox. |
 
-### Project dialog
+- See Pipeline for the values and where they start.
+- **Remote access:** the switch with the state of each of its steps, the state line, the remote names and the password. The whole tab is desk only: a remote caller sees no such tab. See Remote access.
+- **Devices:** two lists, the trusted devices and the subscribed devices. Each device has a Remove. A remote caller also has Log out here. See Remote access and Push notifications.
+- **Notifications:** the switch of the desktop notifications, with its hint, and in the installed app the "Enable notifications" button. See Inbox and Push notifications.
+- A remote caller may change every value of the Farmhands, Run defaults, Devices and Notifications tabs.
 
-One dialog adds a project and edits one. It holds these fields:
+### This project tabs
 
-| Field | Shown for |
-| - | - |
-| Name | every project |
-| Tracker | every project |
-| Tracker URL | every project |
-| Clone path | every project |
-| Quality gate commands | every project |
-| Branch name template | every project |
-| Instruction files, with add and remove | every project |
-| Working directories, with add and remove, and a radio button per row for the default | every project |
-| Browser skill | every project |
-| Environment variables, with add and remove | every project |
-| Worktree setup, with a script or skill selector | every project |
-| Worktree teardown, with a script or skill selector | every project |
-| Area path | Azure DevOps projects |
-| Iteration | Azure DevOps projects |
-| Team | Azure DevOps projects with the team's current iteration |
-
-- The error of a refused save or removal, and the warning of a save whose auth check failed, stay in view while the dialog scrolls.
-- The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
-- The browser's Back and Forward leave the open dialog alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once the dialog is closed without a save. A save shows the project's farm.
-- The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.
-- A setup script and a teardown script each have an arguments field, which is typed.
-- The setup and teardown entries say beside them what the script or skill must do. See The port and the running app.
+- **Tracker, Repository and Agents** hold the fields of the table above. See Projects for the rule of each.
+- Area path, Iteration and Team show for an Azure DevOps project only, and Team only with the team's current iteration.
+- Instruction files, Working directories and Environment variables are lists with add and remove. Working directories has a radio button per row for the default.
+- Worktree setup and Worktree teardown each have a script or skill selector. A script has an arguments field, which is typed. Each entry says beside it what the script or skill must do. See The port and the running app.
 - The working directories say below them that an agent that starts below the root does not load the root's `.claude/settings.json`, and how to keep it. See Agent runner.
+- **Paths:** the dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden. The Add project dialog picks its clone path the same way.
+- **Remove project** stands on the Tracker tab. While it is disabled, the reason stands below it. See Projects.
+- **Stages** lists the stages on the left: every stage of a triage run, a working run and a rework run, each stage name once. See Reviewing pull requests for the stages of a review run. A stage that has a note or a skill carries a dot.
+- The picked stage shows its stage note beside the list, and its stage skill for Implement, Simplify, Review and Prove. See Projects.
+- **Desk only:** Remove project, every field that names a folder on the machine (the clone path, the instruction files, the working directories, and the setup and teardown scripts), and the folder listing that the pickers read. Under a remote name these are hidden at any width, with nothing in their place, and the API answers 403. A remote caller may change every other field. See Remote access.
+- The browser's Back and Forward leave open Settings alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once Settings is closed.
 
-Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
+**Unverified:** a long stage note in the Stages tab.
+
+### Saving
+
+- Each tab has its own Save. A Save writes the values of that tab alone.
+- Leaving a tab with unsaved changes asks first.
+- The rules of a save in Projects hold for each tab: the refusals, and the auth check with its warning.
+- The error of a refused Save or removal, and the warning of a Save whose auth check failed, stay in view while the tab scrolls.
+- A change applies as its own section says. See Projects for what a run in flight keeps.
+
+### On the phone and for a remote caller
+
+- **Under 750 pixels** Settings is a bottom sheet. See Phone layout.
+- Its first screen is the rail as a list: the tabs of the Factory group, each with one line that sums it up. A tap goes into one tab, which has a way back to the list.
+- Under 750 pixels Settings shows the Factory group only, with no notice in place of the other.
+- **The Source row** stands at the foot of that list. It is the Source link of the toolbar, which the dock does not show. See License.
+- **A remote caller** sees no Remote access tab, and none of the desk only fields of the This project group, at any width. A remote caller in a window of 750 pixels or wider sees the rest of the This project group.
+- **With no project,** a remote caller and a window under 750 pixels can still open the Factory group. The desk cannot. See Projects.
+
+**Unverified:** Settings on a real phone, and that every desk only field is hidden for a remote caller. Neither was tried by hand.
+
+## Signboard
+
+The Signboard is the view of Claude's usage and the machine's resources. It shows five gauges at a glance and the details on demand. It only shows: it warns by color alone and refuses nothing.
+
+### The gauges
+
+- The Signboard has five gauges: 5 h, 7 d, CPU, RAM and Disk.
+- **5 h and 7 d** are Claude's usage: the share used of the 5-hour session and of the 7-day window.
+- **CPU, RAM and Disk** are the whole machine's, not the factory's share of it.
+- Each gauge is a label, a bar and the share used, as a percent.
+- **Usage unknown:** when the host has no usage reading, the 5 h and 7 d gauges show a hatched bar and "?". The three gauges of the machine go on.
+- The Signboard is one for the factory. It shows the same on every project's farm.
+- A remote caller sees the Signboard as the desk does. It shows no path of the machine. See Remote access.
+
+### The signboard and the header button
+
+- **At 750 pixels and wider** the five gauges stand on a signboard on a pole, on the farm beside the barn, in the gap before the fence of the plots. The signboard is part of the scene and scrolls with it. See Farm view.
+- A click on the signboard opens the details.
+- **Under 750 pixels** the scene has no signboard. The Signboard button stands in the header, after Refresh. It shows the worst of the five values, in that value's color. See Phone layout.
+- A tap on the Signboard button drops the five gauges over the top of the farm, in two columns. A second tap folds them. They start folded.
+- A tap on the dropped gauges opens the details.
+- The `U` key and Search open the details. See Keyboard and Search.
+
+**Unverified:** the Signboard on a real phone. The prototype was judged in a desktop browser.
+
+### The details
+
+- The details are a dialog at 750 pixels and wider, and a bottom sheet under 750 pixels.
+- They hold four parts:
+
+| Part | Holds |
+| - | - |
+| Claude's usage | The 5-hour session and the 7-day window, each with its share used and its reset time, and the "Read now" button |
+| The machine | CPU, RAM, swap and the disk, each with its share used and the amounts behind the share |
+| Worktrees | The size of the worktrees, as an amount: one total for the factory and one line per project |
+| Farmhands | CPU and RAM of each working farmhand |
+
+- Swap shows in the details only. It is no gauge of the signboard.
+- The farmhands and the Worktrees lines are those of every project, not only of the project on screen.
+- A farmhand's CPU has the unit of the CPU gauge: a share of all cores.
+- With more than one disk, the details list each disk. See The disk and the worktrees.
+
+### Color bands
+
+- The warning is the color alone. Each gauge takes one of four bands by its share used:
+
+| Share used | Color |
+| - | - |
+| Under 40% | Green |
+| From 40% | Amber |
+| From 70% | Orange |
+| From 90% | Red |
+
+- The bands hold for all five gauges and for swap.
+- A high value raises no inbox entry and no push, and it refuses nothing. See Inbox.
+
+### Refresh
+
+- **Claude's usage:** the host reads it every 5 minutes. The "Read now" button in the details reads it at once.
+- **The machine:** the host reads it every 5 seconds while the details are open, and every 60 seconds otherwise.
+- **The worktrees:** the host measures them at each open of the details. See The disk and the worktrees.
+- CPU is the difference of two readings over the time between them, so the first reading shows none.
+
+**Unverified:** how often Claude's usage may be read. The documentation names a last known reading of up to 60 minutes and a refusal to fetch again, with no numbers. 5 minutes is a cautious start.
+
+### Reading Claude's usage
+
+- The host runs `claude -p "/usage" --output-format stream-json --verbose --setting-sources "" --no-session-persistence`.
+- It reads the `usage_report` object on the assistant message. Plain `--output-format json` leaves the report out.
+- `usage_report.rate_limits.limits` holds one row per window. Each row gives `percent`, from 0 to 100, and `resets_at`, an ISO 8601 time.
+
+| `kind` | Gauge |
+| - | - |
+| `session` | 5 h |
+| `weekly_all` | 7 d |
+
+- `--setting-sources ""` keeps the call from running the dev's SessionStart hooks. `--no-session-persistence` keeps it from leaving a session on disk.
+- The read needs no live session, costs no tokens and takes about 7 seconds. This was run on macOS with Claude Code 2.1.358 and a subscription login, also with a bare environment.
+- The report is documented as experimental. A missing or changed report means usage unknown, not an error.
+- The host reads usage in no other way: not from the status line's `rate_limits`, which exist only inside a live interactive session, not from a file in the Claude folder, and not from the endpoint that the CLI calls.
+
+**Unverified:** the read under the unit of daemon mode on macOS. It was run from a terminal only.
+
+**Unverified:** the read on Linux, and under a systemd user unit. It is a live-suite case. See Linux.
+
+**Unverified:** the report with another login: an API key, a Team or Enterprise seat, and a window that is used up. What the report's `is_active` means.
+
+### Reading the machine
+
+- The host reads the machine itself. It runs no `ps` and no `top` for it, and it adds no crate for it.
+- On macOS it calls the system through `libc`. On Linux it reads the text files in `/proc`.
+- **CPU** is 0 to 100% of all cores.
+- **RAM on macOS** is app memory plus wired plus compressed memory, from `host_statistics64`.
+- **RAM on Linux** is `MemTotal - MemAvailable`.
+- **Swap** is the share used of the swap that the system has.
+- One whole reading, with the farmhands, takes about 3 milliseconds on macOS. That is under 0.1% of one core at one reading every 5 seconds. This was measured on macOS 27.2 on Apple silicon.
+
+**Unverified:** that app memory plus wired plus compressed memory equals "Memory Used" of Activity Monitor.
+
+**Unverified:** every reading from `/proc` on Linux, and its cost: the machine's CPU, RAM and swap, and a farmhand's process tree, CPU time and RAM. Nothing was run on Linux. Each is a gate test. See Linux.
+
+### Reading a farmhand
+
+- A farmhand's reading covers its agent and every process that the agent started.
+- **Its processes** are the union of the agent's process group and the walk down by parent process id from the agent. The walk is needed because the Bash tool runs each command in its own process group. See Agent runner.
+- A process that was once seen in the tree counts while it lives, by its process id and start time, also after its parent ended.
+- **CPU** adds the CPU time of the children that ended and were reaped, so a short command between two readings still counts. The reading is a percent of one core, and the host divides it by the number of logical cores.
+- **RAM on macOS** is the physical footprint, `ri_phys_footprint` of `proc_pid_rusage`.
+- On Apple silicon `proc_pid_rusage` counts CPU time in Mach time units, which the host converts.
+- Only a working farmhand has a reading.
+
+**Unverified:** that `ri_phys_footprint` is the Memory column of Activity Monitor.
+
+**Unverified:** the Mach time units on an Intel Mac.
+
+**Unverified:** that a later CLI version still runs each Bash tool call in its own process group.
+
+### The disk and the worktrees
+
+- **The Disk gauge** shows the whole disk, always: used is `total - free` from `statvfs`. No switch turns it into the worktrees' share.
+- The host reads `statvfs` for the data folder and for each project's clone, and drops duplicates by device. With one file system, the usual case, that is one disk.
+- **With more than one disk** the gauge shows the fullest one. The details list each disk with its share used, named by what it holds: the data folder, and the projects whose clones are on it.
+- On APFS the reading is the whole container. It shows less free space than Finder does, 13.7 GiB less on the trial Mac, since Finder counts space that the system can free.
+- **The Worktrees row** counts, for each project, the whole folder `.claude/worktrees` of its clone: the factory worktrees and anything else in it. See Backend.
+- Each inode counts once, so hard links do not count twice. A cloned file counts in full. The clone itself does not count.
+- **The walk** that measures a project starts at each open of the details, off the threads that serve the page. A walk of 93,000 entries and 10.5 GiB took 1.6 to 2.0 seconds with a warm cache, on macOS 27.2.
+- The host keeps the last figures. An open of the details shows them at once, and each is replaced when its walk ends.
+- Before the first walk ends, the row shows a dash. A clone that the host cannot read shows "?".
+
+**Unverified:** the Disk gauge with more than one disk, and the Worktrees row. Neither was built or run, and no clone on a second file system was tried.
+
+**Unverified:** that the gap to Finder's free space is the space that the system can free.
+
+**Unverified:** the walk with a cold cache, and over more than 100,000 entries.
+
+**Unverified:** `statvfs` over the data folder and the clones, the drop of duplicates by device and the walk on Linux. Each is a gate test. See Linux.
+
+## Outside sessions
+
+An outside session is a Claude session that the dev started outside the factory and that belongs to one work item. The farm shows it, and offers one action on it: Take over.
+
+### What an outside session is
+
+- An outside session is a Claude session that the dev started outside the factory: in a terminal, in the desktop app or in VS Code.
+- It is not a run and not an agent. It has no stages, no claim and no record of the factory's.
+- The factory stores nothing about it. The farm shows only what the host sees live.
+
+### How the factory finds one
+
+- The host lists the live sessions with `claude agents --json`. The listing holds every live Claude session of the user, of every kind.
+- Each entry carries `cwd`, `kind`, `name`, `pid`, `sessionId`, `startedAt`, `status` and `waitingFor`. The `status` is `busy`, `waiting` or `idle`.
+- A call takes about 0.1 seconds with 14 sessions live. It makes no model call and costs no tokens: it answers with the network cut off. This was run on macOS with CLI 2.1.358.
+- **The session's file** is `<config>/sessions/<pid>.json`, in Claude's config folder. It adds the `entrypoint` and the start time of the process. The listing does not carry the `entrypoint`.
+- **The kind** of a session is its `entrypoint`:
+
+| `entrypoint` | Kind |
+| - | - |
+| `cli` | Terminal |
+| `claude-desktop` | Desktop app |
+| `claude-vscode` | VS Code |
+| `sdk-cli` | A `claude -p` process, as each agent of the factory is |
+
+- **The host drops its own agents** from what it lists, by process id, session id or `entrypoint`. The listing alone does not tell them apart: a `claude -p` process with its stdin open shows there as `kind: "interactive"`.
+- **The transcript** of a session is `<config>/projects/<folder>/<sessionId>.jsonl`. `<folder>` is the working folder with every character that is no letter and no digit replaced by `-`. All three kinds write there.
+- A session that has left the listing has ended. After a clean stop a session was gone from the listing one second later.
+- A new process on the session id of a session that ended shows in the listing with the same `sessionId` and a new `pid`.
+- A session that waits at the "trust this folder" prompt is not in the listing, so the farm does not show it.
+
+**Unverified:** the field names of the listing and of the session's file. They are observed with CLI 2.1.358, not documented. The line format of the transcript is internal to Claude and can change with any release.
+
+**Unverified:** the listing, the session's file and the place of the transcript on Linux. Linux is known from the documentation only. It is a live-suite case. See Linux.
+
+### Which work item it belongs to
+
+- The host ties a session to a work item by what it reads, in this order:
+  1. The working folder of the session.
+  2. The worktree and the branch of that folder, from `git -C <cwd>` or from `gitBranch` on the lines of the transcript.
+  3. The `pr-link` line of the transcript, with `prNumber`, `prRepository` and `prUrl`. The host maps it to a work item as it maps a linked pull request.
+- **A firm tie:** the session's branch or its pull request link maps to exactly one work item of a project.
+- The name of the session is only a hint. It ties nothing.
+- Only a session with a firm tie is an outside session. Every other session is shown nowhere, and the farm says nothing about it.
+
+### On the farm: the farmhand without a hat
+
+- Each outside session stands on its work item's plot as a farmhand without a hat. See Farm view.
+- That farmhand is no agent. It does not count against the farmhand limit, which stays the most agents that the factory runs at once.
+- It does not come from the rest bed, and the rest bed's count leaves it out.
+- Several outside sessions on one work item get a farmhand each.
+- A session that ends takes its farmhand away.
+- While the work item has an unfinished run, its outside sessions are still shown. The farmhand without a hat then stands beside the run's farmhand.
+
+### Flags, and Start work refused
+
+- **waiting on you:** an outside session that waits for the dev sets the "waiting on you" flag on its work item.
+- **no agent:** the "no agent" flag is absent while an outside session stands on the plot. It comes back when the last one ends.
+- Neither a waiting session nor a session that ends makes an inbox entry or a push.
+- **Start work is refused** while an outside session is tied to the work item. See Commands and consent.
+
+### The transcript in the detail pane
+
+- The detail pane of the work item has one more tab for each outside session. See Farm view.
+- The tab shows the session's transcript, read from the session's own file. It is read-only: it has no feedback box and no run action.
+- A line that the host cannot read is skipped. The tab then says once that parts may be missing.
+- The tab goes when the session's process ends. It comes back with a new process on the same session id, as for any outside session.
+
+### Take over
+
+- Take over is the one action that the farm offers on an outside session. It is a button on the session's tab of the detail pane, behind a confirm.
+- Take over does three things:
+  - It makes the tracker writes of a working run start. See Commands and consent.
+  - It stops the session. See The stop.
+  - It starts a working run in the session's worktree. The run's first agent carries the session's conversation on, at the Implement stage. See The fork and the first prompt.
+- From then on the run is a working run like any other, with every action of a run. It goes through the stages after Implement as a planted working run does, Prove included. See Pipeline.
+- There is no live attach. The factory never steers the session's own process.
+- Take over names one session. The other outside sessions of the same work item stay outside.
+- A remote caller may take over. See Remote access.
+
+### When Take over is offered
+
+- Take over is offered only when the session sits in a git worktree other than the project's clone. A run never works in the clone.
+- A session in the clone is watch only: it has its farmhand and its tab, and no Take over.
+- Take over is not offered while the work item has an unfinished run. See Run lifecycle.
+
+**Unverified:** a session in a real git worktree of a project. Every trial ran in a throwaway repository.
+
+### The confirm, by kind
+
+The confirm says what becomes of the session's window. Its text goes by the kind of the session:
+
+| Kind | What the confirm says |
+| - | - |
+| Terminal | The session ends, and unsent text in it is lost. |
+| Desktop app, VS Code | The window stays open but is no longer this work. Close it. Anything typed there starts a separate session in the run's worktree. |
+
+### The stop
+
+- The host stops the session with one SIGTERM to its process. The process id comes from the listing, matched by `sessionId` and `cwd`.
+- SIGTERM ended all three kinds in about a second: a terminal session in about 0.8 seconds with exit code 143, a desktop app session in 0.80 seconds and a VS Code session in 0.85 seconds. For a terminal session that held while idle, in the middle of a turn and in a tool call. This was run on macOS with CLI 2.1.358.
+- The stop keeps the conversation. A stop in a tool call writes no `tool_result`, so the transcript ends on the `tool_use`. A stop in the middle of a turn keeps the user's prompt and not the answer that was streaming.
+- A terminal session's window ends with it, since the process is the window.
+- A stop does not close a desktop app or a VS Code window. The desktop app shows nothing, and VS Code shows an error or a notice. Neither starts the process again by itself within 30 seconds, and neither loses the conversation.
+- The host sends no SIGKILL to an outside session. A SIGKILL left a running child command alive, with process 1 as its parent, in the worktree that the run then takes. It also left the terminal as it was, and the session's file behind.
+- A session that does not end has failed the stop. See At the farmhand limit, and when it fails.
+
+**Unverified:** a desktop app or VS Code session that is stopped in the middle of a turn or in a tool call. Each was stopped only while idle.
+
+**Unverified:** the stop of a session that waits at a permission prompt or at a question, or that has a background task, a subagent or an MCP server running.
+
+**Unverified:** whether the desktop app starts the process again by itself after more than 30 seconds, and what a closed VS Code window or a quit of the desktop app does to a live session.
+
+**Unverified:** the stop on Linux. It is a live-suite case. See Linux.
+
+### The fork and the first prompt
+
+- The run's first agent starts with `--resume <id> --fork-session`, where `<id>` is the session id of the outside session. This holds for every kind. See Agent runner for the other flags.
+- The fork gives the run its own session id and its own transcript file. The host reads the run's session id from the fork's output, not from the outside session.
+- The outside session's file stays the dev's. The fork does not change it, and no window can write to the run's transcript.
+- The fork's file is in the same folder as the outside session's, under the new id. It starts with a copy of the outside conversation, so the run's transcript shows the conversation from before Take over.
+- Nothing in the fork's file marks where the fork begins. The host places one line itself, "Taken over from an outside session", where the run begins. See Farm view.
+- **The first prompt tells the agent to continue.** A resumed agent does not pick the interrupted work up by itself: it answers only the message that it gets.
+- A command that the stop cut off is not run again. The fork holds a `tool_result` for it that says that the call was interrupted.
+- The fork was run under the factory's flags on macOS with CLI 2.1.358, on three sessions: one idle, one stopped by SIGTERM in a tool call and one stopped by SIGTERM in the middle of a turn. Each ended with the result `success` and exit code 0, recalled a word from before the stop, and had a new session id and a new file. The first file was unchanged.
+- A later process on the old session id leaves the fork alone: the first file grew, and the fork's file did not change.
+
+**Unverified:** the fork of a session from a terminal, the desktop app or VS Code. The trial forked only sessions that `claude -p` had started. A plain `--resume` carried the conversation of all three kinds on.
+
+**Unverified:** a fork while a process of the outside session is still alive.
+
+**Unverified:** a fork of a long or compacted transcript, and with a model other than Haiku.
+
+**Unverified:** the fork on Linux. It is a live-suite case. See Linux.
+
+### The adopted worktree
+
+- The run adopts the worktree that the session sits in, and works on the branch that it finds there. The host cuts no worktree for it.
+- An adopted worktree keeps its own name and its own place. It is no factory worktree. See Backend.
+- No setup runs in it: the run has no `setup` stage, and the host runs no setup script there.
+- **The factory never removes a worktree that it did not cut.** No teardown runs on an adopted worktree, unasked or by a click. It gets no Tear down action and no teardown Notice. The dev removes it.
+
+### At the farmhand limit, and when it fails
+
+- At the farmhand limit the session is stopped at once. The run's first agent then waits in the waiting line, ahead of every waiting Plant. See Run lifecycle.
+- When the stop or the fork fails, the run pauses with a Notice. See Inbox.
+- **Retry stage on that run repeats the Take over,** not the stage with a fresh agent: the host stops the session again when it still lives, then forks the same session id again. The conversation is kept.
+
+### When the dev uses the old window again
+
+- A desktop app or VS Code window that the dev uses again starts a new process on the old session id, in the worktree that the run works in. The desktop app does so when the dev opens the session, before any prompt. VS Code does so at a prompt in its panel.
+- The factory does nothing new about it. That process is an outside session: it stands on the plot as a farmhand without a hat beside the run's farmhand, with its tab.
+- Take over is not offered on it while the run is unfinished.
+- The factory does not pause the run and does not stop that process.
+- The run's transcript stays the run's own. The detail pane reads the run's transcript file and nothing else for the run.
+
+**Unverified:** a live desktop app or VS Code window that starts its process on the old session id after the fork. In the trial a `claude -p --resume` stood in for the window.
+
+### What the farm does not do
+
+- The farm does not interrupt, pause, stop or send feedback to an outside session. A stop comes only as part of Take over.
+- See Out of scope.
+
+## Reviewing pull requests
+
+The factory reviews one pull request of a Ready-for-merge work item at the dev's click, whoever owns the work item. A review run reads the pull request and leaves a review draft. The dev edits the review draft, then posts or discards it. Apart from the one write of the start, nothing reaches the pull request before the dev's click on Post review.
+
+### What can be reviewed
+
+- The thing to review is a pull request of a work item in Ready-for-merge: mine, unassigned or another person's. It is no new kind of thing beside the work item.
+- The work item gets no new local state. It stays Ready-for-merge before, during and after a review.
+- **The unit is one pull request.** A work item with two open pull requests offers a review of each one apart.
+- Only a pull request that the project counts can be reviewed. So the project of the pull request's repo offers the review, and a pull request in a repo that is no project never shows. See Work items and local state for which pull requests a project counts.
+- A pull request with no linked work item that the project lists never shows.
+- A draft pull request is not offered for review until it is published. Ready-for-merge already means that no open pull request of the work item is a draft.
+- A pull request that the dev wrote can be reviewed too.
+- Being asked as a reviewer does not decide what shows. See Review marks for the asked mark.
+
+### The Market
+
+- The Market is a panel. It lists the Ready-for-merge work items that have no plot: another person's, and the unassigned ones with no run and no worktree.
+- A Ready-for-merge work item of mine stays on its plot and is never in the Market. So does any other work item that has a plot.
+- The Hide others' items setting hides the rows of others' work items in the Market too. It never hides an unassigned one. See Farm view.
+- On the farm the Market is a stall beside the shed, with a count. See On the farm: the stall, the walk and the plot.
+- The Market opens from its stall, from Search and with the `M` key. The toolbar has no button for it. See Keyboard and Search.
+- The title of a row opens the work item in the detail pane, as in the seed bag and the warehouse. The Market hides while the detail pane is open and returns when it closes.
+- A work item under review leaves the list of the Market for a plot. It is back in the list when its review is posted or discarded.
+
+### Review marks
+
+Each pull request that can be reviewed carries one review mark.
+
+| Review mark | When |
+| - | - |
+| not reviewed | No review run of the factory has read the pull request |
+| reviewing | A review run of the pull request is unfinished |
+| reviewed | The head commit of the pull request is the one that the last review read |
+| changed since review | The head commit of the pull request is no longer the one that the last review read |
+
+- The four marks are derived, never set by hand.
+- They read from the host's own record alone: the factory's review runs and the commit that each one read. This holds for every pull request, the dev's own or not. See Backend.
+- The host never reads the tracker's list of reviewers, its reviews or its votes for a mark. A review that the dev did by hand in the tracker gives no mark.
+- A review run that the dev stops leaves the mark as it was before the run.
+- **The asked mark** is a mark apart. A pull request that asks the dev as a person to review it carries it, so the dev sees what waits on them. A request to a team alone gives none.
+
+### The Review command and its dialog
+
+- A review starts only by the dev's click on Review for one pull request, in the detail pane of its work item. Nothing starts a review by itself, also not for a pull request with the asked mark.
+- The Review click opens the review dialog. Start review in that dialog starts the review run. See Farm view for the fields of the dialog and their order.
+- **Reviewers** is the reviewer count of the run, from 1 to 5. A review run always has a reviewer.
+- **Prove** is a tick, off by default. See Prove and browser checks in a review.
+- The dialog has no row for the doing group. Every agent of a review run is in the judging group: the reviewers, the thread checker, the Judge and Prove.
+- The working directories and the instruction files work as in a Plant. See Pipeline.
+- **Each click is a full review.** A new review of a pull request reads the whole diff as it stands, and builds on no earlier review.
+- **One review at a time.** A pull request has one review at a time, and a work item has one review run at a time, also when it has two pull requests. See Run lifecycle.
+- Review is refused on a work item with an unfinished run, as Fix is. For a work item of mine that includes a working run and a rework run.
+- A remote caller may start a review, post it and discard it. See Remote access.
+
+### What the start writes
+
+- The start adds the dev as a reviewer on the pull request, so the author sees that a review is coming. It is the only tracker write of the start.
+- The start makes no claim, removes no tag and writes no tracker state.
+- **The consent line** of the dialog says: "This adds you as a reviewer on the pull request. The author may be notified, and that cannot be taken back." See Commands and consent.
+- The host makes the write before it cuts the worktree. If the tracker refuses it, no run starts, and the dialog shows the tracker's error.
+- **On a pull request that the dev wrote** the start writes nothing, on both trackers alike, and the dialog has no consent line. See Where the tracker refuses.
+
+**Unverified:** the write that adds the dev as a reviewer on a pull request that another person wrote, on either tracker, and whether it notifies. The trial ran only on pull requests that the dev wrote. That such a write notifies and cannot be recalled is from the documentation.
+
+### The review run and its stages
+
+- A review run is a run of a fourth kind, beside the triage run, the working run and the rework run. See Pipeline.
+- It makes no claim, changes no local state and changes no code. It opens no pull request and pushes nothing.
+- Pause, Resume, Stop, Retry stage, feedback, the transcripts and the farmhand limit work as for any run. See Run lifecycle.
+
+| # | Stage | Agents | Runs when |
+| - | - | - | - |
+| 1 | `setup` | as in a working run | Prove is ticked, and the project has a setup entry |
+| 2 | Prove | 1 | Prove is ticked |
+| 3 | Review | the reviewer count in parallel, and one thread checker, all read-only | always, and the thread checker only when the dev has an open thread on the pull request |
+| 4 | Judge | 1, read-only | always |
+
+- A review run has no Fix. It has no Verify, Implement, Simplify, browser check stage, Draft PR or Summary either.
+- **Review:** each reviewer works alone and read-only, as in a working run. It reads whole files in the review worktree, the diff of the pull request's head against the merge base, and every review thread of the pull request.
+- **Judge:** one read-only agent. It scores the findings and drops the duplicates. It gets the findings of Prove with those of the reviewers.
+- An open review thread of another person makes the Judge drop a finding that the thread already makes. Such a thread gets no reply and no resolve.
+- Review threads that are resolved are read and left alone.
+- Of a project's stage notes and stage skills, only those of Review apply in a review run. See Projects.
+- **The end:** the run is finished when the Judge ends, and its farmhands are free. What the Judge kept is the review draft. See The end of a review, Stop and Discard.
+
+### The review worktree
+
+- The host fetches the head of the pull request and cuts a detached worktree at that commit, with no branch. See Tracker calls of a review for the fetch on each tracker.
+- A review always cuts its own worktree. A work item of mine that has a factory worktree gets one all the same, and its factory worktree is left alone.
+- With Prove off it is a plain worktree: no worktree setup, no port and no app.
+- The run finishes on the commit that it started on. See A moved head.
+- The host removes the review worktree when the review is posted or discarded, and when the dev stops the review run.
+- The review worktree is no factory worktree under the rules of Teardown: it gets no Tear down action and no teardown Notice, and no merge removes it. See Run lifecycle and Backend.
+
+### Prove and browser checks in a review
+
+- With the Prove tick, the stages are setup, Prove, Review and Judge: the order of a working run. See Pipeline for what Prove does.
+- **Setup only with Prove.** With Prove ticked, the host runs the project's worktree setup in the review worktree before Prove, as it does for a working run. A failed setup pauses the run, as in a working run. See Run lifecycle.
+- With Prove ticked, the project's worktree teardown runs when the review is posted or discarded, before the host removes the worktree.
+- Prove's findings go to the Judge with the reviewers' and land in the review draft. A finding about behavior has no line. See Findings outside the diff.
+- **Browser checks** is a tick that lets the Prove agent reach the running app with the project's browser skill. It is disabled while Prove is off, and in a project with no browser skill.
+- A review run has no browser check stage of its own and records no clip.
+
+**Unverified:** Prove in a review run. Nothing of it was built, run or prototyped.
+
+### The thread checker
+
+- The thread checker is one agent of the Review stage. It runs beside the reviewers, read-only, when the dev has an open review thread on the pull request.
+- It verifies every open thread against the reviewed commit.
+- **A thread of the dev's** is one whose first comment is by the dev's login. It gets a reply in the review draft, under "Your threads". The reply says one of two things:
+  - fixed, with a resolve of the thread;
+  - not fixed, with what is still wrong.
+- The dev can edit or drop each reply. The resolve has a switch of its own. A "not fixed" reply is on by default.
+- A thread that the thread checker cannot judge shows as "not judged" and gets no reply.
+- A thread that another person started gets no reply and no resolve. See The review run and its stages for what the Judge makes of it.
+- No agent writes the reply or the resolve. The host sends both at Post review. See Commands and consent.
+
+**Unverified:** the reply and the resolve on a thread that the dev started on a pull request that another person wrote. The trial replied to and resolved the dev's own threads on the dev's own pull requests.
+
+### On the farm: the stall, the walk and the plot
+
+- The Market is a place on the farm canvas: a stall beside the shed, with a count on its sign. A click on the stall opens the Market panel. See Farm view.
+- **The walk.** On Start review a farmhand walks from the rest bed to the stall, takes the crop, walks the lanes to a free plot and plants it. The farm grows as for a Plant.
+- The work item leaves the list of the Market. It stays on the plot while the review run works and while the review draft waits.
+- When the review is posted or discarded, the crop goes back to the stall and the plot is free.
+- A work item that has a plot already gets the farmhand straight on its plot, and keeps the plot after the review.
+- So a plot can hold another person's work item, or an unassigned one, for the length of a review.
+- The stall, the Market panel, the walk from the stall to a plot and the review dialog follow the prototype on the `prototype/board-layout-plots` branch.
+
+**Unverified:** the walk back to the stall. It is not prototyped.
+
+### Commands on another person's planted work item
+
+A work item of another person that stands on a plot for a review takes only the commands of that review:
+
+- Pause, Resume, Stop, Retry stage and feedback on the review run;
+- Post review and Discard on the review draft;
+- Delete transcripts of the review.
+
+- It has no Move to menu, no Fix, no Start work and no Tear down button.
+- The read-only rule of Work items and local state holds for every other command.
+
+### The review draft and the Review tab
+
+- The review draft is what a finished review run leaves for the dev. The host holds it, for both trackers. Neither tracker gets a pending review or a hidden comment.
+- Nothing of it reaches the tracker before the dev's click on Post review.
+- The detail pane shows it in the Review tab. See Farm view.
+- The tab shows the summary first, then the findings by file. Each finding shows its line, its score, its text and the few lines of code that it points at.
+- Each finding has Edit and Drop. A dropped finding can be put back.
+- The replies of the thread checker stand under "Your threads". See The thread checker.
+- The tab has no diff viewer. A link opens the pull request in the tracker.
+- **Under 750 pixels** it is the same tab, in the bottom sheet of the detail pane. Each finding is one row, which opens to edit. See Phone layout.
+- A posted review stays readable from the work item: its findings and its transcripts.
+
+**Unverified:** the Review tab. It is not prototyped, at either width.
+
+### Findings outside the diff
+
+- The host checks the line of each finding against the diff when the review draft is made, and again when the dev edits a finding.
+- A finding on a line outside the diff is marked "in the summary" in the Review tab. It posts as a `file:line` entry at the end of the summary, and not as a line comment. This holds on both trackers alike.
+- A finding with no line goes the same way. A finding of Prove about behavior is one.
+- GitHub's review call is all or nothing: with one comment on a line outside the diff it answers 422, "Line could not be resolved", and posts no review and no summary. The check above keeps such a comment out of the call.
+
+**Unverified:** what Azure DevOps does with a line thread outside the diff, and a comment on a whole file on either tracker. Neither was tried, and the host sends neither.
+
+### Post review and the verdict
+
+- Post review is one click, behind a consent. It sends everything that the review draft still holds: one line comment for each kept finding, the replies and the resolves on the dev's own threads, one summary, and the verdict.
+- **The verdict** is the dev's choice at Post review:
+
+| Verdict | GitHub | Azure DevOps |
+| - | - | - |
+| Comment only, the default | the review event `COMMENT` | no vote |
+| Approve | `APPROVE` | the vote `approve` |
+| Request changes | `REQUEST_CHANGES` | the vote `wait-for-author` |
+
+- The factory never proposes a verdict.
+- The Azure DevOps votes "reject" and "approve with suggestions" are not offered.
+- A review draft with no finding left can still be posted.
+- **GitHub:** the line comments, the summary and the verdict go as one review call. The replies and the resolves are calls of their own.
+- **Azure DevOps:** the host posts the items one by one, the verdict last, and stores each one that the tracker took.
+- The host makes every call, under the dev's login. No agent posts. See Commands and consent.
+- Nothing that was posted is taken back.
+
+**Unverified:** `APPROVE` and `REQUEST_CHANGES` on GitHub, and the votes on Azure DevOps, on a pull request that another person wrote. The trial ran only on pull requests that the dev wrote.
+
+**Unverified:** the review call on GitHub while the dev has a pending review of their own on the pull request.
+
+**Unverified:** the summary of a review as a comment on an Azure DevOps pull request. The trial posted line threads and votes there, and no summary.
+
+### Where the tracker refuses
+
+- **A pull request that the dev wrote, on both trackers alike:** only Comment only shows at Post review, and the start writes nothing. A review of it is still offered.
+- GitHub refuses the rest there. A reviewer request for the author answers 422, "Review cannot be requested from pull request author." `APPROVE` and `REQUEST_CHANGES` on an own pull request answer 422 too. `COMMENT` posts.
+- Azure DevOps would take a vote and a reviewer add from the author. The factory sends neither.
+- **An Azure DevOps pull request that is a draft at Post review:** the host reads the draft flag when Post review opens. Only Comment only shows, with a line that says why. The line threads, the replies, the resolves and the summary post.
+- Azure DevOps refuses the votes `approve` and `wait-for-author` on a draft, with "You cannot vote on draft pull requests."
+- A draft is never offered for review. So this is only the pull request that went back to draft after the Review click.
+- GitHub takes a verdict on a draft, so nothing changes there.
+
+### A failed post
+
+- When a call of Post review fails, the host stops there and raises a Notice with Retry. See Inbox.
+- Retry sends only what is left. What the tracker took stays, and is not sent again.
+- When GitHub's review call answers 422, nothing of that call is posted, and the same Notice opens.
+- Nothing that was posted is taken back after a failure either.
+
+### A moved head
+
+- A review run finishes on the commit that it started on, also when the pull request gets new commits in the meantime.
+- The review draft stays. The pull request then shows the review mark "changed since review".
+- Post review is still offered. Its consent has one more line, which says that the comments are on an older commit.
+- The dev can Discard the review draft and click Review again, for a full review of the new head.
+
+### The end of a review, Stop and Discard
+
+- When the Judge ends, the run is finished and the Notice "Review ready" opens. It pushes as any inbox entry does. See Inbox and Push notifications.
+- The Notice closes when the review draft is posted or discarded.
+- **Post review** sends the review. The host then removes the review worktree, and the plot of a Market work item is free. See Post review and the verdict.
+- **Discard** drops the review draft and posts nothing. The host removes the review worktree, and the plot of a Market work item is free.
+- **Stop on a running review** discards it: the worktree is removed, the plot is free, and the review mark is back to what it was.
+- The write of the start is not taken back by any of the three.
+- A posted review keeps its findings and its transcripts, readable from the work item. Delete transcripts deletes the transcripts of a finished review run, as of any finished run. See Backend.
+
+### Tracker calls of a review
+
+The calls below were tried on 2026-12-30 on macOS, with the dev's own `gh` and `az` logins, on pull requests that the dev wrote. See Trackers for the table of operations.
+
+- **The head on GitHub** is `refs/pull/<n>/head`, and `git fetch origin pull/<n>/head` fetches it.
+- **The head on Azure DevOps:** there is no `refs/pull/<n>/head` there, only `refs/pull/<n>/merge`. So the host fetches the commit id that the pull request reports as `lastMergeSourceCommit`. The worktree is then at the head that the review names.
+- `git worktree add --detach <path> <commit>` cuts the worktree on both.
+- **A line comment on GitHub** is an entry of `comments` in the review call, with its `path` and `line`, and `start_line` for a range. One POST to `pulls/<n>/reviews` with `commit_id`, `body`, `event` and `comments` makes one review with its line comments.
+- **A line thread on Azure DevOps** is a POST to `pullRequestThreads` through `az devops invoke`, with a `threadContext` of `filePath`, `rightFileStart` and `rightFileEnd`. It lands on the line of the file with the status `active`.
+- **A vote on Azure DevOps** is `az repos pr set-vote --id P --vote approve` or `wait-for-author`. A vote adds the dev as a reviewer by itself.
+- **A reply** to a thread of the dev's: on GitHub a POST to `pulls/<n>/comments/<id>/replies`, on Azure DevOps a POST to `pullRequestThreadComments` with the `parentCommentId`.
+- **A resolve:** on GitHub the mutation `resolveReviewThread`, on Azure DevOps a PATCH of the thread to the status `fixed`.
+- **A deleted thread on Azure DevOps** is still in the answer of the threads call, with `isDeleted: true`. The host skips it, as the Threads tab does.
+- **What cannot be taken back:** a submitted review on GitHub can be neither deleted nor dismissed. On Azure DevOps a vote can be reset to 0 and a reviewer removed, but the system threads that each one wrote stay for good. So the factory takes nothing back.
+
+**Unverified:** which of these writes send a notification. One account made every write of the trial, on its own pull requests, so none was seen. That every publish notifies and cannot be recalled is from the documentation.
+
+**Unverified:** a review of a pull request from a fork: the fetch of its head and each write.
+
+## Linux
+
+### What phase 2 claims
+
+- Phase 2 holds on Linux for every part, with daemon mode, the start at login and remote access included.
+- No Linux fact needs a run before this spec is locked. Each Linux fact that was not run is marked **Unverified** where it stands and listed in Unverified facts.
+- That covers the systemd user unit and lingering, the SIGTERM handler, the readings from `/proc`, the tagged `tailscaled`, the stop and resume of an outside session, and the read of Claude's usage. See Daemon mode, Signboard, Remote access and Outside sessions.
+
+### How a Linux fact loses its mark
+
+- **A fact that needs no login** becomes a gate test in its build ticket: the systemd user unit, lingering, the SIGTERM handler and the readings from `/proc`. CI's Linux runner runs it, since it has systemd, `sudo` and a real `/proc`. The fact loses its mark when its test passes there.
+- **A fact that needs a login** becomes a live-suite case: the read of Claude's usage, the stop and resume of an outside session, and the tagged `tailscaled`. It keeps its mark until someone runs the live suite on Linux. See Testing.
+- Nothing else is added for Linux: no virtual machine, no container and no extra CI workflow.
 
 ## Testing
 
@@ -2501,6 +3999,7 @@ The factory is tested mostly through its own API, against fake `claude`, `az` an
 - Most tests are backend tests through the API.
 - The farm scene gets no pixel or screenshot comparison.
 - The browser suite is small. Each journey is a test of its own, so a failure names the journey that broke. Only the first one adds its project through the dialog.
+- The browser suite fails on any `securitypolicyviolation` event. See Security of the page.
 - **App survival.** One API-level test covers how the running app outlives the agent or script that started it. The fake `claude` and a real setup script each start one background child and one attached child. The test asserts which children are alive after a normal end, after Stop and after a factory restart. It runs on macOS and Linux. See Agent runner for the kill rule it checks.
 
 ### The gate
@@ -2542,7 +4041,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Unverified facts
 
-Each fact below is marked **Unverified:** in the section that relies on it. No test has confirmed it. The opt-in live suite holds a case for each one it can reach, and that suite must pass once before v1. See Testing.
+Each fact below is marked **Unverified:** in the section that relies on it. No test has confirmed it. The opt-in live suite holds a case for each one it can reach, and that suite must pass once before v1. See Testing. See Linux for how a Linux fact of phase 2 loses its mark.
 
 ### Azure DevOps
 
@@ -2611,7 +4110,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | Fact | Relied on in |
 | - | - |
 | Process group, kill and re-parenting behavior on Linux. It was tested on macOS with CLI 2.1.352 only. | Agent runner, Pipeline |
-| A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline |
+| A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline, Signboard |
 | A background process survives a terminal hangup. | Agent runner, Pipeline |
 | The CLI's own background task feature behaves like a shell `&` inside one Bash tool call. | Agent runner, Pipeline |
 
@@ -2631,14 +4130,165 @@ The tracker research lists four more untested items that no rule in this spec re
 | - | - |
 | Fake executables on `PATH` are enough to redirect every CLI call the host makes. | Testing |
 
+### Daemon mode
+
+| Fact | Relied on in |
+| - | - |
+| A start of the unit at login on macOS, after a logout or a restart, and with a locked screen or a locked Keychain. | Daemon mode |
+| The released binary under the unit that `daemon on` writes. | Daemon mode |
+| A real Rust panic and a real kill for lack of memory under the unit, and a daemon that fails at every start over more than a few tries. | Daemon mode |
+| `gh` reads its token from the Keychain in a launchd job. | Daemon mode |
+| The factory's own calls to `gh`, `az` and `claude` under the unit, with the prompt as stream-json on stdin and with `--permission-prompt-tool` and `--settings`. | Daemon mode |
+| Whether an orphaned agent keeps working once its pipes to the dead daemon are closed. | Daemon mode |
+| The `tailscaled` with the released binary as its parent, and as the child of a foreground factory after a crash. | Daemon mode |
+| On Linux: the systemd user unit, with its place, its load, its start at login and its output to a file instead of the journal. | Daemon mode, Linux |
+| On Linux: `Restart=on-failure`, `RestartSec=10` and `StartLimitIntervalSec=0`, and that a death by SIGTERM counts as clean under them. | Daemon mode, Linux |
+| On Linux: the user's service manager ends about 10 seconds after the last session unless lingering is on, and the check that `daemon on` makes for it. | Daemon mode, Linux |
+| On Linux: systemd ends every process of the unit, those in their own process group included. | Daemon mode, Linux |
+| On Linux: the factory's SIGTERM handler. | Daemon mode, Agent runner, Linux |
+| On Linux: `gh`, `az` and `claude` find their logins under a systemd user unit, `gh` in the Secret Service. | Daemon mode, Linux |
+| On Linux: the tagged `tailscaled` as the factory's child. | Daemon mode, Remote access, Linux |
+
+### Remote access
+
+| Fact | Relied on in |
+| - | - |
+| The grant in the tailnet policy alone keeps out a caller that is not the dev's user. | Remote access |
+| The factory itself behind the Service: its own page, its event stream and the installed app. The trials used a stand-in server. | Remote access |
+| Android, and Safari on iOS, through the Service. | Remote access |
+| The Service and its certificate need no paid plan. | Remote access |
+| The installed app on iOS keeps its cookie for 14 days. | Remote access |
+| An expired key of the `tailscaled` shows as `NeedsLogin`. | Remote access |
+| `tailscale debug prefs` is a stable way to read the advertised Services. | Remote access |
+| The states of remote access under a real loss of network, with a caller on another device, and for a Service that is deleted in the admin console. | Remote access |
+| How long the `tailscaled` takes to notice a removal from the tailnet or a revoked approval. | Remote access |
+| A loss of the coordination server that lasts the 5 minutes of Reconnecting. The longest loss in the trial was 160 seconds. | Remote access, Inbox |
+| On Linux: the login of the tagged `tailscaled`, the Service and the reads of its state. | Remote access, Linux |
+| The installed app on iOS sends `Sec-Fetch-Site` on every call. | Security of the page |
+| The script policy in a browser, and that the styles of React and of the transcript list pass `style-src 'self'`. | Security of the page |
+| The script policy in Safari and in the installed app on a phone. | Security of the page |
+
+### Phone layout
+
+| Fact | Relied on in |
+| - | - |
+| The phone layout in Safari on iOS, where the browser's bottom bar meets the dock, and on any Android phone. | Phone layout |
+| The phone layout in the installed app, which has no browser bars, and through the Service, with its HTTPS and its slow first request. | Phone layout |
+| The project, Refresh, the Signboard button and the search button fit in one row of the header at 360 pixels. | Phone layout |
+| The dock under a thumb, and the refused Plant that sticks in view on a phone. The dev named no fault and was not asked about either. | Phone layout |
+| A confirm ignores the swipe down. No confirm was swiped in the trial. | Phone layout |
+
+### Installed app
+
+| Fact | Relied on in |
+| - | - |
+| Android: Chrome installs a site that only the tailnet reaches as an app and not as a shortcut, and an Android browser takes the `ts.net` certificate with no warning. | Installed app |
+| Safari on iOS as the browser that installs, and with it the `apple-touch-icon` link. | Installed app |
+| The hat stays after the system fetches the manifest again. iOS fetched it once in the trial. | Installed app |
+| The icon behind a round mask, and under the tinted icon style of iOS. | Installed app |
+| The favicon at 16 pixels on a screen that is not dense. | Installed app |
+| How long a cold start from the cached shell takes with the factory down. | Installed app |
+| What an iOS installed app shows when the host cannot be reached and nothing is cached, and how a `ts.net` name fails with Tailscale off. | Installed app |
+| The farm that is marked as out of date with its disabled actions while the stream is down, the notice after 60 seconds, and the retry on a return to the foreground. | Installed app, Frontend stack |
+| A new version of the page reaches the installed app. | Installed app |
+
+### Push notifications
+
+| Fact | Relied on in |
+| - | - |
+| Push against this factory. It was seen only in an earlier factory of the dev with the same design, on an iPhone. | Push notifications |
+| Delivery of a push on Android. | Push notifications |
+| No push service needs to reach the server that sends. | Push notifications |
+| What a tap on a push notification does on iOS with the tailnet off. | Push notifications |
+
+### Keyboard and Search
+
+| Fact | Relied on in |
+| - | - |
+| The tier of Search for an unbroken match at the start of a word. Only the rule without it was run. | Keyboard and Search |
+| Projects and panels rank in Search as on screen, with the work items of the project on screen. | Keyboard and Search |
+| Search is fast enough on real work items. The timings are from Node on 3,000 made-up work items, with no real title. | Keyboard and Search |
+
+### Settings and projects
+
+| Fact | Relied on in |
+| - | - |
+| The rail of Settings with the keyboard alone. | Settings |
+| A long stage note in the Stages tab. | Settings |
+| Settings on a real phone, and that every desk only field is hidden for a remote caller. | Settings, Remote access |
+| The Add project dialog takes an empty list of quality gate commands. Nothing of the dialog was built or run. | Projects |
+| The host reads the project's git identity again at each agent start. | Projects |
+| A project's own skill that says to fix what breaks obeys Prove's "find only". | Projects, Pipeline |
+
+### Signboard
+
+| Fact | Relied on in |
+| - | - |
+| The Signboard on a real phone. The prototype was judged in a desktop browser. | Signboard |
+| How often Claude's usage may be read. The documentation gives no numbers. | Signboard |
+| `claude -p "/usage"` under the unit of daemon mode on macOS. | Signboard, Daemon mode |
+| The usage report with an API key, with a Team or Enterprise seat and with a window that is used up, and what its `is_active` means. | Signboard |
+| App memory plus wired plus compressed memory equals "Memory Used" of Activity Monitor, and `ri_phys_footprint` is its Memory column. | Signboard |
+| The Mach time units of `proc_pid_rusage` on an Intel Mac. | Signboard |
+| The Disk gauge with more than one disk, a clone on a second file system, and the Worktrees row. Nothing of them was run. | Signboard |
+| The gap between the disk reading and Finder's free space is the space that the system can free. | Signboard |
+| The worktrees walk with a cold cache, and over more than 100,000 entries. | Signboard |
+| On Linux: the readings from `/proc` and their cost: the machine's CPU, RAM and swap, and a farmhand's process tree, CPU time and RAM. | Signboard, Linux |
+| On Linux: `statvfs` over the data folder and the clones, the drop of duplicates by device, and the worktrees walk. | Signboard, Linux |
+| On Linux: `claude -p "/usage"`, and under a systemd user unit. | Signboard, Linux |
+
+### Outside sessions
+
+| Fact | Relied on in |
+| - | - |
+| The field names of `claude agents --json` and of the session's file in `<config>/sessions`. They are observed, not documented. The line format of a transcript is internal to Claude. | Outside sessions |
+| A session in a real git worktree of a project: its tie to a work item, its stop and its fork. Every trial ran in a throwaway repository. | Outside sessions |
+| A desktop app or VS Code session that is stopped in the middle of a turn or in a tool call. Each was stopped only while idle. | Outside sessions |
+| The stop of a session that waits at a permission prompt or at a question, or that has a background task, a subagent or an MCP server running. | Outside sessions |
+| Whether the desktop app starts the process again by itself after more than 30 seconds, and what a closed VS Code window or a quit of the desktop app does to a live session. | Outside sessions |
+| A fork of a session from a terminal, the desktop app or VS Code. Only sessions that `claude -p` had started were forked. | Outside sessions |
+| A fork while a process of the outside session is still alive. | Outside sessions |
+| A fork of a long or compacted transcript, and with a model other than Haiku. | Outside sessions |
+| A live desktop app or VS Code window that starts its process on the old session id after the fork. A `claude -p --resume` stood in for it. | Outside sessions |
+| On Linux: the listing, the session's file and the place of the transcript. | Outside sessions, Linux |
+| On Linux: the stop of an outside session by SIGTERM, for each kind. | Outside sessions, Linux |
+| On Linux: the fork with `--resume <id> --fork-session`. | Outside sessions, Linux |
+
+Confirmed by a trial on macOS with CLI 2.1.358, and so not marked: SIGTERM ends a terminal session cleanly while idle, in the middle of a turn and in a tool call; SIGTERM ends an idle desktop app session and an idle VS Code session; the window of either stays and starts no process by itself within 30 seconds; `--resume <id> --fork-session` under the flags of the spawn command, also after a stop in the middle of a turn or in a tool call; `claude agents --json` answers in about 0.1 seconds and makes no model call.
+
+### Reviewing pull requests
+
+| Fact | Relied on in |
+| - | - |
+| Adding the dev as a reviewer on a pull request that another person wrote, on either tracker. | Reviewing pull requests, Trackers |
+| `APPROVE` and `REQUEST_CHANGES` on GitHub, and the votes `approve` and `wait-for-author` on Azure DevOps, on a pull request that another person wrote. | Reviewing pull requests |
+| A reply and a resolve on a thread that the dev started on a pull request that another person wrote. | Reviewing pull requests, Commands and consent |
+| Which writes of a review send a notification. No trial saw one, since one account made every write on its own pull requests. | Reviewing pull requests, Commands and consent |
+| A review of a pull request from a fork: the fetch of its head and each write. | Reviewing pull requests |
+| The review call on GitHub while the dev has a pending review of their own on the pull request. | Reviewing pull requests |
+| The summary of a review as a comment on an Azure DevOps pull request. | Reviewing pull requests, Trackers |
+| What Azure DevOps does with a line thread outside the diff, and a comment on a whole file on either tracker. The host sends neither. | Reviewing pull requests |
+| Prove in a review run, with its setup and teardown. Nothing of it was built, run or prototyped. | Reviewing pull requests, Pipeline |
+| The Review tab with the review draft, at either width, and the walk back to the stall. Neither is prototyped. | Reviewing pull requests, Farm view |
+
+Confirmed by a trial on macOS on 2026-12-30, with the dev's own `gh` and `az` logins on pull requests that the dev wrote, and so not marked: the fetch of a pull request's head and a detached worktree at it, on both trackers; one review call on GitHub with line comments, a summary and `COMMENT`, also by the author; GitHub's refusal of `APPROVE`, `REQUEST_CHANGES` and a reviewer request on the author's own pull request, and of a review call with a line outside the diff; a line thread with a `threadContext` on Azure DevOps; the votes `approve` and `wait-for-author` on a published pull request there, and their refusal on a draft; a reply and a resolve on the dev's own thread, on both trackers; a deleted thread that the threads call of Azure DevOps still returns. The trial printed no CLI version.
+
+### Prove
+
+| Fact | Relied on in |
+| - | - |
+| The prompt alone keeps Prove from changing a tracked file. Prove builds and runs, and the host does not check it. | Pipeline |
+| The Judge scores a break that Prove saw happening high enough for Fix to take it. | Pipeline |
+
 ## Out of scope
 
 - Agents other than Claude.
-- Multi-user or hosted deployment. The factory serves a single user on localhost.
+- Multi-user or hosted deployment. The factory serves a single user from their own machine. See Remote access.
 - Trackers beyond Azure DevOps and GitHub.
 - A backend image proxy for tracker images. v1 shows placeholder links. See Frontend stack.
 - Windows support. The gate runs on macOS and Linux only. See Testing.
 - A security scan stage. v1 has no such stage and no setting for one.
 - A project whose tracker scope and repo sit on different hosts, for example Azure DevOps work items with a GitHub repo. See Projects.
+- Interrupt, pause, plain stop and feedback for an outside session. The farm offers Take over and nothing else. See Outside sessions.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Map: agents_farm v1 spec](https://github.com/kurokeita/agents_farm/issues/1), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)
