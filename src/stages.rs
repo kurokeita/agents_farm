@@ -224,7 +224,7 @@ fn comments_of(board: &Board, number: i64) -> String {
 }
 
 /// As one word of a shell command.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

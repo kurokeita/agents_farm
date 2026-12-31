@@ -15,7 +15,7 @@ use crate::azure::Scope;
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::kill_tree;
 use crate::projects::{AppState, run_read_only};
-use crate::stages::Stage;
+use crate::stages::{Stage, quoted};
 
 /// What a run start did so far.
 #[derive(Default, Serialize, Deserialize)]
@@ -268,11 +268,50 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
     Some(path.into())
 }
 
+/// What the dev has to do about a cut-off start that the host never takes back.
+fn left_for_the_dev(cut: &Cut, written: &StartWrites, worktree: &Path, stage: Stage) -> String {
+    let (clone, path) = (quoted(&cut.clone_path), quoted(&worktree.to_string_lossy()));
+    let mut left: Vec<String> = vec![];
+    if worktree.exists() && !cut.made(worktree) {
+        left.push("First save what you need from the worktree, its commits too: that start may not have made it.".into());
+    }
+    left.push(if stage == Stage::Triage {
+        "The worktree: the next triage of this work item replaces it.".into()
+    } else {
+        format!(
+            "The worktree: run `git -C {clone} worktree remove --force --force {path}`. If git refuses, delete the folder and run it again."
+        )
+    });
+    if let Some(branch) = &cut.branch {
+        let name = quoted(branch);
+        left.push(format!(
+            "The branch `{branch}`: run `git -C {clone} branch -D {name}` after that."
+        ));
+    }
+    if written.claimed {
+        left.push("The claim on the tracker: unassign yourself.".into());
+    }
+    for tag in &written.untagged {
+        left.push(format!("The tag `{tag}` on the tracker: add it again."));
+    }
+    if let Some((from, to)) = &written.moved {
+        left.push(format!(
+            "The state on the tracker: set it back to `{from}` if it is still `{to}`."
+        ));
+    }
+    let left = left.join("\n- ");
+    format!(
+        "The cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before a new run of this work item starts:\n\n- {left}"
+    )
+}
+
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
 /// another one by now. Returns the folder at the worktree's path when that start did not make it.
+/// `is_last_try` is for a run that ends with the error.
 pub(super) async fn take_back_cut_off(
     state: &AppState,
     run: i64,
+    is_last_try: bool,
 ) -> Result<Option<PathBuf>, String> {
     let begun = "SELECT project_id, work_item, stage, tracker_url, begun FROM runs
          WHERE id = ?1 AND begun IS NOT NULL";
@@ -294,9 +333,12 @@ pub(super) async fn take_back_cut_off(
         let look = end_leftover_git(state, &worktree).await;
         if look == Err(Leftover::NotOurs) {
             let why = not_ours(&worktree);
-            return Err(format!(
-                "What the cut-off start left could not be taken back: {why}"
-            ));
+            let mut error = format!("What the cut-off start left could not be taken back: {why}");
+            if is_last_try {
+                let left = left_for_the_dev(cut, &begun.written, &worktree, stage);
+                error += &format!(".\n\n{left}");
+            }
+            return Err(error);
         }
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. One
         // that git still knows is left to git: without its `.git` file, git would keep the record for
@@ -406,6 +448,53 @@ mod tests {
         };
         let id = timeout(Duration::from_secs(30), waits).await.unwrap();
         (cut, id, worktree)
+    }
+
+    #[test]
+    fn what_is_left_names_the_state_from_before_and_no_branch_that_the_start_did_not_make() {
+        let mut cut = Cut {
+            clone_path: "/clone".into(),
+            branch: None,
+            folder: None,
+        };
+        let written = StartWrites {
+            moved: Some(("New".into(), "Committed".into())),
+            ..StartWrites::default()
+        };
+
+        let left = left_for_the_dev(&cut, &written, Path::new("/clone/worktree"), Stage::Verify);
+
+        let (_, left) = left.split_once("\n\n").unwrap();
+        let remove = "git -C '/clone' worktree remove --force --force '/clone/worktree'";
+        let state = "set it back to `New` if it is still `Committed`.";
+        assert_eq!(
+            left,
+            format!(
+                "- The worktree: run `{remove}`. If git refuses, delete the folder and run it again.\n- The state on the tracker: {state}"
+            )
+        );
+
+        cut.branch = Some("o'brien/41".into());
+        let left = left_for_the_dev(&cut, &written, Path::new("/clone/worktree"), Stage::Verify);
+        assert!(left.contains(r"branch -D 'o'\''brien/41'`"), "{left}");
+    }
+
+    #[test]
+    fn what_is_left_warns_of_a_folder_that_the_start_may_not_have_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut cut = Cut {
+            clone_path: "/clone".into(),
+            branch: None,
+            folder: None,
+        };
+        for stage in [Stage::Verify, Stage::Triage] {
+            for made in [false, true] {
+                cut.folder = made.then(|| Folder::at(folder.path()).unwrap());
+                let left = left_for_the_dev(&cut, &StartWrites::default(), folder.path(), stage);
+                let (_, left) = left.split_once("\n\n- ").unwrap();
+                assert_eq!(left.starts_with("First save"), !made, "{left}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -11521,6 +11521,8 @@ async fn a_factory_on_a_copied_data_folder_ends_no_git_of_the_original() {
             assert_eq!(status, 502, "{body}");
             let error = body["error"].as_str().unwrap();
             assert!(error.contains("another factory"), "{error}");
+            let gives_up = error.contains("does not take it back later");
+            assert!(!gives_up, "the next un-plant takes it back: {error}");
         }
 
         let other = Host::start_with(copy.path(), in_line(command, &[], &START_WRITES));
@@ -11528,12 +11530,67 @@ async fn a_factory_on_a_copied_data_folder_ends_no_git_of_the_original() {
         let notice = snapshot_until(&other, not_started).await["inbox"][0].clone();
         let body = notice["body"].as_str().unwrap();
         assert!(body.contains("another factory"), "{notice}");
+        let names_a_write = body.contains("on the tracker");
+        assert!(!names_a_write, "it never got to its writes: {notice}");
         assert_eq!(other.tracker_writes(), [""; 0]);
         assert!(gits.0.iter().all(is_alive), "{command}");
 
         drop(hold);
         farm.until_run_is_at("running", stage).await;
         farm.inbox_of(0).await;
+        assert_eq!(farm.worktrees(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_plant_that_is_refused_over_a_git_of_another_factory_names_what_it_left() {
+    for (command, stage) in [("work", "verify"), ("triage", "triage")] {
+        let farm = TriageFarm::hangs_after_the_claim(command).await;
+        let clone = farm.clone.path().to_str().unwrap().to_string();
+        let item = format!("kurokeita_agents_farm-{TRIAGED}");
+        let worktree = worktree_in(farm.clone.path(), farm.data.path(), command, &item);
+        let path = worktree.display();
+        let other = tempfile::tempdir().unwrap();
+        let mut theirs = git_worktree_of(other.path(), "remove", &worktree);
+        let _ends_with_the_test = Sleepers(vec![theirs.id().into()]);
+
+        let farm = farm.restarted(in_line(command, &["kurokeita"], &START_WRITES));
+        farm.until_agents_started(1).await;
+        farm.stop_run(1).await;
+
+        let remove = format!("git -C '{clone}' worktree remove --force --force '{path}'");
+        let delete = format!("git -C '{clone}' branch -D '{BRANCH}'");
+        let left = if command == "work" {
+            format!(
+                "- The worktree: run `{remove}`. If git refuses, delete the folder and run it again.\n- The branch `{BRANCH}`: run `{delete}` after that.\n- The claim on the tracker: unassign yourself.\n- The tag `ready-for-agent` on the tracker: add it again."
+            )
+        } else {
+            "- The worktree: the next triage of this work item replaces it.\n- The claim on the tracker: unassign yourself.".into()
+        };
+        farm.until_not_started(&format!(
+            "try again once it has ended.\n\nThe cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before a new run of this work item starts:\n\n{left}"
+        ))
+        .await;
+        assert!(worktree.exists());
+        assert_eq!(farm.has_branch(BRANCH), command == "work");
+        assert_eq!(farm.host.tracker_writes(), [""; 0], "the claim stays");
+
+        theirs.kill().unwrap();
+        theirs.wait().unwrap();
+        let (status, body) = farm.start_run(command, &run_settings()).await;
+        assert_eq!(status, 409, "{command}: {body}");
+
+        // As the Notice says.
+        farm.host.script(&in_line(command, &[], &START_WRITES));
+        if command == "work" {
+            for by_hand in [remove, delete] {
+                let ran = Command::new("sh").args(["-c", &by_hand]).status();
+                assert!(ran.unwrap().success(), "{by_hand}");
+            }
+        }
+        let (status, body) = farm.start_run(command, &run_settings()).await;
+        assert_eq!(status, 200, "{command}: {body}");
+        farm.until_run_is_at("running", stage).await;
         assert_eq!(farm.worktrees(), 1);
     }
 }
