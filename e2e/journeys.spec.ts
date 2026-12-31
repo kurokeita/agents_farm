@@ -582,6 +582,7 @@ test("the reason for a refused Plant is in view on a phone, at the seed", async 
 	await expect(refusal).toBeInViewport({ ratio: 1 });
 	await expect(plant).toBeInViewport({ ratio: 1 });
 	expect(await isUncovered(refusal)).toBe(true);
+	expect(await isUncovered(plant)).toBe(true);
 	const tags = bag.getByRole("combobox", { name: "Tags" });
 	await expect(tags).toBeDisabled();
 	await tags.evaluate((e) => {
