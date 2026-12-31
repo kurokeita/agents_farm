@@ -27,10 +27,11 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 21. [Keyboard and Search](#keyboard-and-search)
 22. [Settings](#settings)
 23. [Signboard](#signboard)
-24. [Linux](#linux)
-25. [Testing](#testing)
-26. [Unverified facts](#unverified-facts)
-27. [Out of scope](#out-of-scope)
+24. [Outside sessions](#outside-sessions)
+25. [Linux](#linux)
+26. [Testing](#testing)
+27. [Unverified facts](#unverified-facts)
+28. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -673,8 +674,8 @@ Which tags the factory removes or sets, and when, is in Commands and consent.
 A flag says who is acting on a work item. It sits on top of the local state and is never a state. There are three flags.
 
 - **agent active:** the work item has an unfinished run, whether the run is Waiting, Running or Paused. See Run lifecycle for the run states.
-- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox.
-- **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run.
+- **waiting on you:** the work item has an open inbox entry of any kind: a Question, a Notice or a Proposed reply. See Inbox. An outside session of the work item that waits for the dev sets the flag too, with no inbox entry and no push. See Outside sessions.
+- **no agent:** the work item is Working by row 9: the tracker reports it in progress and it has no unfinished run. The flag is absent while an outside session stands on the plot, and comes back when the last one ends.
 
 The marker for unresolved review threads on Drafted and Ready-for-merge items is not a flag.
 
@@ -744,10 +745,10 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The dev gives commands in these places:
   - the top bar: Refresh of the project in view;
   - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
-  - the detail pane: the Move to menu, Start work, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the detail pane: the Move to menu, Start work, Take over, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
   - the Tracker tab of Settings: Remove project.
-- See Rework for Fix. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove project.
+- See Rework for Fix. See Outside sessions for Take over. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove project.
 - No shortcut and nothing in Search gives a command on a work item. See Keyboard and Search.
 
 ### Plant
@@ -768,6 +769,10 @@ Plant starts a run on a seed. Each seed in the seed bag has a Plant button.
 - The dev can undo a Plant while the seed waits in the seed bag. The undo is Stop on the waiting run: it takes the run out of the waiting line and undoes nothing on the tracker.
 
 **Start work.** A Working item with the "no agent" flag sits on a plot and has no Plant button. Its detail pane offers Start work. Start work opens the same run settings as Plant and starts a working run, which reuses a kept worktree if one exists.
+
+Start work is refused while an outside session is tied to the work item. The dev takes the session over, or ends it first. See Outside sessions.
+
+**Take over** starts a working run from an outside session. It makes the writes of a working run start below. See Outside sessions.
 
 **A triage run start** makes these writes:
 
@@ -846,7 +851,7 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 | Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
 | Rework agents | More commits pushed to the same branch |
 
-- The Plant or Fix click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
+- The Plant, Fix or Take over click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
 - Two things wait for a click of their own: a reply to a review thread, and publishing a pull request. The run start covers the clip comment and the triage agent's work item comments.
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
@@ -927,7 +932,7 @@ The Rust host is the pipeline state machine. It starts one fresh Claude process 
 ### One process per stage
 
 - Each stage of a run gets a new `claude -p` process with its own session. This process is the agent.
-- The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event.
+- The host chooses the session id before it spawns the process, so the id is known even if the process dies before its first event. The first agent of a Take over run is the exception: the host reads its session id from the agent's output. See Resume.
 - The agent's working directory is the run's start directory in the run's worktree, or the root of the worktree when the project has no working directories. This holds for every stage, also for a read-only agent.
 - When the start directory or an added one is not in the worktree, no agent starts and the run pauses with a Notice that names it. A folder that a symlink leads out of the worktree counts as missing. Retry stage looks again.
 - Nothing carries over between stages except the worktree, the outcome file and queued feedback.
@@ -954,6 +959,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 | `--replay-user-messages` | Echoes each stdin user message on stdout, with `isReplay: true`, so each agent has one ordered stream. |
 | `--permission-prompt-tool stdio` | Sends questions to the host as control requests. |
 | `--session-id` | Carries the host-chosen session id. |
+
+- Two spawns have other flags in place of `--session-id`: a resume has `--resume <session id>`, and the first agent of a Take over run has `--resume <id> --fork-session`. See Resume.
 
 - The host sets the permission mode explicitly on every spawn, and passes the deny rules. See Commands and consent.
 - After the flags above the host passes `--permission-mode auto`, `--model`, and `--disallowedTools` with the deny rules. A read-only agent also gets `Edit` and `Write` in `--disallowedTools`, and `--json-schema` with the shape of its outcome. Any other agent gets `--add-dir` with its run's folder, where it writes its outcome.
@@ -1144,7 +1151,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - A resumed agent counts as a new agent of the run: it has its own stream log and its own outcome file. The host passes the outcome schema again, and the outcome comes from the resumed agent's result as for a fresh one.
 - A resume does not restore the stored permission mode, so the host passes the permission mode again.
-- Resume is the one exception to the fresh-agent rule. See Run lifecycle for when the host resumes.
+- Resume is one of two exceptions to the fresh-agent rule. See Run lifecycle for when the host resumes.
+- **The first agent of a Take over run** is the other exception. The host starts it with `--resume <id> --fork-session` in place of `--session-id`, where `<id>` is the session id of the outside session, and sends a "continue" message. The fork has a new session id, which the host reads from the agent's output. See Outside sessions.
+- `--resume <id> --fork-session` was run with the flags of the spawn command on macOS with CLI 2.1.358. It ended with the result `success`, a new session id and a new transcript file that holds the earlier conversation, and it left the first file unchanged.
 
 **Unverified:** `--session-id` combined with `--resume` was not tested, so the host never passes both.
 
@@ -1170,6 +1179,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 - The host records each process id together with the process's start time.
 - The host kills an agent or a script on four occasions only: a missed grace period after Stop or Pause, a skill miss, orphan cleanup at startup, and a SIGTERM to the factory. On a SIGTERM the host ends every agent, setup script and teardown script by this kill rule, within the grace period, and then exits with 0. See Daemon mode. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` (or its checkout alone) or `git worktree remove` of its own that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process. It also ends a `ps` or `lsof` of its own that it no longer waits for, that process alone.
 - The host kills nothing when an agent or script exits by itself.
+- The SIGTERM that Take over sends to an outside session is no kill by this rule: it is one signal to one process, with no SIGKILL after it. See Outside sessions.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
 - Before a kill the host compares the start time that it recorded or read earlier, so a reused process id is never killed.
@@ -1189,6 +1199,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 ### Shape
 
 - The pipeline has two kinds of first run: a triage run with one stage, and a working run with eleven stages in a straight line.
+- A working run that Take over starts begins at Implement, in the worktree that it adopts. It has no setup and no Verify. Its first agent carries the conversation of the outside session on. After Implement it runs the stages as any working run does, Prove included. See Outside sessions.
 - The host has no backward edge. A stage never sends the run back to an earlier stage.
 - Each stage is a fresh Claude process. See Agent runner.
 - A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
@@ -1215,7 +1226,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The agent of a setup skill or a teardown skill uses the doing group's model tier and effort.
 - Setup is a stage of its own, `setup`, before Verify. A run has it only when its worktree needs setup. It is not one of the eleven working stages.
 - A setup skill's agent writes an outcome file, as every agent of a working stage that may write does. A failed, blocked or missing outcome means that setup failed. A setup script writes none: exit status 0 means that setup is done.
-- A working run then starts at Verify.
+- A working run then starts at Verify. A Take over run starts at Implement instead. See Shape.
 
 ### Working stages
 
@@ -1546,6 +1557,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### One run per work item
 
 - A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
+- While a work item has an unfinished run, Take over is not offered on any outside session of it. See Outside sessions.
 - Runs on different work items run side by side, each in its own worktree.
 - No two agents write to one worktree. The parallel reviewers are read-only.
 
@@ -1561,6 +1573,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
+- The first agent of a Take over run takes a farmhand as any agent does. At the farmhand limit the outside session is stopped at once all the same, and that agent waits in the line, ahead of every waiting Plant. See Outside sessions.
+- An outside session takes no farmhand and does not count against the limit: it is no agent.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
 - The farmhands of a parallel stage stay with the run until the stage ends. While reviewers of the run still wait, the farmhand of a reviewer that ends goes back to the line instead.
 - A rework run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
@@ -1670,6 +1684,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Worktree setup
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
+- A Take over run is the exception: the host cuts no worktree and runs no setup. The run adopts the worktree of its outside session. See Outside sessions.
 - Every worktree is in the project's clone, under `.claude/worktrees`. See Backend for its name and for how git comes to ignore it.
 - See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
@@ -1732,6 +1747,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
 - No run and no second setup starts on the work item while its worktree is torn down.
 - The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
+- An adopted worktree, that of a Take over run, is no factory worktree. The factory never removes it: no teardown runs on it, unasked or asked, and it gets no Tear down action and no teardown Notice. See Outside sessions.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
@@ -1832,6 +1848,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A working directory that the run was started with is not in its worktree | failed | the name of the directory, and the worktree | Retry stage, Stop | the run is retried or stopped |
 | A waiting Plant cannot start when its turn comes | not started | why, such as that the work item was closed, and what the tracker or a cut-off start kept | Dismiss | the dev dismisses it |
 | Worktree setup fails | failed | the error | Retry stage, Stop | the run is retried or stopped |
+| The stop of the outside session or the fork fails at a Take over | failed | which of the two failed, and the error | Retry stage, Stop | the run is retried or stopped |
 | Run setup again fails | setup failed | the error | Dismiss | the dev dismisses it, or the run is retried or stopped |
 | A factory restart interrupts a run | interrupted by a restart | that the restart interrupted the run | Retry stage or Continue, Stop | the run is retried, continued or stopped |
 | Every pull request that the project counts for a work item is merged and its factory worktree is not clean, or could not be checked | teardown due | the uncommitted and unpushed work, or the error | Tear down | the worktree is gone |
@@ -1994,6 +2011,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - `<tracker>` is the owner and the repo on GitHub, and the organization and the project on Azure DevOps. The whole name holds only lowercase letters, digits and single hyphens, since a setup script often makes a container name or a host name of it. So capitals become lowercase, each run of other characters in `<tracker>` becomes one hyphen, and none starts or ends it. Two trackers can give the same `<tracker>`: the project id keeps the folders of two projects apart.
 - Limit: one project whose Tracker URL changes to one with the same `<tracker>` keeps the same paths. A new triage run then deletes the folder of an unfinished triage run on the same number under the earlier URL. A new working run is refused while the earlier one's folder is there, so no work is lost.
 - The dev's own worktrees and those of another factory can be in the same folder. The host lists, reuses, counts and tears down only the folders whose name carries its own factory id. So two factories can share a clone, also when both hold the project under the same project id. See Run lifecycle for a copied data folder.
+- One worktree is not under this rule: the one that a Take over run adopts. It is a git worktree other than the project's clone, wherever the dev put it. It keeps its own name, which carries no factory id. The run works in it, and the host never removes it. It is no factory worktree. See Outside sessions.
 - Before the host cuts a worktree, it makes git ignore `.claude/worktrees/`, so `git status` in the clone shows no factory worktree. The rule goes into the clone's local exclude file, `info/exclude`, so no tracked file changes and nothing is committed. Git names the file, which for a clone that is itself a linked worktree is in the main repository.
 - The host writes the rule once. An exclude file that already has a line for `.claude` or `.claude/worktrees` stays as it is. When the file cannot be written, the run does not start, and the error names the file.
 
@@ -2389,7 +2407,8 @@ The farm is the v1 view of a project.
 - A farmhand stays on its plot through a stage change, when the run hands straight on to the next stage's agent. There is no walk at every stage.
 - A farmhand leaves its plot when its agent ends with no next agent to take its place: the run pauses, finishes or is stopped, or a parallel group such as the reviewers ends and fewer agents follow it.
 - When a stage needs more agents than the stage before it, the extra farmhands walk in from the rest bed.
-- The scene never shows more farmhands than the limit.
+- The scene never shows more farmhands with a hat than the limit.
+- An outside session stands on its work item's plot as a farmhand without a hat. That farmhand is no agent, does not count against the limit and does not come from the rest bed. So the scene can show more farmhands than the limit. See Outside sessions.
 
 ### Farmhand looks
 
@@ -2438,6 +2457,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - Every farm's rest bed shows only the farmhands that are free right now. A farmhand busy on another farm is absent.
 - The rest bed grows with the farmhand limit so every farmhand fits. It wraps into more rows as the limit grows.
 - Its sign shows how many of the limit are resting: "Rest bed · 9 of 12".
+- A farmhand without a hat never rests there, and the sign does not count it. See Outside sessions.
 
 ### Lanes and walks
 
@@ -2503,12 +2523,13 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 ### Detail pane
 
-- The detail pane opens as an overlay on the right. It does not move the farm. Under 750 pixels it is a taller bottom sheet with the same four tabs. See Phone layout.
+- The detail pane opens as an overlay on the right. It does not move the farm. Under 750 pixels it is a taller bottom sheet with the same tabs. See Phone layout.
 - Clicking the background closes it. Under 750 pixels a swipe down on its handle closes it too.
 - It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, how many review threads are unresolved, Refresh and Close. Under 750 pixels Close comes first among its buttons.
 - It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a desktop notification or a tap on a push notification.
+- A work item with an outside session has one more tab for each session, after the four. The tab is there while the session's process lives. See Outside sessions.
 - Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chip for Review, and none for Judge and Fix unless Prove found something. One without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Prove, Review, Judge, `fix`, Final browser check, `push` and Summary.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
@@ -2536,7 +2557,10 @@ The pane shows:
 - **Time since the agent's last event.**
 - **Feedback box:** a text field with two actions, send and interrupt now, in the Transcript tab below the latest run. Enter sends. The page keeps an unsent text for its run until a reload. A paused or waiting run offers only send, and a finished or stopped run says that it takes no feedback. Above the field stands the feedback that no agent has read, and what becomes of it. See Agent runner.
 - When a stage has several agents, the Transcript tab shows one at a time, picked from a list of the stage's agents. The feedback box sends to that agent only.
-- A plot with the "no agent" flag offers Start work. See Commands and consent.
+- A plot with the "no agent" flag offers Start work. See Commands and consent. While an outside session is tied to the work item, the plot has no such flag and Start work is refused.
+- **An outside session's tab:** the transcript of that session, read-only, with no feedback box and no run action. A line that the host cannot read is skipped, and the tab says once that parts may be missing. See Outside sessions.
+- **Take over:** a button on an outside session's tab, behind a confirm whose text goes by the kind of the session. It shows only when the session sits in a git worktree other than the project's clone and the work item has no unfinished run. See Outside sessions.
+- The transcript of a Take over run starts with the conversation of the outside session. One line, "Taken over from an outside session", stands where the run begins.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button in the header that opens the Fix dialog. It shows on a Drafted or Ready-for-merge work item whose pull request a factory run opened, unless a run is unfinished or the work item is another person's. A waiting rework run offers Stop there, and no Un-plant, since its work item stays on its plot. See Rework.
 - **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says `Teardown waits for the first good poll of <project>`, at every width, and the button stays enabled. See Run lifecycle.
@@ -3006,7 +3030,7 @@ The phone layout is how the page shows the farm in a narrow window. It changes w
 - Each panel slides up over the farm as a bottom sheet with a backdrop: the inbox, the seed bag, the warehouse and Settings. So do the project sheet and Search.
 - **The inbox** is always a sheet. It is never pinned, and the browser keeps the pin for a wider window.
 - **The seed bag** shows its four groups as the pages of one carousel. A swipe sideways goes to the next group.
-- **The detail pane** is a taller bottom sheet with the same four tabs. Close comes first among the buttons of its header.
+- **The detail pane** is a taller bottom sheet with the same tabs. Close comes first among the buttons of its header.
 - **The Plant dialog**, which is the run settings dialog of a Plant, is a bottom sheet too. Its buttons span the full width and are at least 44 pixels high.
 - **Heights are fixed.** No sheet drags between two heights.
 - **A sheet closes** in three ways: a swipe down on its handle, a tap on the backdrop, and its Close button. This holds for every panel, the detail pane and the Plant dialog.
@@ -3470,6 +3494,168 @@ The Signboard is the view of Claude's usage and the machine's resources. It show
 
 **Unverified:** `statvfs` over the data folder and the clones, the drop of duplicates by device and the walk on Linux. Each is a gate test. See Linux.
 
+## Outside sessions
+
+An outside session is a Claude session that the dev started outside the factory and that belongs to one work item. The farm shows it, and offers one action on it: Take over.
+
+### What an outside session is
+
+- An outside session is a Claude session that the dev started outside the factory: in a terminal, in the desktop app or in VS Code.
+- It is not a run and not an agent. It has no stages, no claim and no record of the factory's.
+- The factory stores nothing about it. The farm shows only what the host sees live.
+
+### How the factory finds one
+
+- The host lists the live sessions with `claude agents --json`. The listing holds every live Claude session of the user, of every kind.
+- Each entry carries `cwd`, `kind`, `name`, `pid`, `sessionId`, `startedAt`, `status` and `waitingFor`. The `status` is `busy`, `waiting` or `idle`.
+- A call takes about 0.1 seconds with 14 sessions live. It makes no model call and costs no tokens: it answers with the network cut off. This was run on macOS with CLI 2.1.358.
+- **The session's file** is `<config>/sessions/<pid>.json`, in Claude's config folder. It adds the `entrypoint` and the start time of the process. The listing does not carry the `entrypoint`.
+- **The kind** of a session is its `entrypoint`:
+
+| `entrypoint` | Kind |
+| - | - |
+| `cli` | Terminal |
+| `claude-desktop` | Desktop app |
+| `claude-vscode` | VS Code |
+| `sdk-cli` | A `claude -p` process, as each agent of the factory is |
+
+- **The host drops its own agents** from what it lists, by process id, session id or `entrypoint`. The listing alone does not tell them apart: a `claude -p` process with its stdin open shows there as `kind: "interactive"`.
+- **The transcript** of a session is `<config>/projects/<folder>/<sessionId>.jsonl`. `<folder>` is the working folder with every character that is no letter and no digit replaced by `-`. All three kinds write there.
+- A session that has left the listing has ended. After a clean stop a session was gone from the listing one second later.
+- A new process on the session id of a session that ended shows in the listing with the same `sessionId` and a new `pid`.
+- A session that waits at the "trust this folder" prompt is not in the listing, so the farm does not show it.
+
+**Unverified:** the field names of the listing and of the session's file. They are observed with CLI 2.1.358, not documented. The line format of the transcript is internal to Claude and can change with any release.
+
+**Unverified:** the listing, the session's file and the place of the transcript on Linux. Linux is known from the documentation only. It is a live-suite case. See Linux.
+
+### Which work item it belongs to
+
+- The host ties a session to a work item by what it reads, in this order:
+  1. The working folder of the session.
+  2. The worktree and the branch of that folder, from `git -C <cwd>` or from `gitBranch` on the lines of the transcript.
+  3. The `pr-link` line of the transcript, with `prNumber`, `prRepository` and `prUrl`. The host maps it to a work item as it maps a linked pull request.
+- **A firm tie:** the session's branch or its pull request link maps to exactly one work item of a project.
+- The name of the session is only a hint. It ties nothing.
+- Only a session with a firm tie is an outside session. Every other session is shown nowhere, and the farm says nothing about it.
+
+### On the farm: the farmhand without a hat
+
+- Each outside session stands on its work item's plot as a farmhand without a hat. See Farm view.
+- That farmhand is no agent. It does not count against the farmhand limit, which stays the most agents that the factory runs at once.
+- It does not come from the rest bed, and the rest bed's count leaves it out.
+- Several outside sessions on one work item get a farmhand each.
+- A session that ends takes its farmhand away.
+- While the work item has an unfinished run, its outside sessions are still shown. The farmhand without a hat then stands beside the run's farmhand.
+
+### Flags, and Start work refused
+
+- **waiting on you:** an outside session that waits for the dev sets the "waiting on you" flag on its work item.
+- **no agent:** the "no agent" flag is absent while an outside session stands on the plot. It comes back when the last one ends.
+- Neither a waiting session nor a session that ends makes an inbox entry or a push.
+- **Start work is refused** while an outside session is tied to the work item. See Commands and consent.
+
+### The transcript in the detail pane
+
+- The detail pane of the work item has one more tab for each outside session. See Farm view.
+- The tab shows the session's transcript, read from the session's own file. It is read-only: it has no feedback box and no run action.
+- A line that the host cannot read is skipped. The tab then says once that parts may be missing.
+- The tab goes when the session's process ends. It comes back with a new process on the same session id, as for any outside session.
+
+### Take over
+
+- Take over is the one action that the farm offers on an outside session. It is a button on the session's tab of the detail pane, behind a confirm.
+- Take over does three things:
+  - It makes the tracker writes of a working run start. See Commands and consent.
+  - It stops the session. See The stop.
+  - It starts a working run in the session's worktree. The run's first agent carries the session's conversation on, at the Implement stage. See The fork and the first prompt.
+- From then on the run is a working run like any other, with every action of a run. It goes through the stages after Implement as a planted working run does, Prove included. See Pipeline.
+- There is no live attach. The factory never steers the session's own process.
+- Take over names one session. The other outside sessions of the same work item stay outside.
+- A remote caller may take over. See Remote access.
+
+### When Take over is offered
+
+- Take over is offered only when the session sits in a git worktree other than the project's clone. A run never works in the clone.
+- A session in the clone is watch only: it has its farmhand and its tab, and no Take over.
+- Take over is not offered while the work item has an unfinished run. See Run lifecycle.
+
+**Unverified:** a session in a real git worktree of a project. Every trial ran in a throwaway repository.
+
+### The confirm, by kind
+
+The confirm says what becomes of the session's window. Its text goes by the kind of the session:
+
+| Kind | What the confirm says |
+| - | - |
+| Terminal | The session ends, and unsent text in it is lost. |
+| Desktop app, VS Code | The window stays open but is no longer this work. Close it. Anything typed there starts a separate session in the run's worktree. |
+
+### The stop
+
+- The host stops the session with one SIGTERM to its process. The process id comes from the listing, matched by `sessionId` and `cwd`.
+- SIGTERM ended all three kinds in about a second: a terminal session in about 0.8 seconds with exit code 143, a desktop app session in 0.80 seconds and a VS Code session in 0.85 seconds. For a terminal session that held while idle, in the middle of a turn and in a tool call. This was run on macOS with CLI 2.1.358.
+- The stop keeps the conversation. A stop in a tool call writes no `tool_result`, so the transcript ends on the `tool_use`. A stop in the middle of a turn keeps the user's prompt and not the answer that was streaming.
+- A terminal session's window ends with it, since the process is the window.
+- A stop does not close a desktop app or a VS Code window. The desktop app shows nothing, and VS Code shows an error or a notice. Neither starts the process again by itself within 30 seconds, and neither loses the conversation.
+- The host sends no SIGKILL to an outside session. A SIGKILL left a running child command alive, with process 1 as its parent, in the worktree that the run then takes. It also left the terminal as it was, and the session's file behind.
+- A session that does not end has failed the stop. See At the farmhand limit, and when it fails.
+
+**Unverified:** a desktop app or VS Code session that is stopped in the middle of a turn or in a tool call. Each was stopped only while idle.
+
+**Unverified:** the stop of a session that waits at a permission prompt or at a question, or that has a background task, a subagent or an MCP server running.
+
+**Unverified:** whether the desktop app starts the process again by itself after more than 30 seconds, and what a closed VS Code window or a quit of the desktop app does to a live session.
+
+**Unverified:** the stop on Linux. It is a live-suite case. See Linux.
+
+### The fork and the first prompt
+
+- The run's first agent starts with `--resume <id> --fork-session`, where `<id>` is the session id of the outside session. This holds for every kind. See Agent runner for the other flags.
+- The fork gives the run its own session id and its own transcript file. The host reads the run's session id from the fork's output, not from the outside session.
+- The outside session's file stays the dev's. The fork does not change it, and no window can write to the run's transcript.
+- The fork's file is in the same folder as the outside session's, under the new id. It starts with a copy of the outside conversation, so the run's transcript shows the conversation from before Take over.
+- Nothing in the fork's file marks where the fork begins. The host places one line itself, "Taken over from an outside session", where the run begins. See Farm view.
+- **The first prompt tells the agent to continue.** A resumed agent does not pick the interrupted work up by itself: it answers only the message that it gets.
+- A command that the stop cut off is not run again. The fork holds a `tool_result` for it that says that the call was interrupted.
+- The fork was run under the factory's flags on macOS with CLI 2.1.358, on three sessions: one idle, one stopped by SIGTERM in a tool call and one stopped by SIGTERM in the middle of a turn. Each ended with the result `success` and exit code 0, recalled a word from before the stop, and had a new session id and a new file. The first file was unchanged.
+- A later process on the old session id leaves the fork alone: the first file grew, and the fork's file did not change.
+
+**Unverified:** the fork of a session from a terminal, the desktop app or VS Code. The trial forked only sessions that `claude -p` had started. A plain `--resume` carried the conversation of all three kinds on.
+
+**Unverified:** a fork while a process of the outside session is still alive.
+
+**Unverified:** a fork of a long or compacted transcript, and with a model other than Haiku.
+
+**Unverified:** the fork on Linux. It is a live-suite case. See Linux.
+
+### The adopted worktree
+
+- The run adopts the worktree that the session sits in, and works on the branch that it finds there. The host cuts no worktree for it.
+- An adopted worktree keeps its own name and its own place. It is no factory worktree. See Backend.
+- No setup runs in it: the run has no `setup` stage, and the host runs no setup script there.
+- **The factory never removes a worktree that it did not cut.** No teardown runs on an adopted worktree, unasked or by a click. It gets no Tear down action and no teardown Notice. The dev removes it.
+
+### At the farmhand limit, and when it fails
+
+- At the farmhand limit the session is stopped at once. The run's first agent then waits in the waiting line, ahead of every waiting Plant. See Run lifecycle.
+- When the stop or the fork fails, the run pauses with a Notice. See Inbox.
+
+### When the dev uses the old window again
+
+- A desktop app or VS Code window that the dev uses again starts a new process on the old session id, in the worktree that the run works in. The desktop app does so when the dev opens the session, before any prompt. VS Code does so at a prompt in its panel.
+- The factory does nothing new about it. That process is an outside session: it stands on the plot as a farmhand without a hat beside the run's farmhand, with its tab.
+- Take over is not offered on it while the run is unfinished.
+- The factory does not pause the run and does not stop that process.
+- The run's transcript stays the run's own. The detail pane reads the run's transcript file and nothing else for the run.
+
+**Unverified:** a live desktop app or VS Code window that starts its process on the old session id after the fork. In the trial a `claude -p --resume` stood in for the window.
+
+### What the farm does not do
+
+- The farm does not interrupt, pause, stop or send feedback to an outside session. A stop comes only as part of Take over.
+- See Out of scope.
+
 ## Linux
 
 ### What phase 2 claims
@@ -3762,6 +3948,25 @@ The tracker research lists four more untested items that no rule in this spec re
 | On Linux: `statvfs` over the data folder and the clones, the drop of duplicates by device, and the worktrees walk. | Signboard, Linux |
 | On Linux: `claude -p "/usage"`, and under a systemd user unit. | Signboard, Linux |
 
+### Outside sessions
+
+| Fact | Relied on in |
+| - | - |
+| The field names of `claude agents --json` and of the session's file in `<config>/sessions`. They are observed, not documented. The line format of a transcript is internal to Claude. | Outside sessions |
+| A session in a real git worktree of a project: its tie to a work item, its stop and its fork. Every trial ran in a throwaway repository. | Outside sessions |
+| A desktop app or VS Code session that is stopped in the middle of a turn or in a tool call. Each was stopped only while idle. | Outside sessions |
+| The stop of a session that waits at a permission prompt or at a question, or that has a background task, a subagent or an MCP server running. | Outside sessions |
+| Whether the desktop app starts the process again by itself after more than 30 seconds, and what a closed VS Code window or a quit of the desktop app does to a live session. | Outside sessions |
+| A fork of a session from a terminal, the desktop app or VS Code. Only sessions that `claude -p` had started were forked. | Outside sessions |
+| A fork while a process of the outside session is still alive. | Outside sessions |
+| A fork of a long or compacted transcript, and with a model other than Haiku. | Outside sessions |
+| A live desktop app or VS Code window that starts its process on the old session id after the fork. A `claude -p --resume` stood in for it. | Outside sessions |
+| On Linux: the listing, the session's file and the place of the transcript. | Outside sessions, Linux |
+| On Linux: the stop of an outside session by SIGTERM, for each kind. | Outside sessions, Linux |
+| On Linux: the fork with `--resume <id> --fork-session`. | Outside sessions, Linux |
+
+Confirmed by a trial on macOS with CLI 2.1.358, and so not marked: SIGTERM ends a terminal session cleanly while idle, in the middle of a turn and in a tool call; SIGTERM ends an idle desktop app session and an idle VS Code session; the window of either stays and starts no process by itself within 30 seconds; `--resume <id> --fork-session` under the flags of the spawn command, also after a stop in the middle of a turn or in a tool call; `claude agents --json` answers in about 0.1 seconds and makes no model call.
+
 ### Prove
 
 | Fact | Relied on in |
@@ -3778,5 +3983,6 @@ The tracker research lists four more untested items that no rule in this spec re
 - Windows support. The gate runs on macOS and Linux only. See Testing.
 - A security scan stage. v1 has no such stage and no setting for one.
 - A project whose tracker scope and repo sit on different hosts, for example Azure DevOps work items with a GitHub repo. See Projects.
+- Interrupt, pause, plain stop and feedback for an outside session. The farm offers Take over and nothing else. See Outside sessions.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Map: agents_farm v1 spec](https://github.com/kurokeita/agents_farm/issues/1), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [How the factory itself is tested](https://github.com/kurokeita/agents_farm/issues/24)
