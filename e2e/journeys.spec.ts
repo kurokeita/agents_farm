@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
 	type Farm,
 	ghCalls,
@@ -441,13 +441,8 @@ test("the Inbox button gets the focus when a pane opened from the pinned inbox c
 test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
 	page,
 }) => {
-	const access = "repo view acme/web --json nameWithOwner";
 	farm = await startFarm((at) => ({
-		gh: [
-			...ghCalls([ready]),
-			{ args: access.split(" "), stdout: "{}" },
-			{ args: unready.split(" ") },
-		],
+		gh: [...ghCalls([ready]), { args: unready.split(" ") }],
 		claude: { ...triage, asks: false, until: at("never") },
 	}));
 	await farm.addProject();
@@ -483,6 +478,119 @@ test("a work item leaves the other project on its tracker until its worktree is 
 	await expect(
 		web.getByRole("button", { name: "Plant and start work #7" }),
 	).toBeVisible();
+});
+
+test("a project's name of one long word wraps on a phone wherever it shows", async ({
+	page,
+}) => {
+	const another = { ...issue, number: 8, title: "Add a greeting" };
+	const gh = ghCalls([issue, another]);
+	farm = await startFarm(() => ({ gh, claude: triage }));
+	const name = "acmewidgets".repeat(8);
+	await farm.addProject({ name });
+	await farm.addWebProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	const fits = async (at: Locator) => {
+		await expect(at).toContainText(name);
+		for (const box of [page.locator("html"), at]) {
+			const hidden = await box.evaluate((e) => e.scrollWidth - e.clientWidth);
+			expect(hidden, `${box}`).toBe(0);
+		}
+	};
+	await page.goto(`${farm.host.base}/projects/1`);
+	await fits(page.getByRole("tab", { name }));
+	await page.getByRole("button", { name: "Edit project" }).click();
+	await page.getByRole("button", { name: "Remove project" }).click();
+	await fits(page.getByRole("dialog", { name: `Remove ${name}?` }));
+
+	await page.goto(`${farm.host.base}/projects/2`);
+	await toolbarButton(page, "Seed bag · 2").click();
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	expect(await farm.post("/1/work-items/7/triage", workSettings)).toBe(200);
+	await page.getByRole("button", { name: "Start run" }).click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await fits(bag.getByRole("alert"));
+	await bag.getByRole("button", { name: another.title }).click();
+	await fits(page.getByRole("dialog", { name: another.title }));
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeHidden();
+	await fits(page.getByRole("main").getByRole("alert"));
+
+	await toolbarButton(page, "Inbox (1)").click();
+	const inbox = page.getByRole("dialog", { name: "Inbox" });
+	await fits(inbox);
+	await inbox.getByRole("button", { name: "Open #7" }).click();
+	await fits(page.getByRole("dialog", { name: "Add a farewell" }));
+});
+
+const isUncovered = (at: Locator) =>
+	at.evaluate((e) => {
+		const { x, y, width, height } = e.getBoundingClientRect();
+		return [0.1, 0.5, 0.9].every((part) =>
+			e.contains(document.elementFromPoint(x + width / 2, y + height * part)),
+		);
+	});
+
+test("a refused save is in view on a phone, wherever the project dialog is scrolled to", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await page.getByRole("button", { name: "Edit project" }).click();
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	const template = dialog.getByLabel("Branch name template");
+	await template.focus();
+	// At the edge where the refusal is to stick.
+	await template.evaluate((e) => e.scrollIntoView({ block: "end" }));
+	await template.press("Enter");
+
+	const refusal = dialog.getByRole("alert");
+	await expect(refusal).toContainText("origin remote is not a URL");
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(template).toBeFocused();
+	expect(await isUncovered(template)).toBe(true);
+	const save = dialog.getByRole("button", { name: "Save" });
+	while (!(await save.evaluate((e) => e === document.activeElement))) {
+		await page.keyboard.press("Tab");
+		expect(await isUncovered(page.locator(":focus"))).toBe(true);
+	}
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+});
+
+test("the reason for a refused Plant is in view on a phone, at the seed", async ({
+	page,
+}) => {
+	// The label is not scripted, so the start of work fails.
+	farm = await startFarm(() => ({ gh: ghCalls([ready]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await toolbarButton(page, "Seed bag · 1").click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await page.route("**/filters/seed-bag", (route) => route.abort());
+	await bag.getByLabel("Work item id").fill("7");
+	await expect(bag.getByRole("alert")).toContainText("Saving the filter");
+	const plant = page.getByRole("button", { name: "Plant and start work #7" });
+	await plant.press("Enter");
+	await page.getByRole("button", { name: "Start run" }).press("Enter");
+
+	const refusal = bag.getByRole("alert").filter({ hasText: "Plant failed" });
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(plant).toBeInViewport({ ratio: 1 });
+	expect(await isUncovered(refusal)).toBe(true);
+	expect(await isUncovered(plant)).toBe(true);
+	const tags = bag.getByRole("combobox", { name: "Tags" });
+	await expect(tags).toBeDisabled();
+	await tags.evaluate((e) => {
+		const top = (at: Element) => at.getBoundingClientRect().top;
+		const panel = e.closest(".panel") as Element;
+		panel.scrollTop += top(e) - top(panel) - 20;
+	});
+	expect(await isUncovered(tags)).toBe(false);
 });
 
 test("the dev starts work on a ready work item and finds its draft pull request", async ({

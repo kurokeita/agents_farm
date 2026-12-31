@@ -2180,6 +2180,7 @@ The farm is the v1 view of a project.
 - Every project has its own farm. The screen shows one farm at a time.
 - A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, a Refresh button that polls the active project now, and a `+` that opens the project dialog to add a project.
 - The Refresh button is dimmed and takes no press while a poll of the project is reading, a timed one included. When the poll that it asked for fails, the top bar shows the error until the next press or the next good poll that the page sees, or until the dev opens another project. See Backend.
+- A long project name wraps wherever it shows, so it does not make the page scroll sideways, down to a window of 360 pixels.
 - A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none.
 - A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.
@@ -2335,6 +2336,7 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - A work item that stands on a plot never shows in the seed bag, whatever its local state is. Neither does one that another project holds.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
+- The error of a failed Plant or move stays in view while the panel scrolls.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
@@ -2447,6 +2449,7 @@ One dialog adds a project and edits one. It holds these fields:
 | Iteration | Azure DevOps projects |
 | Team | Azure DevOps projects with the team's current iteration |
 
+- The error of a refused save or removal, and the warning of a save whose auth check failed, stay in view while the dialog scrolls.
 - The dialog has a Remove action, only when it edits a project. While it is disabled, the reason stands below it. See Projects.
 - The browser's Back and Forward leave the open dialog alone, with the focus and what was typed. A work item that they lead to opens in the detail pane once the dialog is closed without a save. A save shows the project's farm.
 - The dev picks every path (the clone path, each instruction file, each working directory, the setup script and the teardown script) in a picker and cannot type one. The file picker starts at the clone and does not go above it. It shows hidden files and folders, but not `.git`. The picker of a working directory starts and stays in the clone too, and shows folders that are not hidden.

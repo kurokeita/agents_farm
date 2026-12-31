@@ -73,6 +73,14 @@ a {
 	transform: translateX(-50%);
 }
 
+/* A project's name can be one long word. */
+.tab,
+.banner,
+.form-error,
+.pane > small {
+	overflow-wrap: anywhere;
+}
+
 .pixel-button {
 	padding: 8px 10px;
 	font-family: var(--title-font);
@@ -112,6 +120,10 @@ a {
 
 .pixel-button.bad {
 	background: var(--warn);
+}
+
+.banner .pixel-button {
+	overflow-wrap: normal;
 }
 
 .top-bar {
@@ -333,7 +345,6 @@ textarea.pixel-input {
 	order: 1;
 	max-height: 25vh;
 	overflow-y: auto;
-	overflow-wrap: anywhere;
 }
 
 .form-warning {
@@ -485,6 +496,21 @@ textarea.pixel-input {
 .seed-bag {
 	width: min(1100px, 94vw);
 	padding: 8px;
+}
+
+/* In view wherever the panel is scrolled to. */
+.sticks {
+	position: sticky;
+	top: 0;
+	bottom: 0;
+	z-index: 1;
+	max-height: 25vh;
+	overflow-y: auto;
+}
+
+/* Keeps a focused control out from under it. */
+.panel:has(.sticks) {
+	scroll-padding-block: 25vh;
 }
 
 .warehouse {

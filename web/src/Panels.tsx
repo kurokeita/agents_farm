@@ -168,7 +168,7 @@ export function SeedBag({
 			className="seed-bag"
 			{...props}
 		>
-			<FormError error={error} />
+			<FormError error={error} sticks />
 			<FilterBar {...filtering} />
 			<div className="seed-groups">
 				{SEED_GROUPS.map(({ state, label, plant }) => {

@@ -1,5 +1,10 @@
 import type { RefObject } from "react";
 
+/** The `ref` of a message that sticks to the edge of its panel, where it can cover the focused control. */
+export const showFocus = (message: HTMLElement | null) => {
+	if (message) document.activeElement?.scrollIntoView({ block: "nearest" });
+};
+
 /** An element that goes away with the focus in it, or in a menu it opened, gives the focus to its panel. */
 export const passFocusOn = (element: HTMLElement | null) => () => {
 	if (
