@@ -987,6 +987,8 @@ button.chip {
 	margin: 2px 0 14px;
 	padding: 0 8px;
 	overflow: auto;
+	/* The list takes a scroll by the browser's own anchoring for the reader's, and leaves the end. */
+	overflow-anchor: none;
 	font-size: 17px;
 	line-height: 1.1;
 	color: #b6f08a;
