@@ -2778,8 +2778,10 @@ async fn a_teardown_skill_waits_its_turn_and_its_seed_stands_on_a_plot_until_it_
 
     assert_eq!(farm.tear_down().await.0, 200);
 
-    let poll = farm.until_teardown_is(true).await;
-    assert!(stands_on_a_plot(&poll), "{poll}");
+    // The plots are settled a moment after the teardown is in the line.
+    let waits_on_a_plot =
+        |p: &Value| p["worktrees"]["41"]["waiting"] == true && stands_on_a_plot(p);
+    let poll = poll_until(&farm.host, waits_on_a_plot).await;
     assert_eq!(item(&poll, TRIAGED).unwrap()["state"], "new");
     assert_eq!(farm.work().await.0, 409);
     assert_eq!(farm.tear_down().await.0, 409);
