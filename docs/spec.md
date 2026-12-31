@@ -21,10 +21,13 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 15. [Config file](#config-file)
 16. [Remote access](#remote-access)
 17. [Security of the page](#security-of-the-page)
-18. [Linux](#linux)
-19. [Testing](#testing)
-20. [Unverified facts](#unverified-facts)
-21. [Out of scope](#out-of-scope)
+18. [Phone layout](#phone-layout)
+19. [Installed app](#installed-app)
+20. [Push notifications](#push-notifications)
+21. [Linux](#linux)
+22. [Testing](#testing)
+23. [Unverified facts](#unverified-facts)
+24. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -61,7 +64,7 @@ agents_farm is a factory for one dev on one machine. It polls the work items of 
 - Files carry no license header, so an agent that adds a file has nothing to add and the gate has nothing to check.
 - The farmhand art is code and carries the same license.
 - v1 has no dependency license check.
-- The farm toolbar shows a Source link to the repository. See Farm view.
+- The farm toolbar shows a Source link to the repository. In a window less than 750 pixels wide the link is the Source row at the foot of the Factory group list of Settings. So the page offers the source at every width. See Farm view and Phone layout.
 - Code that the factory's agents write in this repository falls under the same license, with no extra step per run.
 
 Sources: [Existing agent orchestrators versus the must-haves](https://github.com/kurokeita/agents_farm/issues/3), [Build from scratch, adopt or fork](https://github.com/kurokeita/agents_farm/issues/5), [Repository license](https://github.com/kurokeita/agents_farm/issues/31), [Form of the final spec and how it is assembled](https://github.com/kurokeita/agents_farm/issues/30)
@@ -719,7 +722,7 @@ See Pipeline for the stage a working run starts at, and Run lifecycle for worktr
 
 ### Move to menu
 
-The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
+The detail pane has a Move to menu. It carries the three actions below, and each asks for a confirm. In a window less than 750 pixels wide a confirm is a bottom sheet that closes only by its buttons. See Phone layout. A seed's Move to menu also carries the triage tag actions, which ask for none. See Setting a triage tag.
 
 | Action | From | What the host does |
 | - | - | - |
@@ -1625,7 +1628,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A work item that reaches Done or Hidden without a merge gets no automatic teardown. It raises the same teardown Notice, a Done one after the wait above.
 - A stopped run that never merges keeps its worktree and local branch until the dev removes them.
 - **The Tear down action:** the detail pane of any work item with a factory worktree has a Tear down action, behind a confirm that names uncommitted and unpushed work. It names the commits that go with the worktree, on no branch or in a submodule, apart from those that a local branch keeps.
-- Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included.
+- Tear down asks for that confirm wherever the dev presses it, the teardown Notice's button included. In a window less than 750 pixels wide the confirm is a bottom sheet that closes only by its buttons. See Phone layout.
 - When the check for unsaved work fails, the confirm shows the error and still lets the dev tear down.
 - The dev's click takes uncommitted work along. A branch with a commit that is nowhere else still stays.
 - Tear down is disabled while the work item has an unfinished run. The dev stops the run first.
@@ -1791,6 +1794,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 
 - Desktop notifications use the browser's Notification API.
 - Every new entry of any kind notifies, unless the page has the keyboard focus. So one also arrives while the tab shows on a second monitor, or behind another app.
+- A browser that is subscribed to push raises no desktop notification. The push shows in its place, also while the page has the focus, so each entry shows once. The rules of this section hold for a browser that is not subscribed. See Push notifications.
 - Nothing arrives when the tab is closed.
 - A click on a notification focuses the tab and opens the entry's work item on the Inbox tab of its detail pane, or the inbox for an auth-failed or poll-failed Notice.
 - One on/off switch sits in the inbox panel header. It is on by default, and the browser remembers when the dev turns it off.
@@ -1806,6 +1810,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - A click also closes an open project dialog. When the dialog holds unsaved changes, a warning over it says that they will be lost. Leave closes the dialog and opens what the notification points to. Cancel and Escape close only the warning, and the dialog keeps what was typed. A field changed back to its saved value is not a change. While the warning shows, a click on another notification replaces the first.
 - While a save is on its way, the warning shows with Leave disabled. Once the save succeeds nothing can be lost, so the click goes on by itself, also when the auth check failed. When the save fails, the dev chooses.
 - With no project left, a click only focuses the tab, and the add-project dialog stays as it is.
+- A tap on a push notification follows the same rules as a click. See Push notifications.
 
 Checked against the documentation on 2026-12-25:
 
@@ -1816,7 +1821,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Backend
 
-The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, and reads the state of its `tailscaled` while remote access is on. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
+The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, reads the state of its `tailscaled` while remote access is on, and sends a push notification for each new inbox entry. See Push notifications. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
 
 ### Factory data folder
 
@@ -1858,13 +1863,14 @@ The SQLite file holds:
 - For remote access: whether the switch is on, the remote names, and the salted hash of the password. See Remote access.
 - The trusted devices: for each one the hash of its token, its label, when it was let in and when it was last seen.
 - The count of wrong tries of the password, and the lock.
+- For push: the VAPID key pair, and one subscription per push endpoint, with the endpoint, the `p256dh` key and the `auth` secret that the browser gave, the device's name and the time it subscribed. See Push notifications.
 
 The SQLite file never holds:
 
 - Local state. The host derives it again on every poll.
 - Tracker facts. They live in memory, and the host fetches them again at startup.
 - Stream log content.
-- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill. Of the password and of a trusted device's token it stores only a hash.
+- Any secret, or a path to one. For browser checks the factory stores only the name of the browser skill. Of the password and of a trusted device's token it stores only a hash. The one exception is push: the VAPID key pair, which the factory made itself, and the keys of each subscription.
 
 A finished run stays in the SQLite file, listed with its stages and results, until its project is removed.
 
@@ -1898,6 +1904,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 
 - One server-sent event stream carries farm updates, token-level transcript events and inbox entries to the frontend.
 - Every connect starts with a full snapshot of the farm and the inbox, then live events.
+- The first snapshot of every stream carries the build version of the factory. See Installed app for what the page does with it.
 - The backend keeps no event history and replays no missed event.
 - The backend sends a heartbeat on the stream every 15 seconds. See Frontend stack for how the frontend uses it.
 - Every event carries data, `{}` when it has nothing to say, because a browser drops an event without data.
@@ -2116,6 +2123,7 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - In a debug build, `rust-embed` reads the files from disk instead of embedding them.
 - The build never inlines an asset as a `data:` address: Vite's `assetsInlineLimit` is 0.
 - The login page and the 403 page are built files with no inline script and no inline style. See Security of the page.
+- The build draws the icon files of the installed app and the favicon from the farmhand art, and the binary embeds them. The service worker is one built file. See Installed app.
 - The backend serves the embedded files. See Backend.
 
 ### Development setup
@@ -2137,6 +2145,8 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 - The frontend runs a watchdog: it opens a fresh stream on a stream error, or after 30 seconds without any event or heartbeat.
 - The watchdog runs in development and in release alike.
 - The reason for the watchdog: `EventSource` does not reconnect by itself through the Vite proxy after a backend restart.
+- While the stream is down the farm stays visible, is marked as out of date, and every action is disabled. After 60 seconds without the stream the page shows a full-screen notice with the reason and a Retry button. The page also retries by itself when the device is online again and when the app returns to the foreground. This holds on a phone and at the desk alike. See Installed app.
+- A snapshot whose build version differs from the page's own reloads the page, or shows the bar "New version, reload" while a text is unsent. See Installed app.
 - A 401 from any API call or from the stream shows the login page in place of the farm. The installed app shows it full screen. See Remote access.
 - **Unverified:** that the watchdog recovers the stream through the Vite proxy in both failure modes: a stream left open forever, and a stream closed for good by the proxy's 502 response. Nothing was run in a browser.
 
@@ -2184,7 +2194,8 @@ The frontend is a TypeScript and React application, built with Vite and embedded
 ### Browser targets
 
 - The targets are current stable Firefox and current stable Chromium.
-- Safari is not tested.
+- Phase 2 adds one trial on a phone, and no target: Chrome 159 on an iPhone with iOS 27.3.1, and the installed app there, which reports itself as Safari 27.3.1. See Phone layout and Installed app.
+- Safari is not tested, on a Mac or as the browser that installs on iOS. No Android browser is tested.
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Frontend stack, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/14#issuecomment-7828194401), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12)
 
@@ -2195,18 +2206,19 @@ The farm is the v1 view of a project.
 ### Screen layout
 
 - Every project has its own farm. The screen shows one farm at a time.
+- The rules of this section describe a window of 750 pixels or wider. In a narrower window the top bar is one row with a project sheet, the toolbar is a dock, and every panel is a bottom sheet. See Phone layout.
 - A fixed top bar holds one tab per project, a gear that opens the project dialog for the active project, a Refresh button that polls the active project now, and a `+` that opens the project dialog to add a project.
 - The Refresh button is dimmed and takes no press while a poll of the project is reading, a timed one included. When the poll that it asked for fails, the top bar shows the error until the next press or the next good poll that the page sees, or until the dev opens another project. See Backend.
-- A long project name wraps wherever it shows, so it does not make the page scroll sideways, down to a window of 360 pixels.
-- A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none.
-- A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands.
+- A long project name wraps wherever it shows, so it does not make the page scroll sideways. Under 750 pixels the name sits in the project sheet, which holds down to a window of 360 pixels.
+- A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none. Under 750 pixels each row of the project sheet shows the same count.
+- A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands. Under 750 pixels it is the dock, with each button an icon over its label and its count.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.
 - A Pin button in the inbox panel header puts the panel beside the farm, and then reads Unpin. The farm moves right by the panel's width and stays usable. A pinned inbox stays open until the dev unpins or closes it, also while another panel or the detail pane is open. The Inbox button closes a pinned inbox and opens it again. Closing it, there or in the panel, keeps the pin. The browser remembers the pin but not that the inbox was closed, so a reload opens a pinned inbox.
-- In a window less than 720 pixels wide the inbox behaves as if it were not pinned, so the farm keeps the whole width. The browser keeps the pin, and a wider window shows the inbox beside the farm again, unless the dev had closed it while it was beside the farm.
-- The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public.
+- In a window less than 720 pixels wide the inbox behaves as if it were not pinned, so the farm keeps the whole width. The browser keeps the pin, and a wider window shows the inbox beside the farm again, unless the dev had closed it while it was beside the farm. Under 750 pixels the inbox is a bottom sheet and is never pinned, so this rule has nothing left to do there.
+- The toolbar shows a small Source link to the product's repository, beside the Inbox button. It covers the source offer of AGPL section 13 from the day the repository goes public. Under 750 pixels the dock does not show it, and the link is the Source row at the foot of the Factory group list of Settings.
 - The scene sits between the top bar and the toolbar. It scrolls vertically under them.
 - The scene never scrolls by itself to follow a walk.
-- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. See Inbox.
+- A project's tab carries a mark while that project has an auth-failed or poll-failed Notice. Under 750 pixels its row of the project sheet carries the mark. See Inbox.
 - A project whose poll fails has its data marked as stale on its farm. See Backend for the stale mark, after startup too.
 - The stale mark is a status banner on the farm: "Tracker data is stale: the last poll failed.", or "Waiting for the first poll…" before the first poll returns.
 - The open project and the open work item are in the URL.
@@ -2214,14 +2226,14 @@ The farm is the v1 view of a project.
 
 ### The scene
 
-- The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack.
+- The look is hand-styled pixel art, drawn in code on a canvas. There are no image files and no asset pack. The one exception is the icon files that the build draws from the farmhand art. See Installed app.
 - The look follows variant N, Farm scene, of the `prototype/board-layout-plots` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
 - The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
 - Three fish circle in the pond, under the lily pads. Every nine seconds one of them, in turn, leaps out and leaves ripples. They carry no meaning. With reduced motion they stay still in the water.
 - The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
-- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways.
+- The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways. Under 750 pixels the scene keeps that readable size and the dev pans it: it is not scaled to the width, and no list of plots takes its place.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
 - The field has four plots to a row and grows downward.
 - Plots are not grouped by local state.
@@ -2311,12 +2323,12 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 - **Hat colors:** a palette of eight colors. Some hats keep a fixed color, such as the straw hat and the pumpkin. The rest take the farmhand's color.
 - **Extras, 4:** nothing, neckerchief, satchel, daisy pin.
-- **Hats, 62,** bare head included:
+- A farmhand of a run always wears a hat, so a farmhand without a hat is always an outside session. See Outside sessions.
+- **Hats, 61:**
   - Everyday: straw hat, kerchief, knit cap, bucket hat, ball cap, cowboy hat, sun hat, beret, hard hat, top hat, bowler, rain hat, feather hat, sailor hat, fez, sombrero, cone hat, tricorn, ushanka, nightcap, graduation cap.
   - Farm and garden: daisy, sprout, eggshell, leaf, mushroom, acorn cap, pumpkin, apple, strawberry, carrot, corn cob, sunflower, tulip, clover, cherries, nest, lily pad, wheat wreath, flower crown, flower pot.
   - Playful: party hat, crown, tiara, halo, propeller cap, umbrella hat, cloud, fried egg, cupcake, cheese, teacup, cooking pot, horned helmet.
   - Bands and ears: headband, bow, feather band, earmuffs, bunny ears, antlers, boppers.
-  - Bare head.
 
 ### Rest bed
 
@@ -2348,12 +2360,12 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 ### Seed bag
 
-- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed.
+- The seed bag is a panel that pops up over the farm. It opens from the Seed bag toolbar button and from the shed. Under 750 pixels it is a bottom sheet, with its groups as the pages of one carousel. See Phone layout.
 - It has four groups: New, Needs-info, Ready-for-human and Ready-for-agent. Each work item in it is a seed.
 - A work item that stands on a plot never shows in the seed bag, whatever its local state is. Neither does one that another project holds.
 - Each seed has a Plant button. See Commands and consent for what Plant does in each group.
 - At the farmhand limit the run settings dialog says the run will wait.
-- The error of a failed Plant or move stays in view while the panel scrolls.
+- The error of a failed Plant or move stays in view while the panel scrolls. The reason for a refused Plant sticks to the top of the seed bag, at every width.
 - A seed planted at the farmhand limit stays in the seed bag, marked as waiting for a farmhand. An Un-plant button takes the place of its other buttons there, and the detail pane has one too. It gets no plot until a farmhand fetches it.
 
 ### Warehouse
@@ -2388,12 +2400,12 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 
 ### Detail pane
 
-- The detail pane opens as an overlay on the right. It does not move the farm.
-- Clicking the background closes it.
+- The detail pane opens as an overlay on the right. It does not move the farm. Under 750 pixels it is a taller bottom sheet with the same four tabs. See Phone layout.
+- Clicking the background closes it. Under 750 pixels a swipe down on its handle closes it too.
 - It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
-- The header holds the title, the state, how many review threads are unresolved, Refresh and Close.
-- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a notification.
+- The header holds the title, the state, how many review threads are unresolved, Refresh and Close. Under 750 pixels Close comes first among its buttons.
+- It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a desktop notification or a tap on a push notification.
 - Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chips for Review, Judge and Fix, and one without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Review, Judge, `fix`, Final browser check, `push` and Summary.
 - For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
@@ -2424,7 +2436,7 @@ The pane shows:
 - A plot with the "no agent" flag offers Start work. See Commands and consent.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button in the header that opens the Fix dialog. It shows on a Drafted or Ready-for-merge work item whose pull request a factory run opened, unless a run is unfinished or the work item is another person's. A waiting rework run offers Stop there, and no Un-plant, since its work item stays on its plot. See Rework.
-- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says so and names the project, and the button stays enabled. See Run lifecycle.
+- **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says `Teardown waits for the first good poll of <project>`, at every width, and the button stays enabled. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
 - **Clip:** the Transcript tab plays the clip of a run from its run files, above the transcript of its Final browser check, with the browser's own controls. It never starts by itself.
@@ -2888,6 +2900,212 @@ frame-ancestors 'none'
 
 **Unverified:** the policy in Safari and in the installed app on a phone.
 
+## Phone layout
+
+The phone layout is how the page shows the farm in a narrow window. It changes where things sit and how they open. It changes no rule of the factory.
+
+### Where it applies
+
+- The phone layout applies in a window less than 750 pixels wide. From 750 pixels up the page has the layout of Farm view.
+- 750 pixels is a width of phase 2, beside the 360, 720 and 1080 pixels of v1.
+- Only the width decides. A narrow window at the desk gets the phone layout, and a wide remote window gets the layout of Farm view. What a remote caller may do is a rule apart. See Remote access.
+- The trial of the layout ran on an iPhone in Chrome, over plain HTTP on the local network. The sheets, the swipe down that closes one, the project sheet, the confirm sheets of Tear down and Publish, the Plant dialog and the Threads tab held up under a thumb.
+
+**Unverified:** the layout in Safari on iOS, where the browser's bottom bar meets the dock, and on any Android phone.
+
+**Unverified:** the layout in the installed app, which has no browser bars, and through the Service, with its HTTPS and its slow first request.
+
+### The farm
+
+- The farm stays the home screen. There is no list of plots.
+- The scene keeps its readable size. It is not scaled to the width, and the dev pans it.
+
+### Header and the project sheet
+
+- The header is one row: the project, Refresh, the Signboard button and the search button. See Signboard, and Keyboard and Search.
+- The header has no project tabs, no gear and no `+`.
+- **The project** shows the name of the project on screen. A tap opens the project sheet, a bottom sheet that lists the projects. It is not the system's own select.
+- Each row of the project sheet is at least 44 pixels high. It shows the project's name, its count of working farmhands and its mark for an auth-failed or poll-failed Notice. A tap on a row switches to that project.
+- A long project name sits in the project sheet, so it never makes the page scroll sideways, down to a window of 360 pixels.
+
+**Unverified:** that the project, Refresh, the Signboard button and the search button fit in one row at 360 pixels.
+
+### The dock
+
+- The toolbar is a dock across the bottom edge. It holds the four buttons of the toolbar: Inbox, Seed bag, Warehouse and Farmhands.
+- Each button is an icon over its label and its count.
+- The Farmhands button opens Settings. See Settings.
+- The dock shows no Source link. The link is the Source row at the foot of the Factory group list of Settings, so the source offer of the License section holds at every width.
+
+**Unverified:** the dock under a thumb. The dev named no fault in the trial and was not asked about it.
+
+### Bottom sheets
+
+- Each panel slides up over the farm as a bottom sheet with a backdrop: the inbox, the seed bag, the warehouse and Settings. So do the project sheet and Search.
+- **The inbox** is always a sheet. It is never pinned, and the browser keeps the pin for a wider window.
+- **The seed bag** shows its four groups as the pages of one carousel. A swipe sideways goes to the next group.
+- **The detail pane** is a taller bottom sheet with the same four tabs. Close comes first among the buttons of its header.
+- **The Plant dialog**, which is the run settings dialog of a Plant, is a bottom sheet too. Its buttons span the full width and are at least 44 pixels high.
+- **Heights are fixed.** No sheet drags between two heights.
+- **A sheet closes** in three ways: a swipe down on its handle, a tap on the backdrop, and its Close button. This holds for every panel, the detail pane and the Plant dialog.
+
+### Confirms
+
+- A confirm is a bottom sheet with its buttons across the full width, each at least 44 pixels high.
+- A confirm closes only by its buttons. A swipe down and a tap on the backdrop do nothing, so a stray swipe never answers one.
+- The phone adds no confirm and drops none. Stop has no confirm, as at the desk.
+
+**Unverified:** that a confirm ignores the swipe. No confirm was swiped in the trial.
+
+### What the phone leaves out
+
+- Under 750 pixels the page offers no Add project and no setting of a project, with no notice in their place. Settings shows its Factory group only. See Settings.
+- No other input changes: every action on a work item, every inbox answer and every filter works as at the desk.
+- No tooltip names a key. See Keyboard and Search.
+
+### Rules that hold at every width
+
+- The reason for a refused Plant sticks to the top of the seed bag while the list scrolls.
+- While an unasked teardown waits for the first good poll of another project, the detail pane says `Teardown waits for the first good poll of <project>`.
+- The 720 pixel rule of the pinned inbox stays as v1 has it. A window that narrow has the inbox as a sheet.
+
+**Unverified:** the refused Plant that sticks in view on a phone. The dev named no fault in the trial and was not asked about it.
+
+## Installed app
+
+The installed app is the page installed as a PWA on a phone or a desktop. It is the same page under the same address, with the same rules. Under a remote name it needs a trusted device, as a browser tab does. See Remote access.
+
+### What install needs
+
+- **HTTPS, or the desk.** A browser installs the page, runs its service worker and takes a push subscription only over HTTPS or under `localhost`. A remote name is HTTPS behind the certificate of the Service. A plain `http://` address of the tailnet never qualifies.
+- **The manifest** names the app, its icons of 192 and 512 pixels, its start address and its standalone display. The factory serves it.
+- **The service worker** is one built file that the factory serves from its own origin. The manifest and the worker fit the script policy. See Security of the page.
+- **On iOS** the dev installs from the Share menu of the browser. **On Android** the dev installs from the menu of Chrome.
+- A browser that registers no service worker shows the page as a tab does in v1, with no installed app and no push.
+- Confirmed on an iPhone with iOS 27.3.1 and Chrome 159, with a stand-in page behind the Service: the page installed, opened standalone and ran its service worker behind the `ts.net` certificate. The installed app reports itself as Safari 27.3.1.
+
+**Unverified:** Android: that Chrome installs a site that only the tailnet reaches as an app and not as a shortcut, and that an Android browser takes the `ts.net` certificate with no warning.
+
+**Unverified:** Safari on iOS as the browser that installs, and with it the `apple-touch-icon` link. Chrome on iOS took the icon from the manifest and never asked for that file. The link stays in the page.
+
+### Name and frame
+
+- The app is named `Agents Farm`, as its full name and as its short name. A tab title prefix that the dev sets does not change it.
+- It opens standalone, with no browser bar, and follows the rotation of the phone.
+- It starts at the farm of the project that was open last, as the page does.
+
+### Icon and favicon
+
+- The app icon and the favicon both show a duckling farmhand with a hat. The page has a favicon at the desk too.
+- The duckling stands in its idle pose, first frame, facing front, with no extra.
+- **A pick** is a hat and, for a hat that takes the farmhand's color, one of the eight hat colors. A pick runs over the 61 hats. See Farm view.
+- **The app icon** is scaled by whole pixels with no smoothing. It sits on the farm's grass green, with enough margin that a round mask cuts no hat.
+- **The favicon** has a transparent ground. It is the farmhand at its own size in a file of 18 pixels, which the browser smooths down to 16.
+- **The build draws every pick** as icon files from the page's own artwork and embeds them in the binary. The factory serves the file that a pick names and draws nothing itself. An unknown pick gets the straw hat.
+- The dark icon style of iOS puts black in place of the grass green. The factory has no second icon for it.
+
+### The pick
+
+- **The app's pick** is made once, on the first load of the page in a browser. A cookie holds it, and that browser keeps it.
+- The address of the manifest and the iOS touch icon always carry the app's pick, and the manifest names its icons with it. So every icon size of one install wears the same hat, and the installed app keeps it on every later launch and on every later fetch of the manifest.
+- Installing again from the same browser gives the same hat. Only clearing the site's data, or installing from another browser or another phone, makes a new pick.
+- **The favicon's pick** is its own. The page makes a new one on every load.
+- Confirmed on an iPhone with iOS 27.3.1 and Chrome 159: the phone asked for the manifest with the pick in its address, the icon on the home screen wore the pick's hat, and the installed app sent the same cookie on its first request, since iOS copies the cookie at the install. The favicon of 18 pixels read well in a tab in Edge 159 and Firefox 163 on a Mac.
+
+**Unverified:** that the hat stays after the system fetches the manifest again. iOS fetched it once in the trial.
+
+**Unverified:** the icon behind a round mask, and under the tinted icon style of iOS.
+
+**Unverified:** the favicon at 16 pixels on a screen that is not dense.
+
+### When the factory cannot be reached
+
+- The service worker caches only the shell of the page: its HTML, scripts, styles and icons. It never caches an answer of `/api`.
+- Nothing works offline. The app never shows a farm from an earlier visit.
+- **At the start:** when the factory cannot be reached, the page shows a full-screen notice in place of the farm. It names the reason that the page can tell, "No network" or "The factory does not answer", and has a Retry button.
+- The page also retries by itself when the device is online again and when the app returns to the foreground.
+- The service worker treats an answer that is not OK as no answer, and serves the cached shell. With the factory down and its `tailscaled` up, the Service answers 502 at once. A timeout comes only when the `tailscaled` is down too.
+- A 401 is not this notice. It shows the login page. See Frontend stack.
+- This holds at the desk and under a remote name, in a tab and in the installed app.
+- Confirmed on an iPhone with iOS 27.3.1, in the installed app: both notices showed, with the app open and on a cold start, the shell came from the cache, and Retry brought the page back once the server answered.
+
+**Unverified:** how long a cold start from the cached shell takes with the factory down.
+
+**Unverified:** what an iOS installed app shows when the host cannot be reached and nothing is cached, and how a `ts.net` name fails with Tailscale off.
+
+### When the event stream drops
+
+- While the event stream is down and a farm is on screen, the farm stays visible with a mark that says that it is out of date, and every action is disabled. The mark is apart from the stale mark of a failed poll.
+- When the stream returns, its snapshot replaces the farm, and the mark and the block go.
+- After 60 seconds without the stream, the page shows the full-screen notice of the section above.
+- See Frontend stack for the watchdog that opens a fresh stream.
+
+**Unverified:** the farm that is marked as out of date with its disabled actions, the notice after 60 seconds, and the retry on a return to the foreground. They were decided and not tried.
+
+### A new version of the page
+
+- The first snapshot of every stream carries the build version of the factory. See Backend.
+- When it differs from the version that the page was built with, the page reloads by itself at once.
+- **Unsent text holds the reload back:** a text in a feedback box, or an edit of a Proposed reply. The page then shows a bar, "New version, reload", and waits for the dev.
+- The new service worker takes over on that reload. The dev never has a waiting worker to deal with.
+
+**Unverified:** that a new version of the page reaches the installed app.
+
+## Push notifications
+
+A push notification tells a subscribed device of a new inbox entry, also with the app closed. See [ADR 0006](adr/0006-standard-web-push-with-a-payload-of-kind-and-ref.md).
+
+### How a push is sent
+
+- Push is standard Web Push. It needs no Firebase project, no Apple Developer membership and no native app.
+- The factory makes one VAPID key pair at its first start and keeps it. A new key pair would break every subscription.
+- For each push the factory sends one POST to the endpoint that the device's browser gave. The body is encrypted for that device as `aes128gcm` and stays under 4 KB. The request carries a `TTL` header and a VAPID token that is good for 24 hours at most.
+- **The VAPID contact** is the address of this repository on GitHub. No email address is in the binary or in a setting.
+- The factory only makes outbound requests, to the push service that the browser chose, such as `fcm.googleapis.com` for Chrome and `*.push.apple.com` for iOS. No push service calls the factory, so push needs no address that the internet can reach.
+- The push service cannot read a push.
+- The phone gets a push over its own link to Apple or Google, not over the tailnet. So a push arrives with the tailnet off.
+- **An answer of 404 or 410** deletes that subscription. Any other failure is logged, and the other devices still get theirs. The factory does not send that push again.
+
+**Unverified:** push against this factory. Nothing was sent from it. Push to an iPhone with the app closed, and a tap that lands on the work item, were seen only in an earlier factory of the dev with the same design.
+
+**Unverified:** delivery on Android.
+
+**Unverified:** that no push service needs to reach the server that sends. It follows from the protocol.
+
+### What pushes
+
+- Every new inbox entry pushes, of every kind: a Question, a Notice and a Proposed reply. There is no switch per kind.
+- An entry that changes in place does not push again, as with a desktop notification.
+- A push is not taken back when its entry closes.
+
+### What a push carries
+
+- Of an entry's content, a push carries only its kind and the ref of its work item. It never carries a title, a body or a project name.
+- The service worker builds the text from those two, for example "Question waiting" and "#123".
+- A Notice with no work item carries its kind alone.
+- The `tag` of the notification is the entry's id, as for a desktop notification.
+- A push has no badge count and no sound of its own.
+- **Every push shows a notification.** The service worker never asks the factory for anything before it shows one, since iOS takes the permission away from an app whose push shows nothing, and the phone can be off the tailnet.
+
+### Subscribed devices
+
+- Any installed app may subscribe, on a phone or at the desk. A browser tab may not.
+- **The button:** Settings has an "Enable notifications" button in the installed app. A press asks for the permission of the system and subscribes the device. It is the only way to subscribe, and nothing asks for that permission by itself. The same button turns push off for that device.
+- On iOS, push works only in the installed app.
+- **A subscription** is a record of its own, one per push endpoint: the endpoint, the two keys that the browser gave, the device's name and the time. Subscribing again from the same browser updates it.
+- **The list:** Settings lists every subscribed device, with a name from its browser and system, such as "Safari on iPhone", and the time it subscribed. A device is not renamed.
+- **Remove:** each device has a Remove. See Remote access for who may press it.
+- The subscribed devices are a list apart from the trusted devices. Removing a trusted device does not end its pushes.
+
+### Push beside desktop notifications
+
+- A push always shows, also with the app on screen and in focus.
+- On a subscribed browser the page raises no desktop notification, so each entry shows once. A browser that is not subscribed keeps the rules of Desktop notifications. See Inbox.
+- **A tap** does what a click on a desktop notification does: it opens the entry's work item on the Inbox tab of its detail pane, or the inbox for a Notice with no work item.
+- When the factory cannot be reached, the installed app shows its full-screen notice first. See Installed app.
+
+**Unverified:** what a tap does on iOS with the tailnet off.
+
 ## Linux
 
 ### What phase 2 claims
@@ -3110,6 +3328,39 @@ The tracker research lists four more untested items that no rule in this spec re
 | The installed app on iOS sends `Sec-Fetch-Site` on every call. | Security of the page |
 | The script policy in a browser, and that the styles of React and of the transcript list pass `style-src 'self'`. | Security of the page |
 | The script policy in Safari and in the installed app on a phone. | Security of the page |
+
+### Phone layout
+
+| Fact | Relied on in |
+| - | - |
+| The phone layout in Safari on iOS, where the browser's bottom bar meets the dock, and on any Android phone. | Phone layout |
+| The phone layout in the installed app, which has no browser bars, and through the Service, with its HTTPS and its slow first request. | Phone layout |
+| The project, Refresh, the Signboard button and the search button fit in one row of the header at 360 pixels. | Phone layout |
+| The dock under a thumb, and the refused Plant that sticks in view on a phone. The dev named no fault and was not asked about either. | Phone layout |
+| A confirm ignores the swipe down. No confirm was swiped in the trial. | Phone layout |
+
+### Installed app
+
+| Fact | Relied on in |
+| - | - |
+| Android: Chrome installs a site that only the tailnet reaches as an app and not as a shortcut, and an Android browser takes the `ts.net` certificate with no warning. | Installed app |
+| Safari on iOS as the browser that installs, and with it the `apple-touch-icon` link. | Installed app |
+| The hat stays after the system fetches the manifest again. iOS fetched it once in the trial. | Installed app |
+| The icon behind a round mask, and under the tinted icon style of iOS. | Installed app |
+| The favicon at 16 pixels on a screen that is not dense. | Installed app |
+| How long a cold start from the cached shell takes with the factory down. | Installed app |
+| What an iOS installed app shows when the host cannot be reached and nothing is cached, and how a `ts.net` name fails with Tailscale off. | Installed app |
+| The farm that is marked as out of date with its disabled actions while the stream is down, the notice after 60 seconds, and the retry on a return to the foreground. | Installed app, Frontend stack |
+| A new version of the page reaches the installed app. | Installed app |
+
+### Push notifications
+
+| Fact | Relied on in |
+| - | - |
+| Push against this factory. It was seen only in an earlier factory of the dev with the same design, on an iPhone. | Push notifications |
+| Delivery of a push on Android. | Push notifications |
+| No push service needs to reach the server that sends. | Push notifications |
+| What a tap on a push notification does on iOS with the tailnet off. | Push notifications |
 
 ## Out of scope
 
