@@ -232,7 +232,8 @@ createServer((request, response) => {
 	if (url.pathname === "/") {
 		const mine = cookie ?? randomPick();
 		const variant = url.searchParams.get("fav") in FAVICONS ? url.searchParams.get("fav") : "pad";
-		return send("text/html", page(mine, url.searchParams.get("hat") ?? randomPick(), variant), {
+		const hat = url.searchParams.get("hat") ?? "";
+		return send("text/html", page(mine, /^\d+-\d$/.test(hat) ? hat : randomPick(), variant), {
 			"set-cookie": `pick=${mine}; Max-Age=31536000; Path=/; SameSite=Lax`,
 		});
 	}
