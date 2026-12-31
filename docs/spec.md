@@ -26,10 +26,11 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 20. [Push notifications](#push-notifications)
 21. [Keyboard and Search](#keyboard-and-search)
 22. [Settings](#settings)
-23. [Linux](#linux)
-24. [Testing](#testing)
-25. [Unverified facts](#unverified-facts)
-26. [Out of scope](#out-of-scope)
+23. [Signboard](#signboard)
+24. [Linux](#linux)
+25. [Testing](#testing)
+26. [Unverified facts](#unverified-facts)
+27. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -1850,6 +1851,7 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - The new version Notice, the config file Notice and the Notice "Remote access is down" belong to no project and to no work item. The factory has at most one of each at a time. See Daemon mode, Config file and Remote access.
 - The Notice "Remote access is down" is not raised during setup. See Remote access.
 - A crash of the factory raises no Notice of its own. The restart Notice on each run that it interrupted is the only one, and a crash with no run in flight raises none.
+- A high gauge of the Signboard raises no Notice, and so no push. Its warning is its color alone. See Signboard.
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
 - An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
@@ -1918,7 +1920,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Backend
 
-The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, reads the state of its `tailscaled` while remote access is on, and sends a push notification for each new inbox entry. See Push notifications. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
+The backend is one Rust process, the host. It keeps durable state in one SQLite file, keeps run files beside it, pushes events to the frontend over one server-sent event stream, takes commands as HTTP POST requests, and polls every project on a timer. In phase 2 it also takes the login of a remote caller, keeps the trusted devices, reads the state of its `tailscaled` while remote access is on, sends a push notification for each new inbox entry, and reads Claude's usage and the machine's resources on a timer. See Push notifications and Signboard. See Remote access for which requests it answers, and Security of the page for how it keeps the pages of other sites out.
 
 ### Factory data folder
 
@@ -2162,7 +2164,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - What a setup or teardown script printed is not a transcript, so its `agent-<agent id>.output.log` stays.
 - Where the transcript was, the detail pane shows "transcript deleted". Stream logs removed by hand from the data folder show the same text.
 - The factory leaves the Claude CLI's own session store alone. A deleted transcript may still exist there until the CLI prunes it.
-- There is no factory-wide disk usage view in v1.
+- The factory shows no size of the transcripts apart from that confirmation. The Signboard shows how full the disk is and the size of the worktrees. See Signboard.
 
 **Unverified:** a size of 10 to 100 MB of stream logs per run is an estimate from local Claude session file sizes, not from a real factory run.
 
@@ -2305,6 +2307,7 @@ The farm is the v1 view of a project.
 - Every project has its own farm. The screen shows one farm at a time.
 - The rules of this section describe a window of 750 pixels or wider. In a narrower window the top bar is one row with a project sheet, the toolbar is a dock, and every panel is a bottom sheet. See Phone layout.
 - A fixed top bar holds one tab per project, a gear that opens Settings on its This project group, a Refresh button that polls the active project now, and a `+` that opens the Add project dialog. The `+` shows at the desk only. See Settings, Projects and Remote access.
+- Under 750 pixels the header also holds the Signboard button, after Refresh. At 750 pixels and wider the Signboard is a signboard in the scene instead. See Signboard.
 - The Refresh button is dimmed and takes no press while a poll of the project is reading, a timed one included. When the poll that it asked for fails, the top bar shows the error until the next press or the next good poll that the page sees, or until the dev opens another project. See Backend.
 - A long project name wraps wherever it shows, so it does not make the page scroll sideways. Under 750 pixels the name sits in the project sheet, which holds down to a window of 360 pixels.
 - A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none. Under 750 pixels each row of the project sheet shows the same count.
@@ -2334,6 +2337,7 @@ The farm is the v1 view of a project.
 - The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
 - The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways. Under 750 pixels the scene keeps that readable size and the dev pans it: it is not scaled to the width, and no list of plots takes its place.
 - Clicking the barn opens the warehouse. Clicking the shed opens the seed bag.
+- At 750 pixels and wider a signboard on a pole stands beside the barn, in the gap before the fence of the plots. It shows the five gauges of the Signboard, and clicking it opens the details. Under 750 pixels the scene has no signboard. See Signboard.
 - The field has four plots to a row and grows downward.
 - Plots are not grouped by local state.
 - Opening a farm or switching to it shows its current state at once, with each working farmhand already at its plot. Nothing is replayed.
@@ -3329,6 +3333,143 @@ The values of the Factory group are one set for the whole factory and belong to 
 
 **Unverified:** Settings on a real phone, and that every desk only field is hidden for a remote caller. Neither was tried by hand.
 
+## Signboard
+
+The Signboard is the view of Claude's usage and the machine's resources. It shows five gauges at a glance and the details on demand. It only shows: it warns by color alone and refuses nothing.
+
+### The gauges
+
+- The Signboard has five gauges: 5 h, 7 d, CPU, RAM and Disk.
+- **5 h and 7 d** are Claude's usage: the share used of the 5-hour session and of the 7-day window.
+- **CPU, RAM and Disk** are the whole machine's, not the factory's share of it.
+- Each gauge is a label, a bar and the share used, as a percent.
+- **Usage unknown:** when the host has no usage reading, the 5 h and 7 d gauges show a hatched bar and "?". The three gauges of the machine go on.
+- The Signboard is one for the factory. It shows the same on every project's farm.
+- A remote caller sees the Signboard as the desk does. It shows no path of the machine. See Remote access.
+
+### The signboard and the header button
+
+- **At 750 pixels and wider** the five gauges stand on a signboard on a pole, on the farm beside the barn, in the gap before the fence of the plots. The signboard is part of the scene and scrolls with it. See Farm view.
+- A click on the signboard opens the details.
+- **Under 750 pixels** the scene has no signboard. The Signboard button stands in the header, after Refresh. It shows the worst of the five values, in that value's color. See Phone layout.
+- A tap on the Signboard button drops the five gauges over the top of the farm, in two columns. A second tap folds them. They start folded.
+- A tap on the dropped gauges opens the details.
+- The `U` key and Search open the details. See Keyboard and Search.
+
+**Unverified:** the Signboard on a real phone. The prototype was judged in a desktop browser.
+
+### The details
+
+- The details are a dialog at 750 pixels and wider, and a bottom sheet under 750 pixels.
+- They hold four parts:
+
+| Part | Holds |
+| - | - |
+| Claude's usage | The 5-hour session and the 7-day window, each with its share used and its reset time, and the "Read now" button |
+| The machine | CPU, RAM, swap and the disk, each with its share used and the amounts behind the share |
+| Worktrees | The size of the worktrees, as an amount: one total for the factory and one line per project |
+| Farmhands | CPU and RAM of each working farmhand |
+
+- Swap shows in the details only. It is no gauge of the signboard.
+- The farmhands and the Worktrees lines are those of every project, not only of the project on screen.
+- A farmhand's CPU has the unit of the CPU gauge: a share of all cores.
+- With more than one disk, the details list each disk. See The disk and the worktrees.
+
+### Color bands
+
+- The warning is the color alone. Each gauge takes one of four bands by its share used:
+
+| Share used | Color |
+| - | - |
+| Under 40% | Green |
+| From 40% | Amber |
+| From 70% | Orange |
+| From 90% | Red |
+
+- The bands hold for all five gauges and for swap.
+- A high value raises no inbox entry and no push, and it refuses nothing. See Inbox.
+
+### Refresh
+
+- **Claude's usage:** the host reads it every 5 minutes. The "Read now" button in the details reads it at once.
+- **The machine:** the host reads it every 5 seconds while the details are open, and every 60 seconds otherwise.
+- **The worktrees:** the host measures them at each open of the details. See The disk and the worktrees.
+- CPU is the difference of two readings over the time between them, so the first reading shows none.
+
+**Unverified:** how often Claude's usage may be read. The documentation names a last known reading of up to 60 minutes and a refusal to fetch again, with no numbers. 5 minutes is a cautious start.
+
+### Reading Claude's usage
+
+- The host runs `claude -p "/usage" --output-format stream-json --verbose --setting-sources "" --no-session-persistence`.
+- It reads the `usage_report` object on the assistant message. Plain `--output-format json` leaves the report out.
+- `usage_report.rate_limits.limits` holds one row per window. Each row gives `percent`, from 0 to 100, and `resets_at`, an ISO 8601 time.
+
+| `kind` | Gauge |
+| - | - |
+| `session` | 5 h |
+| `weekly_all` | 7 d |
+
+- `--setting-sources ""` keeps the call from running the dev's SessionStart hooks. `--no-session-persistence` keeps it from leaving a session on disk.
+- The read needs no live session, costs no tokens and takes about 7 seconds. This was run on macOS with Claude Code 2.1.358 and a subscription login, also with a bare environment.
+- The report is documented as experimental. A missing or changed report means usage unknown, not an error.
+- The host reads usage in no other way: not from the status line's `rate_limits`, which exist only inside a live interactive session, not from a file in the Claude folder, and not from the endpoint that the CLI calls.
+
+**Unverified:** the read under the unit of daemon mode on macOS. It was run from a terminal only.
+
+**Unverified:** the read on Linux, and under a systemd user unit. It is a live-suite case. See Linux.
+
+**Unverified:** the report with another login: an API key, a Team or Enterprise seat, and a window that is used up. What the report's `is_active` means.
+
+### Reading the machine
+
+- The host reads the machine itself. It runs no `ps` and no `top` for it, and it adds no crate for it.
+- On macOS it calls the system through `libc`. On Linux it reads the text files in `/proc`.
+- **CPU** is 0 to 100% of all cores.
+- **RAM on macOS** is app memory plus wired plus compressed memory, from `host_statistics64`.
+- **RAM on Linux** is `MemTotal - MemAvailable`.
+- **Swap** is the share used of the swap that the system has.
+- One whole reading, with the farmhands, takes about 3 milliseconds on macOS. That is under 0.1% of one core at one reading every 5 seconds. This was measured on macOS 27.2 on Apple silicon.
+
+**Unverified:** that app memory plus wired plus compressed memory equals "Memory Used" of Activity Monitor.
+
+**Unverified:** every reading from `/proc` on Linux, and its cost: the machine's CPU, RAM and swap, and a farmhand's process tree, CPU time and RAM. Nothing was run on Linux. Each is a gate test. See Linux.
+
+### Reading a farmhand
+
+- A farmhand's reading covers its agent and every process that the agent started.
+- **Its processes** are the union of the agent's process group and the walk down by parent process id from the agent. The walk is needed because the Bash tool runs each command in its own process group. See Agent runner.
+- A process that was once seen in the tree counts while it lives, by its process id and start time, also after its parent ended.
+- **CPU** adds the CPU time of the children that ended and were reaped, so a short command between two readings still counts. The reading is a percent of one core, and the host divides it by the number of logical cores.
+- **RAM on macOS** is the physical footprint, `ri_phys_footprint` of `proc_pid_rusage`.
+- On Apple silicon `proc_pid_rusage` counts CPU time in Mach time units, which the host converts.
+- Only a working farmhand has a reading.
+
+**Unverified:** that `ri_phys_footprint` is the Memory column of Activity Monitor.
+
+**Unverified:** the Mach time units on an Intel Mac.
+
+**Unverified:** that a later CLI version still runs each Bash tool call in its own process group.
+
+### The disk and the worktrees
+
+- **The Disk gauge** shows the whole disk, always: used is `total - free` from `statvfs`. No switch turns it into the worktrees' share.
+- The host reads `statvfs` for the data folder and for each project's clone, and drops duplicates by device. With one file system, the usual case, that is one disk.
+- **With more than one disk** the gauge shows the fullest one. The details list each disk with its share used, named by what it holds: the data folder, and the projects whose clones are on it.
+- On APFS the reading is the whole container. It shows less free space than Finder does, 13.7 GiB less on the trial Mac, since Finder counts space that the system can free.
+- **The Worktrees row** counts, for each project, the whole folder `.claude/worktrees` of its clone: the factory worktrees and anything else in it. See Backend.
+- Each inode counts once, so hard links do not count twice. A cloned file counts in full. The clone itself does not count.
+- **The walk** that measures a project starts at each open of the details, off the threads that serve the page. A walk of 93,000 entries and 10.5 GiB took 1.6 to 2.0 seconds with a warm cache, on macOS 27.2.
+- The host keeps the last figures. An open of the details shows them at once, and each is replaced when its walk ends.
+- Before the first walk ends, the row shows a dash. A clone that the host cannot read shows "?".
+
+**Unverified:** the Disk gauge with more than one disk, and the Worktrees row. Neither was built or run, and no clone on a second file system was tried.
+
+**Unverified:** that the gap to Finder's free space is the space that the system can free.
+
+**Unverified:** the walk with a cold cache, and over more than 100,000 entries.
+
+**Unverified:** `statvfs` over the data folder and the clones, the drop of duplicates by device and the walk on Linux. Each is a gate test. See Linux.
+
 ## Linux
 
 ### What phase 2 claims
@@ -3494,7 +3635,7 @@ The tracker research lists four more untested items that no rule in this spec re
 | Fact | Relied on in |
 | - | - |
 | Process group, kill and re-parenting behavior on Linux. It was tested on macOS with CLI 2.1.352 only. | Agent runner, Pipeline |
-| A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline |
+| A later CLI version still runs each Bash tool call in its own process group. | Agent runner, Pipeline, Signboard |
 | A background process survives a terminal hangup. | Agent runner, Pipeline |
 | The CLI's own background task feature behaves like a shell `&` inside one Bash tool call. | Agent runner, Pipeline |
 
@@ -3603,6 +3744,23 @@ The tracker research lists four more untested items that no rule in this spec re
 | The Add project dialog takes an empty list of quality gate commands. Nothing of the dialog was built or run. | Projects |
 | The host reads the project's git identity again at each agent start. | Projects |
 | A project's own skill that says to fix what breaks obeys Prove's "find only". | Projects, Pipeline |
+
+### Signboard
+
+| Fact | Relied on in |
+| - | - |
+| The Signboard on a real phone. The prototype was judged in a desktop browser. | Signboard |
+| How often Claude's usage may be read. The documentation gives no numbers. | Signboard |
+| `claude -p "/usage"` under the unit of daemon mode on macOS. | Signboard, Daemon mode |
+| The usage report with an API key, with a Team or Enterprise seat and with a window that is used up, and what its `is_active` means. | Signboard |
+| App memory plus wired plus compressed memory equals "Memory Used" of Activity Monitor, and `ri_phys_footprint` is its Memory column. | Signboard |
+| The Mach time units of `proc_pid_rusage` on an Intel Mac. | Signboard |
+| The Disk gauge with more than one disk, a clone on a second file system, and the Worktrees row. Nothing of them was run. | Signboard |
+| The gap between the disk reading and Finder's free space is the space that the system can free. | Signboard |
+| The worktrees walk with a cold cache, and over more than 100,000 entries. | Signboard |
+| On Linux: the readings from `/proc` and their cost: the machine's CPU, RAM and swap, and a farmhand's process tree, CPU time and RAM. | Signboard, Linux |
+| On Linux: `statvfs` over the data folder and the clones, the drop of duplicates by device, and the worktrees walk. | Signboard, Linux |
+| On Linux: `claude -p "/usage"`, and under a systemd user unit. | Signboard, Linux |
 
 ### Prove
 
