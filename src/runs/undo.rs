@@ -268,11 +268,44 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
     Some(path.into())
 }
 
+/// What the dev has to do about a cut-off start that the host never takes back.
+fn left_for_the_dev(begun: &Begun, cut: &Cut, worktree: &Path, stage: Stage) -> String {
+    let (clone, path) = (&cut.clone_path, worktree.display());
+    let mut left = vec![if stage == Stage::Triage {
+        "The worktree: leave it. The next triage of this work item replaces it.".into()
+    } else {
+        format!("The worktree: run `git -C '{clone}' worktree remove --force --force '{path}'`.")
+    }];
+    if let Some(branch) = &cut.branch {
+        left.push(format!(
+            "The branch `{branch}`: run `git -C '{clone}' branch -D {branch}` after that."
+        ));
+    }
+    let written = &begun.written;
+    if written.claimed {
+        left.push("The claim on the tracker: unassign yourself.".into());
+    }
+    for tag in &written.untagged {
+        left.push(format!("The tag `{tag}` on the tracker: add it again."));
+    }
+    if let Some((from, _)) = &written.moved {
+        left.push(format!(
+            "The state on the tracker: set it back to `{from}`."
+        ));
+    }
+    let left = left.join("\n- ");
+    format!(
+        "The cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before you start a run:\n\n- {left}"
+    )
+}
+
 /// For a waiting run whose start a restart cut off. The run's own tracker, since the project can have
 /// another one by now. Returns the folder at the worktree's path when that start did not make it.
+/// `is_last_try` is for a run that ends with the error.
 pub(super) async fn take_back_cut_off(
     state: &AppState,
     run: i64,
+    is_last_try: bool,
 ) -> Result<Option<PathBuf>, String> {
     let begun = "SELECT project_id, work_item, stage, tracker_url, begun FROM runs
          WHERE id = ?1 AND begun IS NOT NULL";
@@ -294,9 +327,12 @@ pub(super) async fn take_back_cut_off(
         let look = end_leftover_git(state, &worktree).await;
         if look == Err(Leftover::NotOurs) {
             let why = not_ours(&worktree);
-            return Err(format!(
-                "What the cut-off start left could not be taken back: {why}"
-            ));
+            let mut why = format!("What the cut-off start left could not be taken back: {why}");
+            if is_last_try {
+                let left = left_for_the_dev(&begun, cut, &worktree, stage);
+                why = format!("{why}.\n\n{left}");
+            }
+            return Err(why);
         }
         // Git forgets a worktree before it has deleted all of it, and then refuses what is left. One
         // that git still knows is left to git: without its `.git` file, git would keep the record for
@@ -406,6 +442,27 @@ mod tests {
         };
         let id = timeout(Duration::from_secs(30), waits).await.unwrap();
         (cut, id, worktree)
+    }
+
+    #[test]
+    fn what_is_left_names_the_state_from_before_and_no_branch_that_the_start_did_not_make() {
+        let cut = Cut {
+            clone_path: "/clone".into(),
+            branch: None,
+            folder: None,
+        };
+        let written = StartWrites {
+            moved: Some(("New".into(), "Committed".into())),
+            ..StartWrites::default()
+        };
+        let begun = Begun { cut: None, written };
+
+        let left = left_for_the_dev(&begun, &cut, Path::new("/clone/worktree"), Stage::Verify);
+
+        let (_, left) = left.split_once("\n\n").unwrap();
+        let remove = "git -C '/clone' worktree remove --force --force '/clone/worktree'";
+        let state = "The state on the tracker: set it back to `New`.";
+        assert_eq!(left, format!("- The worktree: run `{remove}`.\n- {state}"));
     }
 
     #[tokio::test]

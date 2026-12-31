@@ -441,7 +441,7 @@ impl AppState {
             let message = "The run is starting. Stop it once it has started";
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let taken_back = take_back_cut_off(self, run).await;
+        let taken_back = take_back_cut_off(self, run, false).await;
         taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
         let stop = "UPDATE runs SET state = 'stopped' WHERE id = ?1";
         let stopped = self.db.lock().unwrap().execute(stop, [run]);
@@ -1455,7 +1455,7 @@ async fn start_from_line(
             return;
         };
         // Before the look, which would take a cut-off worktree for one that holds the work item.
-        let taken_back = match take_back_cut_off(&state, run).await {
+        let taken_back = match take_back_cut_off(&state, run, true).await {
             // A triage start would delete it.
             Ok(Some(folder)) => Err(may_hold_work(&folder)),
             other => other.map(drop),
