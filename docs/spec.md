@@ -28,10 +28,11 @@ The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part.
 22. [Settings](#settings)
 23. [Signboard](#signboard)
 24. [Outside sessions](#outside-sessions)
-25. [Linux](#linux)
-26. [Testing](#testing)
-27. [Unverified facts](#unverified-facts)
-28. [Out of scope](#out-of-scope)
+25. [Reviewing pull requests](#reviewing-pull-requests)
+26. [Linux](#linux)
+27. [Testing](#testing)
+28. [Unverified facts](#unverified-facts)
+29. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -278,7 +279,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 The factory reaches both trackers through the dev's own CLI logins: `az` with the `azure-devops` extension for Azure DevOps, and `gh` for GitHub. Both trackers support every operation the factory needs. Where a CLI command cannot do an operation, the tracker's REST or GraphQL API is reachable through the same CLI and login (`az devops invoke`, `gh api`).
 
-The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with two exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, and the Azure DevOps reads and work item writes were checked on a scratch project on 2026-12-23. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
+The facts below come from the official documentation, the local help output and the source of the installed extension. The versions read were `azure-cli` 2.90.0, `azure-devops` extension 1.0.11 and `gh` 2.106.1. No command was run against a live organization or repository, with three exceptions: the `isResolved` field of a GitHub review thread was checked against GitHub's live schema, the Azure DevOps reads and work item writes were checked on a scratch project on 2026-12-23, and the tracker writes of a review were tried on 2026-12-30 on pull requests that the dev wrote. See Reviewing pull requests. Each fact that no source states is marked **Unverified** in place, and each one the live suite can reach becomes a live-suite case. See Testing.
 
 ### What the factory reads and writes
 
@@ -302,8 +303,13 @@ The facts below come from the official documentation, the local help output and 
 | Read review threads | REST pull request threads endpoint through `az devops invoke`, field `status` | `gh api graphql`, field `isResolved` |
 | Reply in a review thread | POST to the `pullRequestThreadComments` resource through `az devops invoke` | `gh api graphql`, mutation `addPullRequestReviewThreadReply` |
 | Post the clip | Pull request attachment endpoint through `curl`, linked from a closed thread | `gh pr comment --attach` |
+| Fetch the head of a pull request | `git fetch` of the commit id that the pull request reports as `lastMergeSourceCommit` | `git fetch origin pull/<n>/head` |
+| Add the dev as a reviewer on a pull request | `az repos pr reviewer add` | POST to `pulls/<n>/requested_reviewers` through `gh api` |
+| Post a line comment of a review | POST of a thread with a `threadContext` to the `pullRequestThreads` resource through `az devops invoke` | Inside the review call |
+| Post the summary and the verdict of a review | The summary as a comment on the pull request, then `az repos pr set-vote --id P --vote approve` or `wait-for-author` | One POST to `pulls/<n>/reviews` through `gh api`, with the `commit_id`, the `body`, the `event` and the `comments` |
+| Resolve a review thread that the dev started | PATCH of the thread to the status `fixed`, through `az devops invoke` | `gh api graphql`, mutation `resolveReviewThread` |
 
-Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline and Rework.
+Which of these writes the factory makes, when, and who makes them is decided elsewhere. See Commands and consent, Pipeline, Rework and Reviewing pull requests.
 
 ### Azure DevOps: states and state categories
 
@@ -685,12 +691,13 @@ The marker for unresolved review threads on Drafted and Ready-for-merge items is
 - "Me" is the account the project's CLI is logged in as. The factory reads it at each poll.
 - A GitHub issue with several assignees is mine when I am one of them.
 - An unassigned work item takes every command a work item of mine takes. Plant claims it. Hide others' items never hides it.
-- An unassigned work item that is in progress is shown nowhere, unless it has an unfinished run, a run start on its way or a factory worktree. It stays in the seed bag and the warehouse in the other local states. See Farm view.
-- A work item owned by another person that is in progress is shown nowhere: it gets no plot and no row. See Farm view for the one exception, a work item that went to another assignee while it had a factory worktree.
+- An unassigned work item that is in progress has no plot, unless it has an unfinished run, a run start on its way or a factory worktree. Without a plot it shows in the Market when it is Ready-for-merge, and nowhere when it is Triaging, Working or Drafted. It stays in the seed bag and the warehouse in the other local states. See Farm view and Reviewing pull requests.
+- A work item owned by another person that is in progress gets no plot for its local state. In Ready-for-merge it shows in the Market, and stands on a plot for the length of a review. In Triaging, Working and Drafted it is shown nowhere: it gets no plot and no row. See Farm view for the one other exception, a work item that went to another assignee while it had a factory worktree.
 - Ownership never changes the local state. Work items owned by others derive by the same rules.
 - Ownership decides whether the factory may act on the work item.
 - A work item owned by another person is read-only: it takes no command, Run setup again, Resume, Retry stage and Delete transcripts included. Tear down still works on the kept worktree of a work item that went to another assignee, and Pause and Stop work until the next poll stops its run.
-- The Hide others' items filter removes work items owned by others from view. See Farm view.
+- One group of commands is the exception: those of a review. In Ready-for-merge, a work item owned by another person takes Review on each of its pull requests. While it stands on a plot for a review it also takes Pause, Resume, Stop, Retry stage and feedback on the review run, Post review and Discard on the review draft, and Delete transcripts of the review. It takes nothing else. See Reviewing pull requests.
+- The Hide others' items filter removes work items owned by others from view, their rows in the Market included. See Farm view.
 - The claim the factory makes on a work item when a run starts is in Commands and consent.
 
 ### Holding
@@ -745,10 +752,10 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - The dev gives commands in these places:
   - the top bar: Refresh of the project in view;
   - the seed bag: Plant on a seed, a seed's Move to menu, and the un-plant of a waiting seed;
-  - the detail pane: the Move to menu, Start work, Take over, Fix, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
+  - the detail pane: the Move to menu, Start work, Take over, Fix, Review, Post review, Discard, Pause, Stop, Resume, Retry stage, Continue, Tear down, Run setup again, Refresh and Delete transcripts;
   - the inbox: an answer to a Question, a Notice's buttons, and Post or Skip on a Proposed reply;
   - the Tracker tab of Settings: Remove project.
-- See Rework for Fix. See Outside sessions for Take over. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove project.
+- See Rework for Fix. See Outside sessions for Take over. See Reviewing pull requests for Review, Post review and Discard. See Run lifecycle for Pause, Stop, Resume, Retry stage, Continue, Tear down and Run setup again. See Backend for Refresh and Delete transcripts. See Inbox for Post and Skip. See Projects for Remove project.
 - No shortcut and nothing in Search gives a command on a work item. See Keyboard and Search.
 
 ### Plant
@@ -842,7 +849,7 @@ The detail pane has a Move to menu. It carries the three actions below, and each
 
 ### What a run start consents to
 
-Starting a run is the dev's consent for that run's writes. No further prompt appears for any of them. All of them can be undone.
+Starting a run is the dev's consent for that run's writes. No further prompt appears for any of them. All of them can be undone, but for the one write of a review run's start.
 
 | Actor | Writes the run start authorizes |
 | - | - |
@@ -850,9 +857,12 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 | Triage agent | The triage tag, creation of that label when a GitHub repo lacks it, comments on the work item |
 | Working agents | Commits in the worktree, push of the run's own branch, one draft pull request, the work item link |
 | Rework agents | More commits pushed to the same branch |
+| Host, at the start of a review run | Adding the dev as a reviewer on the pull request. Nothing on a pull request that the dev wrote. |
+| Review agents | Nothing |
 
 - The Plant, Fix or Take over click is the human decision that external actions need. It covers only writes that can be undone. The writes that cannot be undone stay with the dev.
-- Two things wait for a click of their own: a reply to a review thread, and publishing a pull request. The run start covers the clip comment and the triage agent's work item comments.
+- The Start review click is the one exception. Its write, which adds the dev as a reviewer on the pull request, may notify the author and cannot be taken back. So the review dialog says so in a consent line, above its buttons. See Reviewing pull requests.
+- Three things wait for a click of their own: a reply to a review thread, publishing a pull request, and Post review. The run start covers the clip comment and the triage agent's work item comments.
 - Every stage prompt carries a fixed line: the run start already approved this run's branch, commits and push.
 - A headless agent loads the dev's own instruction files and hooks as an interactive session does. A user rule or hook that asks before each commit would turn every commit into a question.
 
@@ -867,7 +877,8 @@ Starting a run is the dev's consent for that run's writes. No further prompt app
 - A rework run proposes one reply per review thread it fixed. Each becomes a Proposed reply. See Rework and Inbox.
 - Post is a host call that sends the text as it stands under the dev's login, with no agent. It goes only into the thread that the run fixed, on the run's own pull request. The text reaches the CLI through stdin, never through a shell.
 - While tracker writes are off, Post is refused and says so. Skip still works.
-- Nobody in the factory resolves a review thread.
+- Post review is a host call too, with no agent. It writes on a pull request that no run of the factory needs to have opened, another person's included: one line comment for each kept finding, one summary, the verdict, and the replies and resolves on the threads that the dev started. See Reviewing pull requests.
+- No agent resolves a review thread, and a rework run resolves none. The host resolves one in a single case: a thread that the dev started, on the dev's Post review click, when the thread checker found it fixed and its resolve switch is on. The host never resolves any other thread.
 
 ### What the factory never does
 
@@ -878,7 +889,7 @@ Neither the host nor any agent ever does any of these:
 - Force push.
 - Push to a branch other than the run's own.
 - Delete a remote branch.
-- Resolve a review thread.
+- Resolve a review thread that the dev did not start. No agent resolves any thread. See Review threads for the one case in which the host resolves a thread of the dev's own.
 
 The dev merges and closes in the tracker. The farm view has no control for either. Done is reached only by a merge or a manual close in the tracker.
 
@@ -886,7 +897,7 @@ The dev merges and closes in the tracker. The farm view has no control for eithe
 
 - Every agent runs in the `auto` permission mode: every stage agent, and the agent of a setup or teardown skill. An organization's managed settings can switch `bypassPermissions` off, and the CLI then falls back to `default` without an error. See [ADR 0003](adr/0003-agents-run-in-auto-permission-mode.md).
 - No permission prompt reaches the inbox. The host denies a permission request for any tool other than `AskUserQuestion` at once, with a reason the agent can read, and the run goes on. See Agent runner.
-- Read-only agents (triage, reviewers, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
+- Read-only agents (triage, reviewers, the thread checker, Judge) also get the Edit and Write tools denied. The host writes their outcome files. See Agent runner.
 - There is no sandbox in v1.
 
 ### Built-in deny list
@@ -1205,6 +1216,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 - A stage that fans out to several agents runs them in parallel, and those agents are read-only, because they share one worktree.
 - A project can add a stage note to any stage, and name a stage skill for Implement, Simplify, Review and Prove. This section describes each stage with neither. See Projects.
 - The rework run reuses some of the stages below in its own order, and adds a second Fix and a Push stage. See Rework.
+- The review run is a third kind of run, beside the working run and the rework run. Its stages are Review, then Judge. With its Prove tick they are setup, Prove, Review and Judge, in the order of a working run. It has no Fix, makes no claim and changes no code. See Reviewing pull requests.
 - What a blocked or failed stage leads to is in Run lifecycle.
 
 ### Triage stage
@@ -1295,6 +1307,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 - Prove runs the change and tries to break it.
 - Every working run has Prove, after Simplify and before Review. No run setting and no project setting switches it off. A rework run has it too. See Rework.
+- A review run has Prove only when the dev ticks it in the review dialog. It is off by default. See Reviewing pull requests.
 - Prove is one agent, in the judging group.
 - **Prove only finds.** It fixes nothing and commits nothing. Its findings have the shape of a reviewer's, and go into its outcome file.
 - On a change with nothing to run, the agent says so and ends done with no finding.
@@ -1347,11 +1360,12 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 | Start in | one of the project's working directories | the project's default |
 | Added directories | a tick per other working directory of the project | none ticked |
 
-- The judging group is Triage, Verify, Prove, Review and Judge.
+- The judging group is Triage, Verify, Prove, Review and Judge. The thread checker of a review run is in it too.
 - The doing group is Implement, Simplify, Fix, both browser checks, Draft PR, Summary and the Push stage of a rework run.
 - Each group has one tier and one effort. There is no per-stage row.
 - The factory-wide browser checks default applies only to a project that has a browser skill. For a project without one, the run's toggle is off and disabled, with a hint.
 - A rework run fills the reviewer count with 1. See Rework.
+- A review run has a dialog of its own, with a reviewer count from 1 to 5, a Prove tick and no doing group. See Reviewing pull requests.
 - Start in and the added directories are there for every kind of run, but only in a project with working directories. See Agent runner for what an agent makes of them.
 - The host refuses a start that names a directory outside the project's list, that adds the start directory too, or that names no start directory in a project with a list.
 - Every later stage, Resume, Retry stage, a waiting start and a restart use the directories that the run was started with. A change of the project's list counts from the next run.
@@ -1467,7 +1481,7 @@ A rework run is a new, short run on a work item that already has a pull request.
 ### What stays listed
 
 - There is no dismiss action. The factory stores nothing about rows the dev does not want fixed.
-- A review thread leaves the list when someone resolves it on the tracker. The factory never resolves one. See Commands and consent.
+- A review thread leaves the list when someone resolves it on the tracker. A rework run never resolves one. The host resolves a thread only at Post review, and only one that the dev started. See Commands and consent and Reviewing pull requests.
 - A row counts as fixed only when the first Fix of its run reported it so and git shows a commit of that Fix. It counts as pushed only when the remote branch has that commit, whatever the Push agent reported.
 - A parked finding stays listed until a rework run fixes it. The run need not get to its push: the commit is on the local branch, and the next push takes it along. When the local branch goes before that push, the finding is listed again.
 - A finding joins the list once its run is finished or stopped.
@@ -1537,7 +1551,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Run lifecycle
 
-A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below, the end of a plain teardown that a restart cut off, and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working and rework runs.
+A run that cannot go on pauses and waits for the dev. Nothing retries by itself, nothing is rolled back, and nothing is deleted unasked except by the clean teardown below, the end of a plain teardown that a restart cut off, and the removal of a triage run's plain worktree. These rules hold for every stage of triage, working, rework and review runs.
 
 ### Run states
 
@@ -1556,7 +1570,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 ### One run per work item
 
-- A work item with an unfinished run refuses Plant and Fix until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
+- A work item with an unfinished run refuses Plant, Fix and Review until that run finishes or the dev stops it. A run in another project on the same Tracker URL counts too. See Holding.
+- A review run is a run under this rule. So a work item has one review run at a time, also when it has two pull requests, and Plant and Fix are refused while a review run of it is unfinished. See Reviewing pull requests.
 - While a work item has an unfinished run, Take over is not offered on any outside session of it. See Outside sessions.
 - Runs on different work items run side by side, each in its own worktree.
 - No two agents write to one worktree. The parallel reviewers are read-only.
@@ -1569,7 +1584,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - A lower limit interrupts nobody. No agent starts until fewer than the new limit run, and that includes the next stage of a run that is at work.
 - When a farmhand frees up, the oldest request starts first, across every farm. A Plant that waits for the first good poll of another project lets the others go ahead. See Holding.
 - There is no priority setting. To jump the line, the dev un-plants the seeds ahead.
-- Every agent takes a farmhand: the stage agents of triage, working and rework runs, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
+- Every agent takes a farmhand: the stage agents of triage, working, rework and review runs, the thread checker of a review run among them, the agent that a Resume or a Retry stage starts, and the agent of a setup or teardown skill.
 - A script takes no farmhand, because the host runs it with no agent. While a setup script runs at the start of a run, the run already holds the farmhand of its first agent, because that one counts from the Plant.
 - The run's first agent counts against the farmhand limit from the moment of the Plant.
 - The next agent of a run that has already started goes ahead of every waiting Plant, so started work finishes before new work begins.
@@ -1577,7 +1592,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - An outside session takes no farmhand and does not count against the limit: it is no agent.
 - A stage that needs several agents at the limit starts the ones that fit, and the rest follow as farmhands free up. The limit is never exceeded and the reviewer count the dev set is always honored. Review only takes longer.
 - The farmhands of a parallel stage stay with the run until the stage ends. While reviewers of the run still wait, the farmhand of a reviewer that ends goes back to the line instead.
-- A rework run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
+- A rework run, a review run or a teardown skill's agent started at the limit waits in the same line, among the Plants. The line serves the oldest of them first, whatever its kind.
 - Stop on a Waiting run takes it out of the line and ends it. For a waiting Plant that is the un-plant.
 - A waiting Plant has no Pause. Pause on a waiting Resume or Retry stage takes it out of the line and puts the run back to paused, with its Notice, its queued feedback and its session. A note that the dev typed for it is dropped.
 - A seed planted at the limit stays in the seed bag, marked as waiting for a farmhand, and can be un-planted. See Farm view.
@@ -1685,6 +1700,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 
 - For a working run, the host cuts the worktree and claims the work item before the first stage, with no agent.
 - A Take over run is the exception: the host cuts no worktree and runs no setup. The run adopts the worktree of its outside session. See Outside sessions.
+- A review run gets a worktree of its own, detached at the head of its pull request. The host runs the project's setup in it only when Prove is ticked. See Reviewing pull requests.
 - Every worktree is in the project's clone, under `.claude/worktrees`. See Backend for its name and for how git comes to ignore it.
 - See Pipeline for the plain worktree of a triage run.
 - With no setup entry in the project, the host cuts a plain worktree.
@@ -1748,6 +1764,7 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 - No run and no second setup starts on the work item while its worktree is torn down.
 - The rules of this section cover the worktree of a working run. A triage worktree never raises a teardown Notice. See Pipeline.
 - An adopted worktree, that of a Take over run, is no factory worktree. The factory never removes it: no teardown runs on it, unasked or asked, and it gets no Tear down action and no teardown Notice. See Outside sessions.
+- The worktree of a review run is not under the rules of this section either. The host removes it when the review is posted or discarded, and when the dev stops the review run. With Prove ticked, the project's teardown entry runs first. No merge removes it, and it gets no Tear down action and no teardown Notice. See Reviewing pull requests.
 - The host runs a teardown script itself, with no agent. For a teardown skill, the host starts a short agent.
 - **Plain teardown** applies when the project has no teardown entry. It removes the worktree, then deletes the local branch only when every commit is on the remote or merged. Otherwise the branch stays.
 - A project's teardown script or skill replaces plain teardown and decides for itself what to remove.
@@ -1861,6 +1878,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A final browser check passed without a usable clip, the upload of the clip fails, or the factory ended during the upload | clip failed | the reason, with the tracker's own error for a failed upload | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run, or a run whose worktree folder is gone, it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
+| The Judge of a review run ends, and the review draft waits | review ready | the pull request | none | the review draft is posted or discarded |
+| A Post review fails | post failed | the tracker's error, and what is left to send | Retry | a Retry sends what is left |
 | The binary on disk is no longer the one that the daemon runs | new version | the new version, and the command `agents_farm daemon restart` | none | the daemon is restarted |
 | The host cannot use the config file while it runs | config file | the file, the key and the reason, and that the last good `tracker_writes` value holds | none | the host can use the file again |
 | Remote access is down: its state is Log in needed or Waiting for approval, it is Reconnecting for 5 minutes without a break, or the `tailscaled` died | remote access down | the state of remote access | none | the next read shows the state On |
@@ -1869,6 +1888,8 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 - The Notice "Remote access is down" is not raised during setup. See Remote access.
 - A crash of the factory raises no Notice of its own. The restart Notice on each run that it interrupted is the only one, and a crash with no run in flight raises none.
 - A high gauge of the Signboard raises no Notice, and so no push. Its warning is its color alone. See Signboard.
+- The Notice "Review ready" pushes as any inbox entry does. The dev acts on it in the Review tab of the detail pane. Retry on the Notice of a failed post sends only what the tracker does not have yet. See Reviewing pull requests.
+- A review run makes no Proposed reply. Its replies to the dev's own threads are part of the review draft.
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
 - An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
@@ -1954,7 +1975,10 @@ The SQLite file holds:
 - Each project's setup and settings, with its git identity and with its stage notes and stage skills per stage name. See Projects. For an Azure DevOps project also the id of its repo, once the host has read it. See Trackers.
 - Each project's saved filters for its seed bag and its warehouse. See Farm view.
 - Each farm's plot list: the position and the work item of every plot, empty plots included, so a plot keeps its place across a restart.
-- Each run, with its run settings: reviewer count, browser checks, model tiers and efforts.
+- Each run, with its run settings: reviewer count, browser checks, model tiers and efforts. For a review run also its Prove tick.
+- With each review run: its pull request, and the commit that it read. These records are the one source of the four review marks. See Reviewing pull requests.
+- Each review draft: its summary, its findings with the dev's edits and whether each is dropped, and the replies to the dev's own threads with the switch of each reply and of each resolve.
+- Each item of a review that the tracker took at Post review, and the verdict that the dev picked. So a Retry after a failed post sends only what is left, and a posted review stays readable.
 - The instruction files ticked when the run started, its start directory and its added directories.
 - Each run's current stage and its paused condition.
 - Each run's queued feedback.
@@ -2012,6 +2036,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 - Limit: one project whose Tracker URL changes to one with the same `<tracker>` keeps the same paths. A new triage run then deletes the folder of an unfinished triage run on the same number under the earlier URL. A new working run is refused while the earlier one's folder is there, so no work is lost.
 - The dev's own worktrees and those of another factory can be in the same folder. The host lists, reuses, counts and tears down only the folders whose name carries its own factory id. So two factories can share a clone, also when both hold the project under the same project id. See Run lifecycle for a copied data folder.
 - One worktree is not under this rule: the one that a Take over run adopts. It is a git worktree other than the project's clone, wherever the dev put it. It keeps its own name, which carries no factory id. The run works in it, and the host never removes it. It is no factory worktree. See Outside sessions.
+- A review run's worktree is a detached checkout at the head commit of its pull request, with no branch. It is cut for that one review, also when the work item has the worktree of a working run, and the host removes it when the review is posted or discarded. It is not the work item's factory worktree, and the rules of Teardown do not cover it. See Reviewing pull requests.
 - Before the host cuts a worktree, it makes git ignore `.claude/worktrees/`, so `git status` in the clone shows no factory worktree. The rule goes into the clone's local exclude file, `info/exclude`, so no tracked file changes and nothing is committed. Git names the file, which for a clone that is itself a linked worktree is in the main repository.
 - The host writes the rule once. An exclude file that already has a line for `.claude` or `.claude/worktrees` stays as it is. When the file cannot be written, the run does not start, and the error names the file.
 
@@ -2330,6 +2355,7 @@ The farm is the v1 view of a project.
 - A long project name wraps wherever it shows, so it does not make the page scroll sideways. Under 750 pixels the name sits in the project sheet, which holds down to a window of 360 pixels.
 - A project's tab shows the project's name, then the number of busy farmhands of that project in parentheses, as `agents-farm (2)`. With none it shows only the name. A run that waits for a farmhand or is paused does not count, because it holds none. Under 750 pixels each row of the project sheet shows the same count.
 - A fixed bottom toolbar holds four buttons: Inbox, Seed bag, Warehouse and Farmhands. Under 750 pixels it is the dock, with each button an icon over its label and its count.
+- The Market has no toolbar button. It opens from its stall in the scene, from Search and with its key. See Reviewing pull requests, and Keyboard and Search.
 - The Farmhands button opens Settings on the Farmhands tab. See Settings.
 - The tooltip of each button names its key. See Keyboard and Search.
 - The Inbox button shows the count of open inbox entries. It opens the inbox as a panel over the farm, unless the inbox is pinned. See Inbox.
@@ -2350,7 +2376,8 @@ The farm is the v1 view of a project.
 - The look follows variant N, Farm scene, of the `prototype/board-layout-plots` branch.
 - The scene uses the plain canvas 2D context, with no drawing library. The palette and the crop art are pixel grids and color constants in the frontend code.
 - The signs are HTML over the canvas. Their text uses two pixel fonts under the Open Font License, VT323 and Press Start 2P, which the binary embeds.
-- The scene holds a fenced field of plots, the rest bed, a barn and a shed, with a pond, paths and a border of trees.
+- The scene holds a fenced field of plots, the rest bed, a barn, a shed and the Market stall, with a pond, paths and a border of trees.
+- The Market stall stands beside the shed. It carries a name sign with a count. Clicking the stall opens the Market. See Reviewing pull requests.
 - Three fish circle in the pond, under the lily pads. Every nine seconds one of them, in turn, leaps out and leaves ripples. They carry no meaning. With reduced motion they stay still in the water.
 - The barn, the shed and the rest bed each carry a name sign. The signs of the barn and the shed, and their toolbar buttons, show how many work items are inside.
 - The scene shrinks with the window down to 1080 pixels wide. A narrower window scrolls sideways. Under 750 pixels the scene keeps that readable size and the dev pans it: it is not scaled to the width, and no list of plots takes its place.
@@ -2363,10 +2390,12 @@ The farm is the v1 view of a project.
 
 ### Plots and crops
 
-- A plot holds the crop of one work item in progress, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
-- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one, so another person's in-progress work item is shown nowhere.
-- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree. Any other is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
-- One exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
+- A plot holds the crop of one work item in progress or under review, or is empty. In progress means the local state is Triaging, Working, Drafted or Ready-for-merge.
+- Only a work item of mine gets a plot for its local state alone. A work item owned by another person never gets one for its local state.
+- An unassigned work item in progress gets a plot only while it has an unfinished run, a run start on its way or a factory worktree.
+- A Ready-for-merge work item with no plot shows in the Market: another person's, and an unassigned one with no run and no worktree. In Triaging, Working and Drafted such a work item is shown nowhere, so the Epics and Features that nobody is assigned to do not fill the field.
+- A plot holds a work item of the Market for the length of a review: from the Review click until the review is posted or discarded, or the dev stops the review run. So a plot can hold another person's work item, and an unassigned one with no run of its own. See Reviewing pull requests.
+- One more exception: when a work item with a factory worktree goes to another assignee, its plot stays, read-only, until the dev tears the worktree down. It stays in any local state but Done. See Run lifecycle.
 - The sign of such a plot says "read-only" in place of "no agent", as in "Working · read-only". In a state that is not in progress the plot shows no crop, and its sign says "Read-only".
 - The crop grows with the stage. There are thirteen growth steps, from a sprout to a crate ready to ship: triage, the ten working stages of v1, Drafted and Ready-for-merge. While a run is unfinished the crop shows the run's stage, also when the work item is Drafted already, as it is during Summary.
 - The two stages that only a rework run has get no growth step of their own: its first Fix shows the step of Fix, and its Push that of Draft PR.
@@ -2391,6 +2420,7 @@ The farm is the v1 view of a project.
 - A plot follows the local state, not the merge. It empties when its work item leaves the four in-progress states for any reason: merged, closed, hidden or sent back to the seed bag. It also empties when another project comes to hold the work item and this one does not. See Holding.
 - One exception: a work item whose teardown waits or runs is no seed. When its local state would put it in the seed bag, it keeps its plot, or gets one by the usual placement rule. When the teardown ends, it goes back to the seed bag.
 - A paused run keeps its plot.
+- A work item of the Market gets a plot at the Review click, by the placement rule of a planted seed. It keeps the plot while its review run works and while its review draft waits. The plot empties when the review is posted or discarded, or when the dev stops the review run. A work item that has a plot already is reviewed on that plot, and keeps it afterward. See Reviewing pull requests.
 - When the last plot empties, it is destroyed. Each empty plot before it is destroyed too, until the last plot holds a crop or one plot is left.
 - An empty plot between two crops stays for reuse.
 - Destroying a plot is cosmetic. A free farmhand does it and counts for nothing against the farmhand limit. With no free farmhand, the plot stays until one is free. A plot never vanishes at once, except with reduced motion.
@@ -2468,6 +2498,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The farmhand stops for 0.7 seconds at the seed bag, takes 1 second to build a new plot, top to bottom, and 0.8 seconds to plant. It holds the seed on the way to the plot and while it plants.
 - Until the seed is planted, its plot shows bare soil without a sign, and a new plot does not show before the farmhand starts to build it.
 - The farmhand that fetches the seed is the run's first agent. The walk is only how the start looks.
+- A Review walk has the same two legs, with the Market stall in place of the seed bag: from the rest bed to the stall, where the farmhand takes the crop, then by the lanes to a free plot. The farmhand plants the crop there, and creates the new plot first when the farm has no empty one, as for a Plant. A work item that has a plot already gets its farmhand straight from the rest bed, with no stop at the stall.
+- When a review is posted or discarded, the crop of a Market work item goes back to the stall, and its plot is free. See Reviewing pull requests.
 - A leaving farmhand walks back to the rest bed when the dev watches that farm. Otherwise it simply shows in the rest bed.
 - A walk never delays an agent. A farmhand is free from the moment its agent ends, even while it is still walking. That includes a run that pauses. The farmhand of a run with an open Question is not free, because its agent has not ended. See Run lifecycle.
 - Farmhands may overlap each other in a lane.
@@ -2508,8 +2540,8 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - The page filters by itself, since the snapshot has every work item with its tags.
 - Filters are saved per project and per panel, in the factory's SQLite file. They do not reset when the panel closes, and they survive a reload and a restart.
 - Each change is saved with one request, and typing in the id filter saves after a short pause. A filter that could not be saved stays on in the page, with the error in the panel.
-- Work items owned by others show in the seed bag and the warehouse only. Their row takes no command, says that it is read-only and names whom it is assigned to. Plots never hold them, with the one exception in Plots and crops.
-- The Hide others' items setting in the Farmhands tab of Settings takes them out of both panels, in every project.
+- Work items owned by others show in the seed bag, the warehouse and the Market. In the seed bag and the warehouse their row takes no command, says that it is read-only and names whom it is assigned to. A plot holds one only for the length of a review, or by the exception of a kept worktree. See Plots and crops.
+- The Hide others' items setting in the Farmhands tab of Settings takes them out of the three panels, in every project. In the Market it hides the rows of others' work items, and never those of unassigned ones.
 - The counts on the toolbar, the shed, the barn and the title of a panel leave out what Hide others' items hides. They ignore the filters, so a filter never makes work look gone. The counts of the seed bag's four groups follow the filters.
 
 ### Run settings dialog
@@ -2520,18 +2552,23 @@ Each farmhand differs by hat, hat color and extra. Each farmhand takes the three
 - For a New or Ready-for-human seed the choice between triage and work sits at the top of the same dialog. Start work there reveals the other settings.
 - At the farmhand limit, the dialog says that the run waits for a free farmhand.
 - The Fix dialog ends with the same settings. See Rework for how it fills them.
+- **The review dialog** is the run settings dialog of a review run. The Review click opens it. It shows, in this order: Reviewers, from 1 to 5; Prove, a tick that is off by default; Browser checks; the model and effort of the judging group; the working directories; the instruction files, to tick as in Plant; the consent line; then Cancel and Start review.
+- The review dialog has no row for the doing group, since every agent of a review run is in the judging group.
+- Its Browser checks tick is disabled while Prove is off, and in a project with no browser skill.
+- Its consent line reads "This adds you as a reviewer on the pull request. The author may be notified, and that cannot be taken back." On a pull request that the dev wrote the line is absent. See Reviewing pull requests.
 
 ### Detail pane
 
 - The detail pane opens as an overlay on the right. It does not move the farm. Under 750 pixels it is a taller bottom sheet with the same tabs. See Phone layout.
 - Clicking the background closes it. Under 750 pixels a swipe down on its handle closes it too.
-- It opens from a plot's soil or sign, and from the title of a card in the seed bag or the warehouse. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
+- It opens from a plot's soil or sign, and from the title of a card in the seed bag, the warehouse or the Market. That panel hides while the detail pane is open and returns when it closes. The card's number links to the tracker.
 - The open work item is in the URL: `/projects/{id}/work-items/{number}`.
 - The header holds the title, the state, how many review threads are unresolved, Refresh and Close. Under 750 pixels Close comes first among its buttons.
 - It has four tabs: Overview, Transcript, Inbox and Threads. It opens on Overview, or on Inbox after a click on a desktop notification or a tap on a push notification.
-- A work item with an outside session has one more tab for each session, after the four. The tab is there while the session's process lives. See Outside sessions.
-- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chip for Review, and none for Judge and Fix unless Prove found something. One without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Prove, Review, Judge, `fix`, Final browser check, `push` and Summary.
-- For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on.
+- A work item with a review draft or a posted review has a fifth tab, Review. See Reviewing pull requests.
+- A work item with an outside session has one more tab for each session, after these. The tab is there while the session's process lives. See Outside sessions.
+- Each run has a run bar with one chip per stage, in the Transcript tab. The Overview tab shows no run. A `setup` chip stands before Verify's on a run that reached setup. A run without reviewers has no chip for Review, and none for Judge and Fix unless Prove found something. One without browser checks has none for the two browser checks. A rework run has the chips of its own stages: Fix as `rework`, Prove, Review, Judge, `fix`, Final browser check, `push` and Summary. A review run has the chips of Review and Judge, and before them those of `setup` and Prove when Prove is ticked.
+- For a stage with several agents, the Transcript tab shows one agent at a time. The dev picks it from a list between the run bar and the transcript: "Reviewer 1", "Reviewer 2" and so on. The Review stage of a review run lists its thread checker there too.
 - The Transcript tab lists every run of the work item, of any stage, newest first. Each run's bar is a header that opens and closes its transcript. The latest run starts open and the others closed. One transcript is open at a time, so opening a run closes the open one.
 - It does not show a run's settings.
 - It has a Move to menu. See Commands and consent.
@@ -2563,6 +2600,9 @@ The pane shows:
 - The transcript of a Take over run starts with the conversation of the outside session. One line, "Taken over from an outside session", stands where the run begins.
 - **Run actions:** Pause, Stop, Resume or Retry stage with an optional note, and Continue. They are in the run bar of each run they apply to. Only the latest run takes a note. See Run lifecycle.
 - **Fix:** a button in the header that opens the Fix dialog. It shows on a Drafted or Ready-for-merge work item whose pull request a factory run opened, unless a run is unfinished or the work item is another person's. A waiting rework run offers Stop there, and no Un-plant, since its work item stays on its plot. See Rework.
+- **Review:** one button for each open pull request of a Ready-for-merge work item that the project counts, with the review mark of that pull request, and its asked mark when it asks the dev as a person. The button opens the review dialog. It shows on a work item of mine, an unassigned one and another person's. See Reviewing pull requests for when it is refused.
+- **Review tab:** the review draft of a pull request: the summary, the findings by file, and the replies under "Your threads", with Post review and Discard. After Post review it shows the posted review, with nothing to edit. See Reviewing pull requests.
+- A work item of another person that stands on a plot for a review has the run actions of its review run, the feedback box, Post review, Discard and Delete transcripts. It has no Move to menu, no Fix, no Start work and no Tear down.
 - **Tear down:** an action in the header, on any work item that has a factory worktree. While a teardown is on its way or waits for a farmhand, the button is disabled and says which. While an unasked teardown waits for the first good poll of another project, the header says `Teardown waits for the first good poll of <project>`, at every width, and the button stays enabled. See Run lifecycle.
 - **Run setup again:** an action that reruns the worktree's setup, in the bar of the run it applies to. See Run lifecycle.
 - A link to the running app on the run's port, so the dev can open it. It is in the header, for a worktree with a setup entry.
@@ -2869,6 +2909,7 @@ Open to a remote caller:
 
 - Every run action: Plant, Pause, Stop, Retry stage, Continue, Run setup again, feedback and Refresh.
 - Every inbox answer, and every tracker write: Publish, and the Post or Skip of a Proposed reply.
+- A review: Review, Post review and Discard. See Reviewing pull requests.
 - Take over of an outside session.
 - Reading transcripts and clips.
 - The factory-wide settings: the farmhand limit, the run defaults, the tab title prefix and Hide others' items.
@@ -2884,7 +2925,7 @@ Desk only:
 
 - The API answers 403 to each of these under a remote name. This is a rule of the factory, not of the layout.
 - What is desk only is hidden under a remote name, with nothing in its place, at any width: on a remote laptop as on a phone.
-- Whoever holds an unlocked trusted device can publish, reply on a tracker and log the other devices out. They cannot change the password, add a remote name, read the machine's folders, or add or remove a project. One Remove, from the desk or from another trusted device, ends it.
+- Whoever holds an unlocked trusted device can publish, reply on a tracker, post a review with its verdict and log the other devices out. They cannot change the password, add a remote name, read the machine's folders, or add or remove a project. One Remove, from the desk or from another trusted device, ends it.
 
 ### The state of remote access
 
@@ -3656,6 +3697,250 @@ The confirm says what becomes of the session's window. Its text goes by the kind
 - The farm does not interrupt, pause, stop or send feedback to an outside session. A stop comes only as part of Take over.
 - See Out of scope.
 
+## Reviewing pull requests
+
+The factory reviews one pull request of a Ready-for-merge work item at the dev's click, whoever owns the work item. A review run reads the pull request and leaves a review draft. The dev edits the review draft, then posts or discards it. Apart from the one write of the start, nothing reaches the pull request before the dev's click on Post review.
+
+### What can be reviewed
+
+- The thing to review is a pull request of a work item in Ready-for-merge: mine, unassigned or another person's. It is no new kind of thing beside the work item.
+- The work item gets no new local state. It stays Ready-for-merge before, during and after a review.
+- **The unit is one pull request.** A work item with two open pull requests offers a review of each one apart.
+- Only a pull request that the project counts can be reviewed. So the project of the pull request's repo offers the review, and a pull request in a repo that is no project never shows. See Work items and local state for which pull requests a project counts.
+- A pull request with no linked work item that the project lists never shows.
+- A draft pull request is not offered for review until it is published. Ready-for-merge already means that no open pull request of the work item is a draft.
+- A pull request that the dev wrote can be reviewed too.
+- Being asked as a reviewer does not decide what shows. See Review marks for the asked mark.
+
+### The Market
+
+- The Market is a panel. It lists the Ready-for-merge work items that have no plot: another person's, and the unassigned ones with no run and no worktree.
+- A Ready-for-merge work item of mine stays on its plot and is never in the Market. So does any other work item that has a plot.
+- The Hide others' items setting hides the rows of others' work items in the Market too. It never hides an unassigned one. See Farm view.
+- On the farm the Market is a stall beside the shed, with a count. See On the farm: the stall, the walk and the plot.
+- The Market opens from its stall, from Search and with the `M` key. The toolbar has no button for it. See Keyboard and Search.
+- The title of a row opens the work item in the detail pane, as in the seed bag and the warehouse. The Market hides while the detail pane is open and returns when it closes.
+- A work item under review leaves the list of the Market for a plot. It is back in the list when its review is posted or discarded.
+
+### Review marks
+
+Each pull request that can be reviewed carries one review mark.
+
+| Review mark | When |
+| - | - |
+| not reviewed | No review run of the factory has read the pull request |
+| reviewing | A review run of the pull request is unfinished |
+| reviewed | The head commit of the pull request is the one that the last review read |
+| changed since review | The head commit of the pull request is no longer the one that the last review read |
+
+- The four marks are derived, never set by hand.
+- They read from the host's own record alone: the factory's review runs and the commit that each one read. This holds for every pull request, the dev's own or not. See Backend.
+- The host never reads the tracker's list of reviewers, its reviews or its votes for a mark. A review that the dev did by hand in the tracker gives no mark.
+- A review run that the dev stops leaves the mark as it was before the run.
+- **The asked mark** is a mark apart. A pull request that asks the dev as a person to review it carries it, so the dev sees what waits on them. A request to a team alone gives none.
+
+### The Review command and its dialog
+
+- A review starts only by the dev's click on Review for one pull request, in the detail pane of its work item. Nothing starts a review by itself, also not for a pull request with the asked mark.
+- The Review click opens the review dialog. Start review in that dialog starts the review run. See Farm view for the fields of the dialog and their order.
+- **Reviewers** is the reviewer count of the run, from 1 to 5. A review run always has a reviewer.
+- **Prove** is a tick, off by default. See Prove and browser checks in a review.
+- The dialog has no row for the doing group. Every agent of a review run is in the judging group: the reviewers, the thread checker, the Judge and Prove.
+- The working directories and the instruction files work as in a Plant. See Pipeline.
+- **Each click is a full review.** A new review of a pull request reads the whole diff as it stands, and builds on no earlier review.
+- **One review at a time.** A pull request has one review at a time, and a work item has one review run at a time, also when it has two pull requests. See Run lifecycle.
+- Review is refused on a work item with an unfinished run, as Fix is. For a work item of mine that includes a working run and a rework run.
+- A remote caller may start a review, post it and discard it. See Remote access.
+
+### What the start writes
+
+- The start adds the dev as a reviewer on the pull request, so the author sees that a review is coming. It is the only tracker write of the start.
+- The start makes no claim, removes no tag and writes no tracker state.
+- **The consent line** of the dialog says: "This adds you as a reviewer on the pull request. The author may be notified, and that cannot be taken back." See Commands and consent.
+- The host makes the write before it cuts the worktree. If the tracker refuses it, no run starts, and the dialog shows the tracker's error.
+- **On a pull request that the dev wrote** the start writes nothing, on both trackers alike, and the dialog has no consent line. See Where the tracker refuses.
+
+**Unverified:** the write that adds the dev as a reviewer on a pull request that another person wrote, on either tracker, and whether it notifies. The trial ran only on pull requests that the dev wrote. That such a write notifies and cannot be recalled is from the documentation.
+
+### The review run and its stages
+
+- A review run is a run of a third kind, beside the working run and the rework run. See Pipeline.
+- It makes no claim, changes no local state and changes no code. It opens no pull request and pushes nothing.
+- Pause, Resume, Stop, Retry stage, feedback, the transcripts and the farmhand limit work as for any run. See Run lifecycle.
+
+| # | Stage | Agents | Runs when |
+| - | - | - | - |
+| 1 | `setup` | as in a working run | Prove is ticked, and the project has a setup entry |
+| 2 | Prove | 1 | Prove is ticked |
+| 3 | Review | the reviewer count in parallel, and one thread checker, all read-only | always, and the thread checker only when the dev has an open thread on the pull request |
+| 4 | Judge | 1, read-only | always |
+
+- A review run has no Fix. It has no Verify, Implement, Simplify, browser check stage, Draft PR or Summary either.
+- **Review:** each reviewer works alone and read-only, as in a working run. It reads whole files in the review worktree, the diff of the pull request's head against the merge base, and every review thread of the pull request.
+- **Judge:** one read-only agent. It scores the findings and drops the duplicates. It gets the findings of Prove with those of the reviewers.
+- An open review thread of another person makes the Judge drop a finding that the thread already makes. Such a thread gets no reply and no resolve.
+- Review threads that are resolved are read and left alone.
+- Of a project's stage notes and stage skills, only those of Review apply in a review run. See Projects.
+- **The end:** the run is finished when the Judge ends, and its farmhands are free. What the Judge kept is the review draft. See The end of a review, Stop and Discard.
+
+### The review worktree
+
+- The host fetches the head of the pull request and cuts a detached worktree at that commit, with no branch. See Tracker calls of a review for the fetch on each tracker.
+- A review always cuts its own worktree. A work item of mine that has a factory worktree gets one all the same, and its factory worktree is left alone.
+- With Prove off it is a plain worktree: no worktree setup, no port and no app.
+- The run finishes on the commit that it started on. See A moved head.
+- The host removes the review worktree when the review is posted or discarded, and when the dev stops the review run.
+- The review worktree is no factory worktree under the rules of Teardown: it gets no Tear down action and no teardown Notice, and no merge removes it. See Run lifecycle and Backend.
+
+### Prove and browser checks in a review
+
+- With the Prove tick, the stages are setup, Prove, Review and Judge: the order of a working run. See Pipeline for what Prove does.
+- **Setup only with Prove.** With Prove ticked, the host runs the project's worktree setup in the review worktree before Prove, as it does for a working run. A failed setup pauses the run, as in a working run. See Run lifecycle.
+- With Prove ticked, the project's worktree teardown runs when the review is posted or discarded, before the host removes the worktree.
+- Prove's findings go to the Judge with the reviewers' and land in the review draft. A finding about behavior has no line. See Findings outside the diff.
+- **Browser checks** is a tick that lets the Prove agent reach the running app with the project's browser skill. It is disabled while Prove is off, and in a project with no browser skill.
+- A review run has no browser check stage of its own and records no clip.
+
+**Unverified:** Prove in a review run. Nothing of it was built, run or prototyped.
+
+### The thread checker
+
+- The thread checker is one agent of the Review stage. It runs beside the reviewers, read-only, when the dev has an open review thread on the pull request.
+- It verifies every open thread against the reviewed commit.
+- **A thread of the dev's** is one whose first comment is by the dev's login. It gets a reply in the review draft, under "Your threads". The reply says one of two things:
+  - fixed, with a resolve of the thread;
+  - not fixed, with what is still wrong.
+- The dev can edit or drop each reply. The resolve has a switch of its own. A "not fixed" reply is on by default.
+- A thread that the thread checker cannot judge shows as "not judged" and gets no reply.
+- A thread that another person started gets no reply and no resolve. See The review run and its stages for what the Judge makes of it.
+- No agent writes the reply or the resolve. The host sends both at Post review. See Commands and consent.
+
+**Unverified:** the reply and the resolve on a thread that the dev started on a pull request that another person wrote. The trial replied to and resolved the dev's own threads on the dev's own pull requests.
+
+### On the farm: the stall, the walk and the plot
+
+- The Market is a place on the farm canvas: a stall beside the shed, with a count on its sign. A click on the stall opens the Market panel. See Farm view.
+- **The walk.** On Start review a farmhand walks from the rest bed to the stall, takes the crop, walks the lanes to a free plot and plants it. The farm grows as for a Plant.
+- The work item leaves the list of the Market. It stays on the plot while the review run works and while the review draft waits.
+- When the review is posted or discarded, the crop goes back to the stall and the plot is free.
+- A work item that has a plot already gets the farmhand straight on its plot, and keeps the plot after the review.
+- So a plot can hold another person's work item, or an unassigned one, for the length of a review.
+- The stall, the Market panel, the walk from the stall to a plot and the review dialog follow the prototype on the `prototype/board-layout-plots` branch.
+
+**Unverified:** the walk back to the stall. It is not prototyped.
+
+### Commands on another person's planted work item
+
+A work item of another person that stands on a plot for a review takes only the commands of that review:
+
+- Pause, Resume, Stop, Retry stage and feedback on the review run;
+- Post review and Discard on the review draft;
+- Delete transcripts of the review.
+
+- It has no Move to menu, no Fix, no Start work and no Tear down button.
+- The read-only rule of Work items and local state holds for every other command.
+
+### The review draft and the Review tab
+
+- The review draft is what a finished review run leaves for the dev. The host holds it, for both trackers. Neither tracker gets a pending review or a hidden comment.
+- Nothing of it reaches the tracker before the dev's click on Post review.
+- The detail pane shows it in the Review tab. See Farm view.
+- The tab shows the summary first, then the findings by file. Each finding shows its line, its score, its text and the few lines of code that it points at.
+- Each finding has Edit and Drop. A dropped finding can be put back.
+- The replies of the thread checker stand under "Your threads". See The thread checker.
+- The tab has no diff viewer. A link opens the pull request in the tracker.
+- **Under 750 pixels** it is the same tab, in the bottom sheet of the detail pane. Each finding is one row, which opens to edit. See Phone layout.
+- A posted review stays readable from the work item: its findings and its transcripts.
+
+**Unverified:** the Review tab. It is not prototyped, at either width.
+
+### Findings outside the diff
+
+- The host checks the line of each finding against the diff when the review draft is made, and again when the dev edits a finding.
+- A finding on a line outside the diff is marked "in the summary" in the Review tab. It posts as a `file:line` entry at the end of the summary, and not as a line comment. This holds on both trackers alike.
+- A finding with no line goes the same way. A finding of Prove about behavior is one.
+- GitHub's review call is all or nothing: with one comment on a line outside the diff it answers 422, "Line could not be resolved", and posts no review and no summary. The check above keeps such a comment out of the call.
+
+**Unverified:** what Azure DevOps does with a line thread outside the diff, and a comment on a whole file on either tracker. Neither was tried, and the host sends neither.
+
+### Post review and the verdict
+
+- Post review is one click, behind a consent. It sends everything that the review draft still holds: one line comment for each kept finding, the replies and the resolves on the dev's own threads, one summary, and the verdict.
+- **The verdict** is the dev's choice at Post review:
+
+| Verdict | GitHub | Azure DevOps |
+| - | - | - |
+| Comment only, the default | the review event `COMMENT` | no vote |
+| Approve | `APPROVE` | the vote `approve` |
+| Request changes | `REQUEST_CHANGES` | the vote `wait-for-author` |
+
+- The factory never proposes a verdict.
+- The Azure DevOps votes "reject" and "approve with suggestions" are not offered.
+- A review draft with no finding left can still be posted.
+- **GitHub:** the line comments, the summary and the verdict go as one review call. The replies and the resolves are calls of their own.
+- **Azure DevOps:** the host posts the items one by one, the verdict last, and stores each one that the tracker took.
+- The host makes every call, under the dev's login. No agent posts. See Commands and consent.
+- Nothing that was posted is taken back.
+
+**Unverified:** `APPROVE` and `REQUEST_CHANGES` on GitHub, and the votes on Azure DevOps, on a pull request that another person wrote. The trial ran only on pull requests that the dev wrote.
+
+**Unverified:** the review call on GitHub while the dev has a pending review of their own on the pull request.
+
+**Unverified:** the summary of a review as a comment on an Azure DevOps pull request. The trial posted line threads and votes there, and no summary.
+
+### Where the tracker refuses
+
+- **A pull request that the dev wrote, on both trackers alike:** only Comment only shows at Post review, and the start writes nothing. A review of it is still offered.
+- GitHub refuses the rest there. A reviewer request for the author answers 422, "Review cannot be requested from pull request author." `APPROVE` and `REQUEST_CHANGES` on an own pull request answer 422 too. `COMMENT` posts.
+- Azure DevOps would take a vote and a reviewer add from the author. The factory sends neither.
+- **An Azure DevOps pull request that is a draft at Post review:** the host reads the draft flag when Post review opens. Only Comment only shows, with a line that says why. The line threads, the replies, the resolves and the summary post.
+- Azure DevOps refuses the votes `approve` and `wait-for-author` on a draft, with "You cannot vote on draft pull requests."
+- A draft is never offered for review. So this is only the pull request that went back to draft after the Review click.
+- GitHub takes a verdict on a draft, so nothing changes there.
+
+### A failed post
+
+- When a call of Post review fails, the host stops there and raises a Notice with Retry. See Inbox.
+- Retry sends only what is left. What the tracker took stays, and is not sent again.
+- When GitHub's review call answers 422, nothing of that call is posted, and the same Notice opens.
+- Nothing that was posted is taken back after a failure either.
+
+### A moved head
+
+- A review run finishes on the commit that it started on, also when the pull request gets new commits in the meantime.
+- The review draft stays. The pull request then shows the review mark "changed since review".
+- Post review is still offered. Its consent has one more line, which says that the comments are on an older commit.
+- The dev can Discard the review draft and click Review again, for a full review of the new head.
+
+### The end of a review, Stop and Discard
+
+- When the Judge ends, the run is finished and the Notice "Review ready" opens. It pushes as any inbox entry does. See Inbox and Push notifications.
+- The Notice closes when the review draft is posted or discarded.
+- **Post review** sends the review. The host then removes the review worktree, and the plot of a Market work item is free. See Post review and the verdict.
+- **Discard** drops the review draft and posts nothing. The host removes the review worktree, and the plot of a Market work item is free.
+- **Stop on a running review** discards it: the worktree is removed, the plot is free, and the review mark is back to what it was.
+- The write of the start is not taken back by any of the three.
+- A posted review keeps its findings and its transcripts, readable from the work item. Delete transcripts deletes the transcripts of a finished review run, as of any finished run. See Backend.
+
+### Tracker calls of a review
+
+The calls below were tried on 2026-12-30 on macOS, with the dev's own `gh` and `az` logins, on pull requests that the dev wrote. See Trackers for the table of operations.
+
+- **The head on GitHub** is `refs/pull/<n>/head`, and `git fetch origin pull/<n>/head` fetches it.
+- **The head on Azure DevOps:** there is no `refs/pull/<n>/head` there, only `refs/pull/<n>/merge`. So the host fetches the commit id that the pull request reports as `lastMergeSourceCommit`. The worktree is then at the head that the review names.
+- `git worktree add --detach <path> <commit>` cuts the worktree on both.
+- **A line comment on GitHub** is an entry of `comments` in the review call, with its `path` and `line`, and `start_line` for a range. One POST to `pulls/<n>/reviews` with `commit_id`, `body`, `event` and `comments` makes one review with its line comments.
+- **A line thread on Azure DevOps** is a POST to `pullRequestThreads` through `az devops invoke`, with a `threadContext` of `filePath`, `rightFileStart` and `rightFileEnd`. It lands on the line of the file with the status `active`.
+- **A vote on Azure DevOps** is `az repos pr set-vote --id P --vote approve` or `wait-for-author`. A vote adds the dev as a reviewer by itself.
+- **A reply** to a thread of the dev's: on GitHub a POST to `pulls/<n>/comments/<id>/replies`, on Azure DevOps a POST to `pullRequestThreadComments` with the `parentCommentId`.
+- **A resolve:** on GitHub the mutation `resolveReviewThread`, on Azure DevOps a PATCH of the thread to the status `fixed`.
+- **A deleted thread on Azure DevOps** is still in the answer of the threads call, with `isDeleted: true`. The host skips it, as the Threads tab does.
+- **What cannot be taken back:** a submitted review on GitHub can be neither deleted nor dismissed. On Azure DevOps a vote can be reset to 0 and a reviewer removed, but the system threads that each one wrote stay for good. So the factory takes nothing back.
+
+**Unverified:** which of these writes send a notification. One account made every write of the trial, on its own pull requests, so none was seen. That every publish notifies and cannot be recalled is from the documentation.
+
+**Unverified:** a review of a pull request from a fork: the fetch of its head and each write.
+
 ## Linux
 
 ### What phase 2 claims
@@ -3966,6 +4251,23 @@ The tracker research lists four more untested items that no rule in this spec re
 | On Linux: the fork with `--resume <id> --fork-session`. | Outside sessions, Linux |
 
 Confirmed by a trial on macOS with CLI 2.1.358, and so not marked: SIGTERM ends a terminal session cleanly while idle, in the middle of a turn and in a tool call; SIGTERM ends an idle desktop app session and an idle VS Code session; the window of either stays and starts no process by itself within 30 seconds; `--resume <id> --fork-session` under the flags of the spawn command, also after a stop in the middle of a turn or in a tool call; `claude agents --json` answers in about 0.1 seconds and makes no model call.
+
+### Reviewing pull requests
+
+| Fact | Relied on in |
+| - | - |
+| Adding the dev as a reviewer on a pull request that another person wrote, on either tracker. | Reviewing pull requests, Trackers |
+| `APPROVE` and `REQUEST_CHANGES` on GitHub, and the votes `approve` and `wait-for-author` on Azure DevOps, on a pull request that another person wrote. | Reviewing pull requests |
+| A reply and a resolve on a thread that the dev started on a pull request that another person wrote. | Reviewing pull requests, Commands and consent |
+| Which writes of a review send a notification. No trial saw one, since one account made every write on its own pull requests. | Reviewing pull requests, Commands and consent |
+| A review of a pull request from a fork: the fetch of its head and each write. | Reviewing pull requests |
+| The review call on GitHub while the dev has a pending review of their own on the pull request. | Reviewing pull requests |
+| The summary of a review as a comment on an Azure DevOps pull request. | Reviewing pull requests, Trackers |
+| What Azure DevOps does with a line thread outside the diff, and a comment on a whole file on either tracker. The host sends neither. | Reviewing pull requests |
+| Prove in a review run, with its setup and teardown. Nothing of it was built, run or prototyped. | Reviewing pull requests, Pipeline |
+| The Review tab with the review draft, at either width, and the walk back to the stall. Neither is prototyped. | Reviewing pull requests, Farm view |
+
+Confirmed by a trial on macOS on 2026-12-30, with the dev's own `gh` and `az` logins on pull requests that the dev wrote, and so not marked: the fetch of a pull request's head and a detached worktree at it, on both trackers; one review call on GitHub with line comments, a summary and `COMMENT`, also by the author; GitHub's refusal of `APPROVE`, `REQUEST_CHANGES` and a reviewer request on the author's own pull request, and of a review call with a line outside the diff; a line thread with a `threadContext` on Azure DevOps; the votes `approve` and `wait-for-author` on a published pull request there, and their refusal on a draft; a reply and a resolve on the dev's own thread, on both trackers; a deleted thread that the threads call of Azure DevOps still returns. The trial printed no CLI version.
 
 ### Prove
 
