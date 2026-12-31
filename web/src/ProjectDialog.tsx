@@ -15,7 +15,7 @@ import { SendButton } from "./CommandButton";
 import { Confirm, TranscriptsConfirm } from "./Confirm";
 import { PathField, PathPicker } from "./FolderPicker";
 import { FormError } from "./FormError";
-import { passFocusOn } from "./focus";
+import { passFocusOn, showFocus } from "./focus";
 import { PixelSelect, SelectField } from "./SelectField";
 import {
 	navigate,
@@ -573,9 +573,14 @@ function ProjectForm({
 				twice. Without one, the factory removes the worktree, and its branch
 				when no commit is lost.
 			</WorktreeEntryRow>
-			<FormError error={error} />
+			<FormError error={error} sticks />
 			{warning && (
-				<p className="form-warning" role="status" aria-label="Warning">
+				<p
+					ref={showFocus}
+					className="form-warning sticks"
+					role="status"
+					aria-label="Warning"
+				>
 					Saved, but the auth check failed. {warning}
 				</p>
 			)}

@@ -525,12 +525,11 @@ test("a project's name of one long word wraps on a phone wherever it shows", asy
 	await fits(page.getByRole("dialog", { name: "Add a farewell" }));
 });
 
-const focusShows = (page: Page) =>
-	page.evaluate(() => {
-		const focused = document.activeElement as Element;
-		const { x, y, width, height } = focused.getBoundingClientRect();
+const isUncovered = (at: Locator) =>
+	at.evaluate((e) => {
+		const { x, y, width, height } = e.getBoundingClientRect();
 		const top = document.elementFromPoint(x + width / 2, y + height / 2);
-		return focused.contains(top);
+		return e.contains(top);
 	});
 
 test("a refused save is in view on a phone, wherever the project dialog is scrolled to", async ({
@@ -542,17 +541,21 @@ test("a refused save is in view on a phone, wherever the project dialog is scrol
 	await page.goto(farm.host.base);
 	await page.getByRole("button", { name: "Edit project" }).click();
 	const dialog = page.getByRole("dialog", { name: "Edit project" });
-	const name = dialog.getByLabel("Name", { exact: true });
-	await name.press("Enter");
+	const template = dialog.getByLabel("Branch name template");
+	await template.focus();
+	// At the edge where the refusal is to stick.
+	await template.evaluate((e) => e.scrollIntoView({ block: "end" }));
+	await template.press("Enter");
 
 	const refusal = dialog.getByRole("alert");
 	await expect(refusal).toContainText("origin remote is not a URL");
 	await expect(refusal).toBeInViewport({ ratio: 1 });
-	await expect(name).toBeFocused();
+	await expect(template).toBeFocused();
+	expect(await isUncovered(template)).toBe(true);
 	const save = dialog.getByRole("button", { name: "Save" });
 	while (!(await save.evaluate((e) => e === document.activeElement))) {
 		await page.keyboard.press("Tab");
-		expect(await focusShows(page)).toBe(true);
+		expect(await isUncovered(page.locator(":focus"))).toBe(true);
 	}
 	await expect(refusal).toBeInViewport({ ratio: 1 });
 });
@@ -566,15 +569,26 @@ test("the reason for a refused Plant is in view on a phone, at the seed", async 
 	await page.setViewportSize({ width: 360, height: 640 });
 	await page.goto(farm.host.base);
 	await toolbarButton(page, "Seed bag · 1").click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await page.route("**/filters/seed-bag", (route) => route.abort());
+	await bag.getByLabel("Work item id").fill("7");
+	await expect(bag.getByRole("alert")).toContainText("Saving the filter");
 	const plant = page.getByRole("button", { name: "Plant and start work #7" });
 	await plant.press("Enter");
 	await page.getByRole("button", { name: "Start run" }).press("Enter");
 
-	const bag = page.getByRole("dialog", { name: /Seed bag/ });
-	const refusal = bag.getByRole("alert");
-	await expect(refusal).toContainText("Plant failed. #7: ");
+	const refusal = bag.getByRole("alert").filter({ hasText: "Plant failed" });
 	await expect(refusal).toBeInViewport({ ratio: 1 });
 	await expect(plant).toBeInViewport({ ratio: 1 });
+	expect(await isUncovered(refusal)).toBe(true);
+	const tags = bag.getByRole("combobox", { name: "Tags" });
+	await expect(tags).toBeDisabled();
+	await tags.evaluate((e) => {
+		const top = (at: Element) => at.getBoundingClientRect().top;
+		const panel = e.closest(".panel") as Element;
+		panel.scrollTop += top(e) - top(panel) - 20;
+	});
+	expect(await isUncovered(tags)).toBe(false);
 });
 
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
