@@ -1,6 +1,6 @@
-# agents_farm v1 spec
+# agents_farm spec
 
-The locked spec for agents_farm v1. Build tickets are sliced from this file and cite its sections.
+The locked spec for agents_farm: the locked v1 spec and the locked phase 2 part. Build tickets are sliced from this file and cite its sections.
 
 ## Contents
 
@@ -17,9 +17,12 @@ The locked spec for agents_farm v1. Build tickets are sliced from this file and 
 11. [Backend](#backend)
 12. [Frontend stack](#frontend-stack)
 13. [Farm view](#farm-view)
-14. [Testing](#testing)
-15. [Unverified facts](#unverified-facts)
-16. [Out of scope](#out-of-scope)
+14. [Daemon mode](#daemon-mode)
+15. [Config file](#config-file)
+16. [Linux](#linux)
+17. [Testing](#testing)
+18. [Unverified facts](#unverified-facts)
+19. [Out of scope](#out-of-scope)
 
 ## Overview
 
@@ -34,8 +37,8 @@ agents_farm is a factory for one dev on one machine. It polls the work items of 
 
 ### How to read this spec
 
-- This file is the locked spec for v1. It wins over every ticket of the map it came from. A change to the spec is a normal commit to this file.
-- Each section states the rule that stands. The Sources line at the end of a section links the tickets and change comments the rules came from. The tickets are history only.
+- This file is the locked spec for v1 and for phase 2. It wins over every ticket of the maps it came from. A change to the spec is a normal commit to this file.
+- Each section states the rule that stands. The Sources line at the end of a v1 section links the tickets and change comments the rules came from. A phase 2 section has no Sources line. The tickets are history only.
 - The spec uses the terms of `GLOSSARY.md`.
 - A rule marked **Unverified:** rests on a fact that no test has confirmed. The Unverified facts section lists every one.
 - Build tickets cite sections of this file, not map tickets.
@@ -1088,7 +1091,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - The host starts each agent and each script in its own process group.
 - The host records each process id together with the process's start time.
-- The host kills an agent or a script on three occasions only: a missed grace period after Stop or Pause, a skill miss, and orphan cleanup at startup. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` (or its checkout alone) or `git worktree remove` of its own that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process. It also ends a `ps` or `lsof` of its own that it no longer waits for, that process alone.
+- The host kills an agent or a script on four occasions only: a missed grace period after Stop or Pause, a skill miss, orphan cleanup at startup, and a SIGTERM to the factory. On a SIGTERM the host ends every agent, setup script and teardown script by this kill rule, within the grace period, and then exits with 0. See Daemon mode. Apart from those it kills a `git`, `gh` or `az` call that reaches its time limit and a `git worktree add` (or its checkout alone) or `git worktree remove` of its own that outlived the factory. It stores no start time for those two. It reads the first one's right after it starts the call, and the second one's in the same `ps` call that finds the process. It also ends a `ps` or `lsof` of its own that it no longer waits for, that process alone.
 - The host kills nothing when an agent or script exits by itself.
 - A kill takes the process group plus the live descendants found by walking down from the recorded process id. The walk is needed because the Bash tool runs each command in its own process group, so a group kill alone misses every running Bash tool call.
 - The kill signal is SIGKILL. The agent already had the interrupt and the grace period to end cleanly.
@@ -1540,7 +1543,8 @@ A run that cannot go on pauses and waits for the dev. Nothing retries by itself,
 ### Factory restart
 
 - Nothing starts unasked after a restart, with three exceptions: the clean teardown, the end of a plain teardown that the restart cut off, and the waiting line. See Teardown.
-- **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner.
+- **What counts as a restart:** every start after a factory ended, however it ended: a stop by SIGTERM, a crash, a kill by the system, and a start by the unit of daemon mode. The rules of this section hold for each alike. A run whose agent the SIGTERM handler ended comes up paused with the same Notice as a run that a crash interrupted. See Daemon mode.
+- **Orphans:** at startup, before it answers the first request, the host kills any agent, setup script and teardown script left from before the restart, by the kill rule in Agent runner. So a daemon that the unit started again never has two agents on one run.
 - **A copied, moved or older data folder:** the host kills no agent and no script at the first start on it. The process ids in a copy are those of the original's agents. The host tells it by the path that the last start stored. A folder with no path yet, from an older factory, counts as copied too, since a copy of it looks the same. All else in this section still happens. A copy carries the factory id of the original, since the host cannot tell a copied folder from a moved one. So in a clone that both use, each takes the other's worktrees for its own. Give the projects of a copy other clones before you start a run there. At no start on it does a copy end a git of the original, nor the original one of the copy. See the next point.
 - **A git of another factory in the worktree:** the host ends a `git worktree add`, its checkout or a `git worktree remove` only when its own factory started it. Each such git gets the data folder as its stdin, which the checkout inherits. The host reads that stdin before a kill, with `lsof` on macOS and in `/proc` on Linux. The system names the folder by its present path, so the host still knows its own git after a move of the data folder on the same volume. A git with another stdin stays alive: one of the factory on the original or on a copy, one that the dev or an agent started, and one from a factory before this rule. While it lives, a run start for the same work item is refused, or ends in the "not started" Notice when it waited in the line. The message names the worktree. It says to leave the work item to the other factory, and to try again later only when the git is not that of another factory. Once that git has ended, a triage start, a start into a kept worktree and a take-back take the worktree of the other factory for their own. While such a git lives, the take-back of a cut-off start changes nothing, in the clone or on the tracker. An un-plant answers with the error and leaves the run waiting. A Plant whose turn came ends in the "not started" Notice, and the host does not take back later what it left. The Notice lists what the start can have left and what the dev does about each once that git has ended, unless it is another factory's: the worktree and the new branch, with the command that removes each, and the claim, the ready tags and the Azure DevOps state, each only when the start was about to write it. The worktree of a triage start needs nothing, since the next triage of the work item replaces it. When the folder may not be the one that the start made, the Notice says to save first what the dev needs from it.
 - **A stage that was in flight:** the run comes up paused, with a Notice that the restart interrupted it. Retry stage starts a fresh agent. In Review it starts only the reviewers that were not done.
@@ -1668,7 +1672,7 @@ The inbox has exactly three entry kinds.
 Every entry carries:
 
 - kind
-- project
+- project, if any
 - work item, if any
 - run, stage and agent, if any
 - created time
@@ -1737,6 +1741,11 @@ Each row is one condition that raises a Notice. A Notice button does what the ac
 | A final browser check passed without a usable clip, the upload of the clip fails, or the factory ended during the upload | clip failed | the reason, with the tracker's own error for a failed upload | Dismiss | the dev dismisses it |
 | The factory stops a run because its work item goes to another assignee or gains `ready-for-human`. For a working or rework run, a stop because the item became Done or Hidden shows only in the teardown Notice above. For a triage run, or a run whose worktree folder is gone, it raises this Notice. | stopped outside | what changed on the work item | Dismiss | the dev dismisses it |
 | The Summary stage ends | run finished | the run's summary | Dismiss | the dev dismisses it |
+| The binary on disk is no longer the one that the daemon runs | new version | the new version, and the command `agents_farm daemon restart` | none | the daemon is restarted |
+| The host cannot use the config file while it runs | config file | the file, the key and the reason, and that the last good `tracker_writes` value holds | none | the host can use the file again |
+
+- The new version Notice and the config file Notice belong to no project and to no work item. The factory has at most one of each at a time. See Daemon mode and Config file.
+- A crash of the factory raises no Notice of its own. The restart Notice on each run that it interrupted is the only one, and a crash with no run in flight raises none.
 
 - A `gh` error is a login problem when it names `HTTP 401` or `gh auth login`. Both were seen with `gh` 2.106.1, for a bad token and for no login.
 - An `az` error is a login problem when it names `az login`, `az devops login`, `TF400813` or `requires user authentication`. The last one is the extension's text for a rejected token, read from its source. `az` answers an unknown organization with the same text as a missing login, so the Notice names both causes.
@@ -1809,8 +1818,8 @@ The backend is one Rust process, the host. It keeps durable state in one SQLite 
 
 - The factory keeps everything it stores in one data folder.
 - The data folder defaults to a folder under the home directory.
-- The data folder holds the SQLite file and the run files.
-- One factory runs on a data folder at a time. It holds a lock on a file in the folder, and a second one says so and ends before it opens the SQLite file. On a file system without locks the factory prints that and goes on.
+- The data folder holds the SQLite file, the run files and the config file `config.toml`. In daemon mode it also holds the daemon's log, `daemon.log` and `daemon.log.1`. While remote access is on, or was on before, it holds the folder `tailscale`. See Config file, Daemon mode and Remote access.
+- One factory runs on a data folder at a time, daemon or foreground. It holds a lock on a file in the folder, and a second one says so and ends before it opens the SQLite file. That is a refused start: the second one exits with 1 in the foreground, and with 0 under the unit of daemon mode, after it wrote the reason to `daemon.log`. See Daemon mode. On a file system without locks the factory prints that and goes on.
 - Nothing the factory stores lands in a project's clone or in a worktree, with three exceptions in the clone: the factory worktrees, git's own record of each, and one ignore rule in the clone's exclude file. See Factory worktrees below.
 
 ### What the SQLite file stores
@@ -1982,7 +1991,7 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Override | Default | Reason |
 | - | - | - |
 | Data folder | A folder under the home directory | A development instance never opens another instance's SQLite file. |
-| Port | | Same as the data folder. |
+| Port | 4510 | Same as the data folder. |
 | Poll interval | 60 seconds | Tests poll in a fraction of a second. |
 | Heartbeat interval | 15 seconds | Tests read a heartbeat without waiting 15 seconds. |
 | Grace period of Pause and Stop | 10 seconds | Tests reach the kill without waiting 10 seconds. |
@@ -1991,8 +2000,10 @@ The id of a project, a run, an agent or an inbox entry is never used again, so n
 | Highest farmhand limit | 24 | A dev whose machine and plan can carry more agents allows a higher limit. |
 | Tracker writes | on | The dev tries the factory without changing a real tracker. |
 
-- The tracker writes override is the only one the host reads while it runs. It reads the file that `AGENTS_FARM_ENV_FILE` names, again on every use, so a change needs no restart. The dev scripts name the repo's `.env`. When no file is named, or the file is missing or has no such line, it reads its own environment.
-- Any value but `on` is off, so a typo never writes to a tracker.
+- Each override is an environment variable. All but the data folder are also keys of the config file, `config.toml` in the data folder. A variable that is set wins over the file, and the file wins over the default. See Config file for the keys, the variables and a file that the host cannot use.
+- The data folder has a variable only, `AGENTS_FARM_DATA_DIR`, since the config file lives in that folder.
+- Tracker writes is the only setting that the host reads while it runs. It reads `tracker_writes` from the config file again on every use, so a change needs no restart. A set `AGENTS_FARM_TRACKER_WRITES` variable wins over the file and pins the switch until a restart. No other file is read: the factory has no env file.
+- For the variable, any value but `on` is off, so a typo never writes to a tracker. In the file the key is a TOML boolean, and any other type makes the file one that the host cannot use.
 - The host checks the switch every second. It logs the setting at startup and on every change, and sends a fresh snapshot, whose `trackerWrites` says whether they are on. The top bar shows "Tracker writes off" while they are off.
 - While tracker writes are off, the host skips the claim, the state move, the tag removal and the claim release, and logs each skip. A Stop then leaves a claim made earlier on the work item. A new agent is told to write nothing and to put its label and comment, or its pull request's title and description, in the outcome's summary. It cannot push either.
 - An agent keeps the setting it started with, so a change to off does not stop an agent that is already live. Pause or Stop does.
@@ -2024,6 +2035,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - The build makes a draft release with one archive per platform and their checksums. The dev publishes it by hand.
 - Publishing the release pushes a formula with the same archives to the Homebrew tap `kurokeita/homebrew-brew`. Not earlier: nobody can download the archives of a draft.
 - The macOS binaries are not signed or notarized, so macOS blocks a downloaded copy until the dev allows it.
+- The formula has no `service` block, so `brew services` does not run the factory. Its caveats say that the daemon keeps running the old binary after an upgrade until `agents_farm daemon restart`. See Daemon mode for the binary's command line and for an upgrade.
 - No crate is chosen for SQLite or for server-sent events.
 
 **Unverified:** no Rust crate was checked for SQLite or server-sent events, and `rust-embed` was checked in its registry and docs only, never run.
@@ -2034,6 +2046,7 @@ Behind the Vite dev server the `Host` header is the backend's own and `Origin` i
 - A reload is a real restart: agents die and their runs come up paused. See Run lifecycle.
 - The frontend's event stream reconnects after the restart. See Frontend stack.
 - A development instance sets its own data folder and port through the environment overrides.
+- In development the dev turns tracker writes on and off in the `config.toml` of the development data folder, not in the repo's `.env`.
 
 ### Transcript retention and deletion
 
@@ -2461,6 +2474,208 @@ One dialog adds a project and edits one. It holds these fields:
 
 Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/agents_farm/pull/33), [Hats that tell farmhands apart](https://github.com/kurokeita/agents_farm/issues/34), [Board layout with inbox and transcript panels](https://github.com/kurokeita/agents_farm/issues/15), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827528378), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7827955072), [Board layout with inbox and transcript panels, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/15#issuecomment-7828651035), [Plot lifecycle and farm growth](https://github.com/kurokeita/agents_farm/issues/25), [The product's own farmhand character](https://github.com/kurokeita/agents_farm/issues/27), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829501621), [The product's own farmhand character, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/27#issuecomment-7829598999), [Farmhands walking back to the rest bed](https://github.com/kurokeita/agents_farm/issues/28), [Farmhands walking back to the rest bed, change of 2026-12-18](https://github.com/kurokeita/agents_farm/issues/28#issuecomment-7829813317), [Local state model and its derivation](https://github.com/kurokeita/agents_farm/issues/6), [Agent runner design](https://github.com/kurokeita/agents_farm/issues/8), [Stage failure, resume and restart recovery](https://github.com/kurokeita/agents_farm/issues/10), [Project configuration schema](https://github.com/kurokeita/agents_farm/issues/11), [Backend architecture: persistence, polling and realtime channel](https://github.com/kurokeita/agents_farm/issues/12), [Frontend stack](https://github.com/kurokeita/agents_farm/issues/14), [Rework after the draft](https://github.com/kurokeita/agents_farm/issues/16), [Inbox protocol detail](https://github.com/kurokeita/agents_farm/issues/19), [Concurrency and cleanup of runs and worktrees](https://github.com/kurokeita/agents_farm/issues/20), [MUI after the farm look](https://github.com/kurokeita/agents_farm/issues/21), [Transcript retention](https://github.com/kurokeita/agents_farm/issues/22), [Browser test stages: sign-in and clip attachment](https://github.com/kurokeita/agents_farm/issues/23), [Removing a project](https://github.com/kurokeita/agents_farm/issues/29), [Repository license](https://github.com/kurokeita/agents_farm/issues/31)
 
+## Daemon mode
+
+In daemon mode the system runs the factory in the background, as the daemon. It starts the daemon at login and starts it again when it ends by a fault. A factory that the dev starts in a terminal is the foreground factory. Both are the same binary, and every other rule of this spec holds for both.
+
+### The command line
+
+| Command | What it does |
+| - | - |
+| `agents_farm` | Runs the foreground factory. |
+| `agents_farm --version` | Prints the version. |
+| `agents_farm daemon on` | Writes the unit, loads it and sets the start at login. |
+| `agents_farm daemon off` | Stops the daemon and removes the unit. |
+| `agents_farm daemon restart` | Stops the daemon and starts it again. |
+| `agents_farm daemon status` | Says whether the daemon runs, with its process id, version, port and data folder, the unit's variables and the state of remote access. |
+| `agents_farm daemon logs` | Follows the file `daemon.log`. |
+
+- Any other argument is an error, and no factory starts.
+- The `daemon` subcommand is the only way to turn daemon mode on and off. The Homebrew formula has no `service` block. See Backend.
+- The unit is a launchd agent on macOS and a systemd user unit on Linux.
+
+### What `daemon on` checks and writes
+
+`daemon on` does these steps in order:
+
+1. **The data folder.** When a foreground factory holds the data folder, the command names the folder, writes nothing and exits with 1.
+2. **The tools.** It looks for `claude`, `gh`, `az`, `git` and `tailscale` on the `PATH` of the shell that ran it. When one is missing, it names it, writes nothing and exits with 1.
+3. **The unit.** It writes the unit with that `PATH`. When its shell set `AGENTS_FARM_DATA_DIR`, it writes that variable too. It writes no other variable. See Config file for what it says about the ones it left out.
+4. **Lingering, on Linux.** When lingering is off for the user, it prints the `loginctl enable-linger` command. It does not run it.
+5. **The start.** It loads the unit and waits until the factory answers on its port. When the factory does not answer, it prints the reason from `daemon.log` and exits with 1.
+
+- **Already on:** `daemon on` writes the unit again with the present `PATH` and data folder, and then restarts the daemon by the same ask as `daemon restart`. That is how the dev gives the daemon a new `PATH` after they install a tool.
+- A unit written with the `PATH` of the shell finds every tool. Confirmed on macOS 27.2.1 with `claude` 2.1.358, `gh` 2.108.0 and `tailscale` 1.106.7, for a unit loaded by hand.
+
+**Unverified:** the check for lingering, and that `loginctl enable-linger` keeps the daemon alive after the last logout.
+
+### The unit
+
+- **Its place:** `~/Library/LaunchAgents` on macOS, where the agent runs in the dev's GUI session. `~/.config/systemd/user` on Linux.
+- **No shell:** neither launchd nor systemd runs a shell, so the daemon reads no shell profile. The unit carries the `PATH` for that reason. The `PATH` of a bare launchd job is `/usr/bin:/bin:/usr/sbin:/sbin`, where only `git` and `ssh` are found. Confirmed on macOS 27.2.1.
+- **The start:** at login. On macOS the daemon lives only while the dev is logged in to the GUI. On Linux the user's service manager ends about 10 seconds after the user's last session, and the daemon with it, unless lingering is on.
+- **The time to end:** the unit gives the daemon the grace period plus a margin before the system kills it.
+- **The output:** the unit sends stdout and stderr to `daemon.log` in the data folder, on both systems. Linux does not use the journal.
+- **The mark:** the unit marks its start, so the factory knows that it runs as the daemon. A refused start rests on it.
+- **Start again:** see the next section.
+
+**Unverified:** a start at login on macOS. The unit was loaded by hand in a session that was logged in. No logout, restart, locked screen or locked Keychain was tried.
+
+**Unverified:** the systemd user unit on Linux: its place, its load and its start at login, the end of the user's service manager after the last session, and its output to a file instead of the journal.
+
+**Unverified:** the released binary under the unit that `daemon on` writes. The trials ran the 0.1.0 binary under a unit written by hand, and a script under the unit as specified.
+
+### When the unit starts the daemon again
+
+- The unit starts the daemon again after every end but an exit with 0: a panic, any other exit that is not 0, and a kill by the system, such as for lack of memory.
+- It never starts the daemon again after a stop. The SIGTERM handler ends in an exit with 0, and `daemon off` unloads the unit.
+- It waits 10 seconds before each start and has no limit on the tries. A daemon that fails at every start is tried again until the dev turns daemon mode off.
+- **launchd:** `KeepAlive` with `SuccessfulExit` false, no `Crashed` key and no `ThrottleInterval`. The 10 seconds are launchd's own default. launchd cannot tell one exit code that is not 0 from another. Confirmed on macOS 27.2 with a script in place of the factory: a start 10 seconds after exit 101, exit 1, SIGKILL, SIGABRT and a death by SIGTERM, and none after exit 0.
+- **systemd:** `Restart=on-failure`, `RestartSec=10` and `StartLimitIntervalSec=0`. Under `Restart=on-failure` a death by SIGTERM counts as a clean end, unlike on launchd. The handler makes that case an exit with 0 on both.
+- A crash raises no Notice of its own. See Inbox.
+
+**Unverified:** the three systemd settings, and that a death by SIGTERM counts as clean under them. Nothing was run on Linux.
+
+**Unverified:** a real Rust panic and a real kill for lack of memory under the unit, and a daemon that fails at every start over more than a few tries.
+
+### Refused start
+
+- A refused start is a start that the factory stops itself, with a worded reason, before it serves. It is not a crash.
+- There are three: another factory holds the lock on the data folder, the host cannot use the config file, and the port is taken.
+- **In the foreground** the factory prints the reason and exits with 1.
+- **Under the unit** the factory writes the reason to `daemon.log` and exits with 0, so nothing starts it again.
+- The lock has no exit code of its own. Whichever factory comes second on a data folder ends, daemon or foreground. See Backend.
+- `daemon on` and `daemon restart` print the reason and exit with 1.
+- `daemon status` shows the reason while the unit is loaded and nothing runs.
+- A refused start at login shows only in `daemon status` and in the log.
+
+### The daemon's log
+
+- The log is `daemon.log` in the data folder. It holds stdout and stderr of the daemon, in order.
+- The daemon appends to it.
+- A start that finds the file over 10 MB first moves it to `daemon.log.1`, in place of the one that was there. So at most two files exist.
+- The foreground factory writes to its terminal and not to the log.
+
+### Stop, restart and SIGTERM
+
+- **The signal:** both systems stop the daemon with SIGTERM, and with SIGKILL when the unit's time to end has passed.
+- **The handler:** the factory handles SIGTERM, as the daemon and in the foreground. It ends every agent, setup script and teardown script by the kill rule in Agent runner, within the grace period. It stops its `tailscaled`. Then it exits with 0.
+- **The next start** treats those runs as any factory restart does: each comes up paused with the restart Notice, and the dev clicks Retry stage. Nothing starts unasked. See Run lifecycle.
+- **The ask:** `daemon off` and `daemon restart` print how many runs work or wait. When there is at least one, they ask y/N before they stop the daemon. `--yes` skips the ask.
+- Both wait until the daemon is gone and say so. `daemon restart` then waits until the factory answers on its port, as `daemon on` does.
+- **What the system's stop reaches on macOS:** launchd ends the process group of the job whenever the job's process is gone, however it went. The factory starts each agent and script in its own process group, so launchd reaches none of them. Only the handler ends them. Confirmed on macOS 27.2.1.
+- **What it reaches on Linux:** systemd signals every process of the unit, the agents and scripts included.
+- **After a SIGKILL or a crash** the agents and scripts live on as orphans until the next start, which kills them before it answers the first request. See Run lifecycle.
+
+**Unverified:** the SIGTERM handler on Linux, and that systemd ends every process of the unit, those in their own process group included.
+
+**Unverified:** whether an orphaned agent keeps working once its pipes to the dead daemon are closed.
+
+### Upgrade
+
+- An upgrade of the installed binary does not restart the daemon. The old process keeps running the old binary.
+- The daemon sees that the binary on disk is no longer the one that it runs, and raises one Notice. The Notice names the new version and the command `agents_farm daemon restart`. See Inbox.
+- The daemon never restarts itself, and no button restarts it.
+
+### Logins and the environment under the unit
+
+- The daemon uses the same logins as the foreground factory. The system gives it `HOME`, which `az`, `gh`, `claude` and `git` need to find them.
+- **On macOS** each of these worked from a launchd job, with no prompt and no dialog: `claude` read its login from the Keychain, `gh` read its token from its plain file `hosts.yml`, `az` read its files under `~/.azure`, and `git` and `ssh` reached GitHub over SSH, since launchd gives the job `SSH_AUTH_SOCK`. One agent ran there to its end and made a tool call. Confirmed on macOS 27.2.1 with `claude` 2.1.358, `gh` 2.108.0, `azure-cli` 2.90.0 with `azure-devops` 1.0.11, `git` 2.54.0 and OpenSSH 10.5p1.
+- **On Linux** `az` reads plain files under `~/.azure`, and `claude` reads `~/.claude/.credentials.json`. `gh` keeps its token in the Secret Service.
+
+**Unverified:** `gh` reading its token from the Keychain in a launchd job. On the trial Mac it read the plain file.
+
+**Unverified:** every login on Linux under a systemd user unit, and `gh` reading its token from the Secret Service in a background job.
+
+**Unverified:** the factory's own calls under the unit. The trial's agent got its prompt as an argument, not as stream-json on stdin, and ran without `--permission-prompt-tool` and `--settings`.
+
+### The child `tailscaled`
+
+- While remote access is on, the factory runs the tagged `tailscaled` as its own child. There is no second unit. See Remote access for the switch, the states of remote access and the Service.
+- Remote access does not need daemon mode. A foreground factory with remote access on starts its `tailscaled` too.
+- **Start:** the factory starts it as a plain child in the factory's own process group, unlike an agent: `tailscaled --tun=userspace-networking --statedir=<data folder>/tailscale --socket=<data folder>/tailscale/tailscaled.sock --port=0`. It needs no root.
+- **State:** the folder `tailscale` in the data folder. The state outlives a stop, so a later start needs no login. A factory on another data folder has no state.
+- **A `tailscaled` that dies or will not start:** the factory starts it again with a growing wait, up to one try a minute.
+- **A missing `tailscaled` binary:** the factory starts nothing. See Remote access for what the dev sees.
+- **End:** the factory stops its `tailscaled` when remote access goes off and on its own stop.
+- **After a crash or a SIGKILL of the factory on macOS:** launchd ends the `tailscaled` with the process group of the job. So it never outlives the daemon, and the daemon that starts next finds the socket free.
+- A `tailscaled` that the unit started again was back online with no login 3.6 seconds after the load, with its tag and its serve config. Confirmed on macOS 27.2.1 with `tailscaled` 1.106.7, with a script as its parent.
+
+**Unverified:** the `tailscaled` with the released binary as its parent, and as the child of a foreground factory, where no launchd ends it after a crash.
+
+**Unverified:** the `tailscaled` as the factory's child on Linux.
+
+## Config file
+
+The config file is `config.toml` in the data folder. It holds the host's own settings. It is not Settings, the pane, whose values are in the SQLite file.
+
+### The file and its keys
+
+- At a start that finds no config file, the host creates it with all eight keys at their default values. It writes the defaults, not the values of variables that are set.
+- That is the host's only write to the file. It never rewrites a file that is there, and the page neither shows nor changes a value of it. After the first start only the dev edits the file, by hand.
+- The keys are flat, with no sections. Each key is its variable's name without the prefix, in lower case.
+
+| Key | Variable | Default |
+| - | - | - |
+| `port` | `AGENTS_FARM_PORT` | 4510. 0 picks a free port. |
+| `poll_interval_ms` | `AGENTS_FARM_POLL_INTERVAL_MS` | 60000 |
+| `heartbeat_ms` | `AGENTS_FARM_HEARTBEAT_MS` | 15000 |
+| `grace_ms` | `AGENTS_FARM_GRACE_MS` | 10000 |
+| `tracker_timeout_ms` | `AGENTS_FARM_TRACKER_TIMEOUT_MS` | 60000 |
+| `git_timeout_ms` | `AGENTS_FARM_GIT_TIMEOUT_MS` | 300000 |
+| `max_farmhands` | `AGENTS_FARM_MAX_FARMHANDS` | 24 |
+| `tracker_writes` | `AGENTS_FARM_TRACKER_WRITES` | `true` |
+
+- `tracker_writes` is a TOML boolean. Its variable keeps the values `on` and `off`.
+- Each value has the bounds of its variable.
+- A key that the file leaves out takes its default.
+- A default that a later version changes does not reach a file that already holds the old value.
+- See Backend for what each setting is for.
+
+### What stays in the environment
+
+- The data folder: `AGENTS_FARM_DATA_DIR` is the only way to move it, since the file lives in it.
+- The Vite port, the variables of the live suite and the scenario variable of the fakes. No released factory reads these three.
+
+### What wins
+
+- A variable that is set wins over the file. The file wins over the default.
+- The variables stay, so the tests of the gate and the dev scripts set them as before.
+
+### What applies with no restart
+
+- Only `tracker_writes`. The host reads it from the file on every use. See Backend.
+- The host reads the other seven keys at its start. A changed value needs a restart.
+- A set `AGENTS_FARM_TRACKER_WRITES` variable pins the switch until a restart.
+
+### A file that the host cannot use
+
+The host cannot use a file that is not TOML, or that holds an unknown key, a value of the wrong type or a value out of its bounds.
+
+- **At a start** that is a refused start. The message names the file, the key and the reason. See Daemon mode for where it goes and the exit code.
+- **While the host runs** it keeps the last good `tracker_writes` value and raises a Notice. See Inbox.
+- **A file that disappears while the host runs** means the default: tracker writes are on, with no Notice. The host creates the file again only at its next start. So the dev deletes the file to go back to the defaults.
+
+### The config file and the unit
+
+- `daemon on` writes only the `PATH` and the data folder variable into the unit. See Daemon mode.
+- It names every other `AGENTS_FARM_*` variable of its shell that it left out, and says to put the value in the config file.
+- A changed value in the config file needs `daemon restart`, never `daemon on` again.
+
+## Linux
+
+### What phase 2 claims
+
+- Phase 2 holds on Linux for every part, with daemon mode, the start at login and remote access included.
+- No Linux fact needs a run before this spec is locked. Each Linux fact that was not run is marked **Unverified** where it stands and listed in Unverified facts.
+- That covers the systemd user unit and lingering, the SIGTERM handler, the readings from `/proc`, the tagged `tailscaled`, the stop and resume of an outside session, and the read of Claude's usage. See Daemon mode, Signboard, Remote access and Outside sessions.
+
+### How a Linux fact loses its mark
+
+- **A fact that needs no login** becomes a gate test in its build ticket: the systemd user unit, lingering, the SIGTERM handler and the readings from `/proc`. CI's Linux runner runs it, since it has systemd, `sudo` and a real `/proc`. The fact loses its mark when its test passes there.
+- **A fact that needs a login** becomes a live-suite case: the read of Claude's usage, the stop and resume of an outside session, and the tagged `tailscaled`. It keeps its mark until someone runs the live suite on Linux. See Testing.
+- Nothing else is added for Linux: no virtual machine, no container and no extra CI workflow.
+
 ## Testing
 
 The factory is tested mostly through its own API, against fake `claude`, `az` and `gh` executables and real git. One gate runs in the agent's worktree and again in CI. Only a live suite against the real CLIs stays outside the gate.
@@ -2542,7 +2757,7 @@ Sources: [Dev decisions on the spec pull request](https://github.com/kurokeita/a
 
 ## Unverified facts
 
-Each fact below is marked **Unverified:** in the section that relies on it. No test has confirmed it. The opt-in live suite holds a case for each one it can reach, and that suite must pass once before v1. See Testing.
+Each fact below is marked **Unverified:** in the section that relies on it. No test has confirmed it. The opt-in live suite holds a case for each one it can reach, and that suite must pass once before v1. See Testing. See Linux for how a Linux fact of phase 2 loses its mark.
 
 ### Azure DevOps
 
@@ -2630,6 +2845,25 @@ The tracker research lists four more untested items that no rule in this spec re
 | Fact | Relied on in |
 | - | - |
 | Fake executables on `PATH` are enough to redirect every CLI call the host makes. | Testing |
+
+### Daemon mode
+
+| Fact | Relied on in |
+| - | - |
+| A start of the unit at login on macOS, after a logout or a restart, and with a locked screen or a locked Keychain. | Daemon mode |
+| The released binary under the unit that `daemon on` writes. | Daemon mode |
+| A real Rust panic and a real kill for lack of memory under the unit, and a daemon that fails at every start over more than a few tries. | Daemon mode |
+| `gh` reads its token from the Keychain in a launchd job. | Daemon mode |
+| The factory's own calls to `gh`, `az` and `claude` under the unit, with the prompt as stream-json on stdin and with `--permission-prompt-tool` and `--settings`. | Daemon mode |
+| Whether an orphaned agent keeps working once its pipes to the dead daemon are closed. | Daemon mode |
+| The `tailscaled` with the released binary as its parent, and as the child of a foreground factory after a crash. | Daemon mode |
+| On Linux: the systemd user unit, with its place, its load, its start at login and its output to a file instead of the journal. | Daemon mode, Linux |
+| On Linux: `Restart=on-failure`, `RestartSec=10` and `StartLimitIntervalSec=0`, and that a death by SIGTERM counts as clean under them. | Daemon mode, Linux |
+| On Linux: the user's service manager ends about 10 seconds after the last session unless lingering is on, and the check that `daemon on` makes for it. | Daemon mode, Linux |
+| On Linux: systemd ends every process of the unit, those in their own process group included. | Daemon mode, Linux |
+| On Linux: the factory's SIGTERM handler. | Daemon mode, Agent runner, Linux |
+| On Linux: `gh`, `az` and `claude` find their logins under a systemd user unit, `gh` in the Secret Service. | Daemon mode, Linux |
+| On Linux: the tagged `tailscaled` as the factory's child. | Daemon mode, Remote access, Linux |
 
 ## Out of scope
 
