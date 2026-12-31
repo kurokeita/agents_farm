@@ -528,8 +528,9 @@ test("a project's name of one long word wraps on a phone wherever it shows", asy
 const isUncovered = (at: Locator) =>
 	at.evaluate((e) => {
 		const { x, y, width, height } = e.getBoundingClientRect();
-		const top = document.elementFromPoint(x + width / 2, y + height / 2);
-		return e.contains(top);
+		return [0.1, 0.5, 0.9].every((part) =>
+			e.contains(document.elementFromPoint(x + width / 2, y + height * part)),
+		);
 	});
 
 test("a refused save is in view on a phone, wherever the project dialog is scrolled to", async ({
