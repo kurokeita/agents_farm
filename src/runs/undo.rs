@@ -272,13 +272,20 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
 fn left_for_the_dev(cut: &Cut, written: &StartWrites, worktree: &Path, stage: Stage) -> String {
     let (clone, path) = (quoted(&cut.clone_path), quoted(&worktree.to_string_lossy()));
     let mut left = vec![if stage == Stage::Triage {
-        "The worktree: leave it. The next triage of this work item replaces it.".into()
+        "The worktree: the next triage of this work item replaces it.".into()
     } else {
-        format!("The worktree: run `git -C {clone} worktree remove --force --force {path}`.")
+        format!(
+            "The worktree: run `git -C {clone} worktree remove --force --force {path}`. If git refuses, delete the folder and run it again."
+        )
     }];
+    if worktree.exists() && !cut.made(worktree) {
+        left[0] +=
+            " That start may not have made this folder, so first move out of it what you need.";
+    }
     if let Some(branch) = &cut.branch {
+        let name = quoted(branch);
         left.push(format!(
-            "The branch `{branch}`: run `git -C {clone} branch -D {branch}` after that."
+            "The branch `{branch}`: run `git -C {clone} branch -D {name}` after that."
         ));
     }
     if written.claimed {
@@ -287,14 +294,14 @@ fn left_for_the_dev(cut: &Cut, written: &StartWrites, worktree: &Path, stage: St
     for tag in &written.untagged {
         left.push(format!("The tag `{tag}` on the tracker: add it again."));
     }
-    if let Some((from, _)) = &written.moved {
+    if let Some((from, to)) = &written.moved {
         left.push(format!(
-            "The state on the tracker: set it back to `{from}`."
+            "The state on the tracker: set it back to `{from}` if it is still `{to}`."
         ));
     }
     let left = left.join("\n- ");
     format!(
-        "The cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before you start a run:\n\n- {left}"
+        "The cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before a new run of this work item starts:\n\n- {left}"
     )
 }
 
@@ -445,7 +452,7 @@ mod tests {
 
     #[test]
     fn what_is_left_names_the_state_from_before_and_no_branch_that_the_start_did_not_make() {
-        let cut = Cut {
+        let mut cut = Cut {
             clone_path: "/clone".into(),
             branch: None,
             folder: None,
@@ -459,8 +466,34 @@ mod tests {
 
         let (_, left) = left.split_once("\n\n").unwrap();
         let remove = "git -C '/clone' worktree remove --force --force '/clone/worktree'";
-        let state = "The state on the tracker: set it back to `New`.";
-        assert_eq!(left, format!("- The worktree: run `{remove}`.\n- {state}"));
+        let state = "set it back to `New` if it is still `Committed`.";
+        assert_eq!(
+            left,
+            format!(
+                "- The worktree: run `{remove}`. If git refuses, delete the folder and run it again.\n- The state on the tracker: {state}"
+            )
+        );
+
+        cut.branch = Some("o'brien/41".into());
+        let left = left_for_the_dev(&cut, &written, Path::new("/clone/worktree"), Stage::Verify);
+        assert!(left.contains(r"branch -D 'o'\''brien/41'`"), "{left}");
+    }
+
+    #[test]
+    fn what_is_left_warns_of_a_folder_that_the_start_may_not_have_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut cut = Cut {
+            clone_path: "/clone".into(),
+            branch: None,
+            folder: None,
+        };
+        for stage in [Stage::Verify, Stage::Triage] {
+            for made in [false, true] {
+                cut.folder = made.then(|| Folder::at(folder.path()).unwrap());
+                let left = left_for_the_dev(&cut, &StartWrites::default(), folder.path(), stage);
+                assert_eq!(left.contains("first move out of it"), !made, "{left}");
+            }
+        }
     }
 
     #[tokio::test]

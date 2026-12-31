@@ -11559,16 +11559,16 @@ async fn a_cut_off_plant_that_is_refused_over_a_git_of_another_factory_names_wha
         farm.stop_run(1).await;
 
         let remove = format!("git -C '{clone}' worktree remove --force --force '{path}'");
-        let delete = format!("git -C '{clone}' branch -D {BRANCH}");
+        let delete = format!("git -C '{clone}' branch -D '{BRANCH}'");
         let left = if command == "work" {
             format!(
-                "- The worktree: run `{remove}`.\n- The branch `{BRANCH}`: run `{delete}` after that.\n- The claim on the tracker: unassign yourself.\n- The tag `ready-for-agent` on the tracker: add it again."
+                "- The worktree: run `{remove}`. If git refuses, delete the folder and run it again.\n- The branch `{BRANCH}`: run `{delete}` after that.\n- The claim on the tracker: unassign yourself.\n- The tag `ready-for-agent` on the tracker: add it again."
             )
         } else {
-            "- The worktree: leave it. The next triage of this work item replaces it.\n- The claim on the tracker: unassign yourself.".into()
+            "- The worktree: the next triage of this work item replaces it.\n- The claim on the tracker: unassign yourself.".into()
         };
         farm.until_not_started(&format!(
-            "try again once it has ended.\n\nThe cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before you start a run:\n\n{left}"
+            "try again once it has ended.\n\nThe cut-off start can have left what is listed here, and the host does not take it back later. If that git is not another factory's, do this once it has ended and before a new run of this work item starts:\n\n{left}"
         ))
         .await;
         assert!(worktree.exists());
