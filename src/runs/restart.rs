@@ -6,10 +6,12 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use crate::settings;
+
 use super::rework::Rework;
 use super::{
     Run, Start, finish, first_turns, go_on_from_line, next_stage, reported, stage_in,
-    stage_outcome, start_from_line, teardown,
+    stage_outcome, start_from_line, teardown, waits_for_a_poll,
 };
 use crate::farmhands::{Farmhand, Request};
 use crate::inbox::INTERRUPTED;
@@ -32,19 +34,15 @@ struct CutOff {
 }
 
 /// Where the data folder was at the last start.
-pub const TABLE: &str = "
-    CREATE TABLE IF NOT EXISTS data_folder (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        path TEXT NOT NULL
-    );";
+const DATA_FOLDER: &str = "host.data_folder";
 
 /// Before the first request and the first poll, which would find runs at work that are not.
 pub async fn recover(state: &Arc<AppState>) {
     let cut_off = cut_off_agents(state);
     let folder = state.data_dir.to_string_lossy();
-    let before: Vec<String> = state.rows("SELECT path FROM data_folder", [], |r| r.get(0));
+    let before: Option<String> = settings::get(&state.db.lock().unwrap(), DATA_FOLDER);
     // In a copy, the process ids are those of the original's agents, which may be at work.
-    if before.first().is_some_and(|before| *before == folder) {
+    if before.is_some_and(|before| before == folder) {
         for agent in &cut_off {
             if let Some((pid, started)) = &agent.process {
                 kill_tree(*pid, started).await;
@@ -52,8 +50,7 @@ pub async fn recover(state: &Arc<AppState>) {
         }
     }
     let ended = settle(state, cut_off).await;
-    let store = "INSERT OR REPLACE INTO data_folder (id, path) VALUES (1, ?1)";
-    if let Err(e) = state.db.lock().unwrap().execute(store, [folder]) {
+    if let Err(e) = settings::set(&state.db.lock().unwrap(), DATA_FOLDER, &folder) {
         eprintln!("could not store the path of the data folder: {e}");
     }
     state.start_polls();
@@ -95,6 +92,7 @@ fn cut_off_agents(state: &AppState) -> Vec<CutOff> {
 /// so that a restart in the middle of this finds it cut off again.
 async fn settle(state: &Arc<AppState>, mut cut_off: Vec<CutOff>) -> Vec<(Run, Outcome)> {
     teardown::drop_waiting(state);
+    teardown::mark_cut_off_removals(state);
     for agent in &cut_off {
         if agent.stage == Stage::Teardown {
             teardown::report_cut_off(state, agent.run);
@@ -237,7 +235,7 @@ fn start_line(state: &Arc<AppState>) {
     tokio::spawn(queue_plants(state.clone(), plants));
 }
 
-fn ask_for_farmhand(
+pub(super) fn ask_for_farmhand(
     state: &Arc<AppState>,
     run: i64,
     of: (i64, i64),
@@ -265,7 +263,9 @@ async fn queue_plants(state: Arc<AppState>, mut plants: Vec<WaitingPlant>) {
     }
     while !plants.is_empty() {
         // A project that is not polled gets a start that says why.
-        let is_ready = |p: &WaitingPlant| matches!(status(p), None | Some(poll::Status::Ok));
+        let is_ready = |p: &WaitingPlant| {
+            matches!(status(p), None | Some(poll::Status::Ok)) && !waits_for_a_poll(&state, p.of)
+        };
         let (ready, others) = plants.into_iter().partition(is_ready);
         plants = others;
         for WaitingPlant {

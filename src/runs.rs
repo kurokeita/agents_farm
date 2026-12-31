@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -26,8 +27,8 @@ use crate::inbox::{self, Asker, NOW, RUN_FINISHED, SETUP_FAILED};
 use crate::poll::{self, StartWrites, Tracker};
 use crate::processes::{kill_tree, start_time};
 use crate::projects::{
-    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, folder_in, refuse, run_command,
-    run_git_remote,
+    AppState, EntryKind, Failure, Project, Settings, WorktreeEntry, folder_in, output_of, refuse,
+    run_command, run_git_remote,
 };
 use crate::review::{Finding, Review, are_judged};
 use crate::run_settings::RunSettings;
@@ -47,7 +48,9 @@ pub mod teardown;
 mod undo;
 
 use rework::Rework;
-use undo::{Begun, Cut, take_back, take_back_cut_off};
+use undo::{
+    Begun, Cut, Leftover, end_leftover_git, may_hold_work, not_ours, take_back, take_back_cut_off,
+};
 
 /// The prompt of an agent that goes on in the session of the one before.
 pub const CONTINUE: &str = "Continue. If a question of yours got no answer, ask it again. A command that was cut off may have had its effect, so check before you repeat it.";
@@ -72,6 +75,7 @@ pub const TABLES: &str = "
         note TEXT,
         begun TEXT,
         teardown_asked INTEGER,
+        removal TEXT,
         clip TEXT,
         seen_not_for_human INTEGER,
         stopped_by TEXT,
@@ -90,15 +94,6 @@ pub const TABLES: &str = "
         unread_prompt TEXT,
         place INTEGER NOT NULL DEFAULT 0
     );";
-
-/// Two factories can share a clone and hold it under the same project id, so the names of their
-/// worktrees carry this id. Made once per data folder.
-pub const FACTORY: &str = "
-    CREATE TABLE IF NOT EXISTS factory (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        factory_id TEXT NOT NULL
-    );
-    INSERT OR IGNORE INTO factory (id, factory_id) VALUES (1, lower(hex(randomblob(4))));";
 
 pub const AGENTS_BY_RUN: &str = "CREATE INDEX IF NOT EXISTS agents_by_run ON agents (run_id);";
 
@@ -377,6 +372,8 @@ impl AppState {
         }
         let holds = self.holds(&polls);
         holds.check(of.0, number)?;
+        // Here too, so that a click with no free farmhand gets no place in the line.
+        poll::check_guess(&polls, &holds, of)?;
         let is_same = |(p, n): &(i64, i64)| *n == number && holds.share_a_tracker(of.0, *p);
         if self.moving.lock().unwrap().keys().any(is_same) {
             let message = format!("#{number} is being moved");
@@ -444,7 +441,7 @@ impl AppState {
             let message = "The run is starting. Stop it once it has started";
             return Err(refuse(StatusCode::CONFLICT, message));
         }
-        let taken_back = take_back_cut_off(self, run).await;
+        let taken_back = take_back_cut_off(self, run, false).await;
         taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e))?;
         let stop = "UPDATE runs SET state = 'stopped' WHERE id = ?1";
         let stopped = self.db.lock().unwrap().execute(stop, [run]);
@@ -1262,6 +1259,17 @@ async fn git(clone_path: &str, args: &[&str]) -> Result<(), String> {
     run_command("git", &args).await.map(drop)
 }
 
+/// A `git worktree add` or `remove`, which can outlive the factory. Its stdin is the data folder, and so
+/// is that of the checkout that it starts: `end_leftover_git` knows the gits of this factory by it.
+async fn git_worktree(state: &AppState, clone_path: &str, args: &[&str]) -> Result<(), String> {
+    let folder = &state.data_dir;
+    let mark =
+        File::open(folder).map_err(|e| format!("could not open {}: {e}", folder.display()))?;
+    let mut git = Command::new("git");
+    git.args(["-C", clone_path, "worktree"]).args(args);
+    output_of("git", git.stdin(mark).output().await).map(drop)
+}
+
 /// A plain folder is none, also inside the clone: there the prefix is not empty, and a bare clone has
 /// no top level.
 async fn is_worktree(folder: &Path) -> bool {
@@ -1305,23 +1313,27 @@ fn add_ignore_rule(file: &Path) -> std::io::Result<()> {
 
 /// Detached with no `branch`. An `earlier` run's branch goes on from the clone, or else from the
 /// remote. With neither, and for a first run, the branch starts at the remote's default branch.
-/// `branch_exists` is for the clone. After an error the caller takes back what is there.
+/// `branch_exists` is for the clone. `make_folder` runs right before git fills the folder. After an
+/// error the caller takes back what is there.
 async fn cut_worktree(
+    state: &AppState,
     clone_path: &str,
     worktree: &Path,
     branch: Option<&str>,
     branch_exists: bool,
     earlier: bool,
+    make_folder: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     ignore_worktrees(clone_path).await?;
     let path = worktree.to_string_lossy();
     // Git may still have the old worktree on record. `add --force` would pass over that, but over
     // its refusal to check out one branch in two worktrees as well.
-    let _ = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await;
+    let _ = git_worktree(state, clone_path, &[REMOVE, &[&path]].concat()).await;
     let mut source = "HEAD".to_string();
     if let Some(branch) = branch.filter(|_| earlier) {
         if branch_exists {
-            return git(clone_path, &["worktree", "add", &path, branch]).await;
+            make_folder()?;
+            return git_worktree(state, clone_path, &["add", &path, branch]).await;
         }
         let on_remote = format!("refs/heads/{branch}");
         let list = ["ls-remote", "origin", &on_remote];
@@ -1330,23 +1342,26 @@ async fn cut_worktree(
         }
     }
     let head = rework::fetch(clone_path, worktree, &source).await?;
-    let mut add = vec!["worktree", "add"];
+    let mut add = vec!["add"];
     match branch {
         Some(branch) => add.extend(["-b", branch]),
         None => add.push("--detach"),
     }
     add.extend([&*path, &head]);
-    let added = git(clone_path, &add).await;
+    let added = match make_folder() {
+        Ok(()) => git_worktree(state, clone_path, &add).await,
+        not_made => not_made,
+    };
     let _ = git(clone_path, &["update-ref", "-d", &head]).await;
     added
 }
 
 /// Twice, since git locks a worktree until its checkout is done.
-const REMOVE_WORKTREE: &[&str] = &["worktree", "remove", "--force", "--force"];
+const REMOVE: &[&str] = &["remove", "--force", "--force"];
 
-async fn remove_worktree(clone_path: &str, worktree: &Path) {
+async fn remove_worktree(state: &AppState, clone_path: &str, worktree: &Path) {
     let path = worktree.to_string_lossy();
-    if let Err(e) = git(clone_path, &[REMOVE_WORKTREE, &[&path]].concat()).await {
+    if let Err(e) = git_worktree(state, clone_path, &[REMOVE, &[&path]].concat()).await {
         eprintln!("could not remove {path}: {e}");
     }
 }
@@ -1415,6 +1430,11 @@ fn project_to_plant(state: &AppState, id: i64, settings: &RunSettings) -> Result
     Ok(project)
 }
 
+fn waits_for_a_poll(state: &AppState, of: (i64, i64)) -> bool {
+    let polls = state.polls.lock().unwrap();
+    poll::check_guess(&polls, &state.holds(&polls), of).is_err()
+}
+
 /// `tracker_url` is the project's at the time of the Plant.
 async fn start_from_line(
     state: Arc<AppState>,
@@ -1422,19 +1442,38 @@ async fn start_from_line(
     of: (i64, i64),
     tracker_url: String,
     start: Start,
-    farmhand: oneshot::Receiver<Farmhand>,
+    mut farmhand: oneshot::Receiver<Farmhand>,
 ) {
-    // Nobody gives one to a run that the dev took out of the line.
-    let Ok(farmhand) = farmhand.await else {
-        return;
+    let (farmhand, planting, taken_back) = loop {
+        // Nobody gives one to a run that the dev took out of the line.
+        let Ok(given) = farmhand.await else {
+            return;
+        };
+        let turn = state.turn.lock().await;
+        let planting = state.plant_waiting(of, run, start.stage, &given);
+        drop(turn);
+        let Some(planting) = planting else {
+            return;
+        };
+        // Before the look, which would take a cut-off worktree for one that holds the work item.
+        let taken_back = match take_back_cut_off(&state, run, true).await {
+            // A triage start would delete it.
+            Ok(Some(folder)) => Err(may_hold_work(&folder)),
+            other => other.map(drop),
+        };
+        let mut changes = state.changes.subscribe();
+        if taken_back.is_err() || !waits_for_a_poll(&state, of) {
+            break (given, planting, taken_back);
+        }
+        state.planting.lock().unwrap().remove(&of);
+        // The next in the line gets it, since the wait has no end in sight.
+        drop(given);
+        poll::refresh(&state, of.0);
+        while waits_for_a_poll(&state, of) {
+            let _ = changes.recv().await;
+        }
+        farmhand = restart::ask_for_farmhand(&state, run, of, false);
     };
-    let turn = state.turn.lock().await;
-    let planting = state.plant_waiting(of, run, start.stage, &farmhand);
-    drop(turn);
-    let Some(planting) = planting else {
-        return;
-    };
-    let taken_back = take_back_cut_off(&state, run).await;
     let taken_back = taken_back.map_err(|e| refuse(StatusCode::BAD_GATEWAY, e));
     let project = taken_back.and_then(|()| {
         let project = project_to_plant(&state, of.0, &start.settings)?;
@@ -1560,13 +1599,24 @@ async fn prepare_run(
     } else {
         state.last_working_run(project.id, number)
     };
+    // Of a teardown that a restart cut off. Before the look at the folder, which that git changes.
+    if !triages && worktree.exists() {
+        let path = worktree.display();
+        let message = match end_leftover_git(state, &worktree).await {
+            Err(Leftover::NotOurs) => Some(not_ours(&worktree)),
+            // Without an earlier run, the refusal below says what to do about the folder.
+            Err(Leftover::Unknown) if earlier.is_some() => Some(format!(
+                "a git of an earlier start or teardown may still delete the worktree {path}. End that git before you start a run"
+            )),
+            _ => None,
+        };
+        if let Some(message) = message {
+            return Err(refuse(StatusCode::CONFLICT, message));
+        }
+    }
     let kept = !triages && worktree.exists();
     if kept && (earlier.is_none() || !is_worktree(&worktree).await) {
-        let path = worktree.display();
-        let message = format!(
-            "{path} is not a git worktree of an earlier run, and it may hold work. Move or remove it before you start a run"
-        );
-        return Err(refuse(StatusCode::CONFLICT, message));
+        return Err(refuse(StatusCode::CONFLICT, may_hold_work(&worktree)));
     }
     let in_kept = earlier.as_ref().filter(|_| kept);
     // One whose setup never got done is set up as the project has it now: the old way may be broken.
@@ -1613,8 +1663,17 @@ async fn prepare_run(
                 }
                 None => false,
             };
-            // Of an earlier triage. Before the cut is stored: a restart deletes the folder of a cut.
+            // Of an earlier triage.
             if worktree.exists() {
+                if let Err(left) = end_leftover_git(state, &worktree).await {
+                    let path = worktree.display();
+                    return Err(failed(match left {
+                        Leftover::NotOurs => not_ours(&worktree),
+                        Leftover::Unknown => format!(
+                            "could not remove the old worktree {path}: a git of an earlier start may still write into it. End that git and remove the folder before you start a run"
+                        ),
+                    }));
+                }
                 tokio::fs::remove_dir_all(&worktree)
                     .await
                     .map_err(|e| failed(format!("could not remove the old worktree: {e}")))?;
@@ -1622,14 +1681,17 @@ async fn prepare_run(
             begun.cut = Some(Cut {
                 clone_path: clone_path.clone(),
                 branch: branch.filter(|_| !branch_exists).map(String::from),
+                folder: None,
             });
             remember(&begun)?;
             cut_worktree(
+                state,
                 clone_path,
                 &worktree,
                 branch,
                 branch_exists,
                 earlier.is_some(),
+                || state.make_folder(planting.run, &mut begun, &worktree),
             )
             .await
             .map_err(failed)?;
@@ -2025,7 +2087,7 @@ async fn wind_up(state: &AppState, run: &Run, stop: Option<&Stop>) -> Result<(),
         run.tracker.release(run.number).await?;
     }
     if triaged {
-        remove_worktree(&run.project.clone_path, &run.worktree).await;
+        remove_worktree(state, &run.project.clone_path, &run.worktree).await;
     }
     reread(state, run).await;
     Ok(())

@@ -225,6 +225,42 @@ test("the live transcript stays pinned to its end while the last message grows",
 	expect(external).toEqual([]);
 });
 
+test("a row that arrives as the box grows leaves the live transcript at its end", async ({
+	page,
+}) => {
+	// The gaps let each scroll to the end finish. One still under way would bring a lost end back.
+	const gap = Array(2).fill({ type: "system", subtype: "status" });
+	const lines = [
+		...Array.from({ length: 60 }, (_, i) => says(`Finished message ${i}`)),
+		...Array.from({ length: 150 }, (_, i) => [says(`Row ${i}`), ...gap]).flat(),
+		{ type: "result" },
+	];
+	writeFileSync(at("replay"), lines.map((l) => JSON.stringify(l)).join("\n"));
+	await page.goto(`${host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	expect(await post("/1/work-items/7/triage", settings)).toBe(200);
+	await pane.getByRole("tab", { name: "Transcript" }).click();
+	const log = pane.getByRole("log");
+	await expect(log).toContainText(/Row \d/);
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+	// Many times, since only some rows arrive in that frame, and an end once lost stays lost.
+	await log.evaluate(async (log: HTMLElement) => {
+		// Ever longer, so the box does not keep to the rhythm of the rows.
+		const wait = (i: number) => new Promise((done) => setTimeout(done, 80 + i));
+		for (let i = 0; i < 30; i++) {
+			log.style.flex = `0 0 ${log.offsetHeight - 40}px`;
+			await wait(i);
+			log.removeAttribute("style");
+			// Reading the layout moves the scroll position before the list hears of the new size.
+			log.getBoundingClientRect();
+			await wait(i);
+		}
+	});
+	await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+});
+
 const homeKeys = ["Home", ...(platform() === "darwin" ? ["Meta+ArrowUp"] : [])];
 test("one press of Home or End crosses a long transcript that was never shown", async ({
 	page,
@@ -262,9 +298,29 @@ test("one press of Home or End crosses a long transcript that was never shown", 
 		await expect.poll(() => top(log)).toBe(0);
 		await expect(log).toContainText("triage started");
 		await page.waitForTimeout(300);
+		// A glide of the browser to the end that was still under way would go on from the start.
+		expect(await top(log), `the list after ${key}`).toBe(0);
 		expect(await top(pane), `the pane after ${key}`).toBe(paneTop);
 		await page.keyboard.press("End");
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+	}
+
+	// A glide of Page Up or Page Down that is under way goes on after the jump as well.
+	const end = await top(log);
+	await page.keyboard.press("PageUp");
+	await expect.poll(() => top(log)).toBeLessThan(end - 20);
+	await page.keyboard.press("End");
+	await page.waitForTimeout(600);
+	expect(await fromEnd(log), "End in a glide").toBeLessThan(5);
+	await page.keyboard.press("Home");
+	await expect.poll(() => top(log)).toBe(0);
+	for (const key of ["PageDown", "ArrowDown", "End"]) {
+		await page.keyboard.press(key);
+		// Often enough to see the glide of Arrow Down, which is over within about 150 ms.
+		await expect.poll(() => top(log), { intervals: [10] }).toBeGreaterThan(0);
+		await page.keyboard.press("Home");
+		await page.waitForTimeout(600);
+		expect(await top(log), `Home just after ${key}`).toBe(0);
 	}
 });
 
@@ -293,6 +349,19 @@ for (const key of endKeys) {
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 		const before = await height();
 		await expect.poll(height).toBeGreaterThan(before + 200);
+		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
+
+		// A box that grows in the frame in which the text does, as when the agent has read feedback.
+		// Several times, since only some of them meet in one frame, and an end once lost stays lost.
+		await log.evaluate(async (log: HTMLElement) => {
+			const wait = () => new Promise((done) => setTimeout(done, 100));
+			for (let i = 0; i < 12; i++) {
+				log.style.flex = `0 0 ${log.offsetHeight - 40}px`;
+				await wait();
+				log.removeAttribute("style");
+				await wait();
+			}
+		});
 		await expect.poll(() => fromEnd(log)).toBeLessThan(5);
 
 		// Not from the end, where the key does nothing if it comes before the glide to the top begins.

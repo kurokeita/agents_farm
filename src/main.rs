@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rust_embed::RustEmbed;
+use rustix::fs::{FlockOperation, fcntl_lock};
+use rustix::io::Errno;
 use tokio::time::{Instant, interval_at};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
@@ -37,6 +39,7 @@ mod removal;
 mod review;
 mod run_settings;
 mod runs;
+mod settings;
 mod setup;
 mod stages;
 mod stream;
@@ -89,14 +92,20 @@ impl Config {
     }
 }
 
+/// A lock of this process alone. That of `File::try_lock` is shared with each child until its program
+/// starts, so it can outlive a factory that was killed.
+fn try_lock(file: &File) -> rustix::io::Result<()> {
+    fcntl_lock(file, FlockOperation::NonBlockingLockExclusive)
+}
+
 /// Holds the data folder until the file is closed: a second factory on it would take the agents of the
 /// first one for orphans and kill them.
 fn lock_data_dir(config: &Config) -> File {
     std::fs::create_dir_all(&config.data_dir).expect("create data folder");
     let lock = File::create(config.data_dir.join("lock")).expect("open lock file");
-    match lock.try_lock() {
+    match try_lock(&lock) {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
+        Err(Errno::AGAIN | Errno::ACCESS) => {
             let folder = config.data_dir.display();
             eprintln!(
                 "Another factory already runs on the data folder {folder}. Stop it, or set AGENTS_FARM_DATA_DIR to another folder"
@@ -104,7 +113,7 @@ fn lock_data_dir(config: &Config) -> File {
             std::process::exit(1);
         }
         // Not every file system has locks.
-        Err(TryLockError::Error(e)) => eprintln!("could not lock the data folder: {e}"),
+        Err(e) => eprintln!("could not lock the data folder: {e}"),
     }
     lock
 }
@@ -137,11 +146,16 @@ async fn events(state: Arc<AppState>, heartbeat: Duration) -> impl IntoResponse 
     ([("x-accel-buffering", "no")], Sse::new(stream))
 }
 
-async fn bundle_file(uri: Uri) -> Response {
+fn is_api(uri: &Uri) -> bool {
     let path = uri.path().trim_start_matches('/');
-    if path == "api" || path.starts_with("api/") {
+    path == "api" || path.starts_with("api/")
+}
+
+async fn bundle_file(uri: Uri) -> Response {
+    if is_api(&uri) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let path = uri.path().trim_start_matches('/');
     match Bundle::get(path).or_else(|| Bundle::get("index.html")) {
         Some(file) => (
             [(header::CONTENT_TYPE, file.metadata.mimetype().to_string())],
@@ -168,6 +182,33 @@ async fn local_names_only(request: Request, next: Next) -> Response {
         let message = "the factory answers under localhost and 127.0.0.1 only";
         (StatusCode::FORBIDDEN, message).into_response()
     }
+}
+
+/// A page of another site can send calls to this machine too. The browser says where a call comes from,
+/// in headers that no page can set. `curl` and scripts send neither.
+async fn own_page_only(request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let from_own_page = match (headers.get("sec-fetch-site"), headers.get(header::ORIGIN)) {
+        (Some(site), _) => site == "same-origin" || site == "none",
+        // Both leave out port 80, so equal text is an equal name and port.
+        (None, Some(origin)) => {
+            let origin = origin.as_bytes().strip_prefix(b"http://");
+            origin.is_some() && origin == headers.get(header::HOST).map(|host| host.as_bytes())
+        }
+        (None, None) => true,
+    };
+    if from_own_page || !is_api(request.uri()) {
+        next.run(request).await
+    } else {
+        let message = "the factory takes calls from its own page only";
+        (StatusCode::FORBIDDEN, message).into_response()
+    }
+}
+
+/// A page of another site could show the farm in a frame and lead the dev to click in it.
+async fn never_in_a_frame(response: Response) -> impl IntoResponse {
+    let policy = "frame-ancestors 'none'";
+    ([(header::CONTENT_SECURITY_POLICY, policy)], response)
 }
 
 #[tokio::main]
@@ -263,7 +304,10 @@ async fn main() {
         .route("/api/inbox/{id}/post", post(reply::post))
         .route("/api/inbox/{id}/skip", post(reply::skip))
         .fallback(bundle_file)
+        .layer(middleware::from_fn(own_page_only))
         .layer(middleware::from_fn(local_names_only))
+        // Last, so it is on the refusals of the two checks too.
+        .layer(middleware::map_response(never_in_a_frame))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
@@ -276,4 +320,38 @@ async fn main() {
         config.poll_interval
     );
     axum::serve(listener, app).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write, pipe};
+    use std::os::unix::process::CommandExt;
+
+    use super::*;
+
+    #[test]
+    fn a_child_whose_program_has_not_started_does_not_keep_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || File::create(dir.path().join("lock")).unwrap();
+        let held = open();
+        try_lock(&held).unwrap();
+        let (mut forked, tell) = pipe().unwrap();
+        let (wait, mut go_on) = pipe().unwrap();
+        let mut child = std::process::Command::new("true");
+        let stay = move || {
+            (&tell).write_all(b"x")?;
+            (&wait).read_exact(&mut [0])
+        };
+        // SAFETY: between fork and exec it only writes to one pipe and reads from another.
+        unsafe { child.pre_exec(stay) };
+        let child = std::thread::spawn(move || child.status());
+        forked.read_exact(&mut [0]).unwrap();
+
+        drop(held);
+        let again = try_lock(&open());
+
+        go_on.write_all(b"x").unwrap();
+        assert!(child.join().unwrap().unwrap().success());
+        again.unwrap();
+    }
 }

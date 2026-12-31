@@ -64,6 +64,10 @@ pub struct PollResult {
     /// The same, for the work items whose folder of a working run is there, or whose teardown is not
     /// over yet.
     worktrees: BTreeMap<i64, ListedWorktree>,
+    /// The work items whose unasked teardown the last look put off, because of `Holds::awaited`, each
+    /// with its merged pull requests: the last commit of each, by handle.
+    #[serde(skip)]
+    held_back: BTreeMap<i64, BTreeMap<String, String>>,
     removal_blockers: Vec<String>,
 }
 
@@ -73,11 +77,20 @@ struct ListedWorktree {
     tearing_down: bool,
     /// The teardown is a skill and has no farmhand yet.
     waiting: bool,
+    /// The projects whose first good poll an unasked teardown waits for.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    waits_for: BTreeSet<String>,
 }
 
 impl PollResult {
     pub fn has_plot(&self, number: i64) -> bool {
         self.plots.contains(&Some(number))
+    }
+
+    /// As the last good poll had it, with the pull requests of every project.
+    pub fn listed(&self, number: i64) -> Option<&WorkItem> {
+        let mut items = self.work_items.as_ref()?.iter();
+        items.find(|item| item.number == number)
     }
 
     /// The pull requests of every work item that the last good poll listed. `None` before that one.
@@ -98,6 +111,7 @@ impl PollResult {
             plots,
             runs: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            held_back: BTreeMap::new(),
             removal_blockers: vec![],
         }
     }
@@ -120,9 +134,14 @@ impl PollResult {
         let in_line = state.numbers_in_line(id);
         let listed = worktrees.union(&torn_down).map(|number| {
             let tearing_down = torn_down.contains(number);
+            let held_back = self.held_back.get(number);
+            let waits_for = held_back
+                .filter(|_| !tearing_down && state.can_tear_down_unasked(id, *number))
+                .map(|merged| holds.awaited(id, *number, merged));
             let listed = ListedWorktree {
                 tearing_down,
                 waiting: tearing_down && in_line.contains(number),
+                waits_for: waits_for.unwrap_or_default(),
             };
             (*number, listed)
         });
@@ -282,6 +301,38 @@ fn replaced(state: &AppState, id: i64) -> Option<u64> {
     state.polls.lock().unwrap().get(&id).map(|p| p.replaced)
 }
 
+/// Not after a change of the tracker scope during the look: another organization can have the same
+/// pull request numbers.
+pub fn hold_back(
+    state: &AppState,
+    id: i64,
+    tracker: &Tracker,
+    held_back: BTreeMap<i64, BTreeMap<String, String>>,
+) {
+    let mut polls = state.polls.lock().unwrap();
+    let poll = polls.get_mut(&id).filter(|p| p.tracker == *tracker);
+    if let Some(poll) = poll.filter(|p| p.held_back != held_back) {
+        poll.held_back = held_back;
+        let _ = state.changes.send(());
+    }
+}
+
+pub fn held_back(state: &AppState, id: i64, number: i64) -> BTreeMap<String, String> {
+    let polls = state.polls.lock().unwrap();
+    let held_back = polls.get(&id).and_then(|p| p.held_back.get(&number));
+    held_back.cloned().unwrap_or_default()
+}
+
+/// At once, since the look can go on for long and its teardown can end before that.
+pub fn let_go(state: &AppState, id: i64, number: i64) {
+    let mut polls = state.polls.lock().unwrap();
+    if let Some(poll) = polls.get_mut(&id)
+        && poll.held_back.remove(&number).is_some()
+    {
+        let _ = state.changes.send(());
+    }
+}
+
 /// `None` for a project that is not polled.
 pub fn status(state: &AppState, id: i64) -> Option<Status> {
     state.polls.lock().unwrap().get(&id).map(|p| p.status)
@@ -416,9 +467,18 @@ pub fn last_read(state: &AppState, id: i64, number: i64) -> Option<WorkItem> {
     if holds.elsewhere(id, number).is_some() {
         return None;
     }
-    let mut items = polls.get(&id)?.work_items.as_ref()?.iter();
-    let item = items.find(|item| item.number == number).cloned();
-    item.map(|item| holds.own(id, item))
+    let item = polls.get(&id)?.listed(number)?;
+    Some(holds.own(id, item.clone()))
+}
+
+/// `Holds::check_guess`, by the last good poll of the project.
+pub fn check_guess(
+    polls: &BTreeMap<i64, PollResult>,
+    holds: &Holds,
+    (id, number): (i64, i64),
+) -> Result<(), Failure> {
+    let item = polls.get(&id).and_then(|poll| poll.listed(number));
+    item.map_or(Ok(()), |item| holds.check_guess(id, item))
 }
 
 pub fn on_board(state: &AppState, id: i64, number: i64) -> Result<(Tracker, WorkItem), Failure> {
@@ -667,13 +727,21 @@ impl Tracker {
     pub async fn merges(&self, item: &WorkItem) -> Result<Vec<Option<String>>, String> {
         let mut merges = vec![];
         for pull_request in item.closed_pull_requests() {
-            merges.push(match (self, &pull_request.status) {
-                (Tracker::AzureDevOps(board), _) => board.merged(&pull_request.handle).await?,
-                (_, PullRequestStatus::Closed { merged }) => merged.clone(),
-                _ => None,
-            });
+            merges.push(self.merge(pull_request).await?);
         }
         Ok(merges)
+    }
+
+    /// The last commit of a merged pull request. `None` is one that is open or was closed without a
+    /// merge.
+    pub async fn merge(&self, pull_request: &LinkedPullRequest) -> Result<Option<String>, String> {
+        match (self, &pull_request.status) {
+            (Tracker::AzureDevOps(board), PullRequestStatus::Closed { .. }) => {
+                board.merged(&pull_request.handle).await
+            }
+            (_, PullRequestStatus::Closed { merged }) => Ok(merged.clone()),
+            _ => Ok(None),
+        }
     }
 }
 

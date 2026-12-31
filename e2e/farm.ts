@@ -70,7 +70,10 @@ export function ghCalls(issues: { number: number }[], threads: unknown[] = []) {
 			[page({ pullRequest: { url: pullRequest, reviewThreads } })],
 		),
 		{ args: auth.split(" "), stdout: "[]" },
-		{ args: ["repo", "view", repo, "--json", "nameWithOwner"], stdout: "{}" },
+		...[repo, "acme/web"].map((of) => ({
+			args: ["repo", "view", of, "--json", "nameWithOwner"],
+			stdout: "{}",
+		})),
 	];
 }
 
@@ -95,7 +98,10 @@ export async function startFarm(
 
 	mkdirSync(at("bin"));
 	for (const fake of ["gh", "az", "claude"]) {
-		symlinkSync(resolve("fakes", fake), join(at("bin"), fake));
+		symlinkSync(
+			resolve("target/release", `fake_${fake}`),
+			join(at("bin"), fake),
+		);
 	}
 	writeFileSync(at("scenario.json"), JSON.stringify(scenario(at)));
 	const host = await startHost("target/release/agents_farm", at("data"), "0", {
@@ -118,11 +124,11 @@ export async function startFarm(
 		inClone,
 		async addProject(settings = {}) {
 			const project = {
-				...settings,
 				name: "Widgets",
 				tracker: "github",
 				trackerUrl,
 				clonePath: at("clone"),
+				...settings,
 			};
 			expect(await post("", project)).toBe(200);
 			// The project needs a github.com origin when it is saved, and git a local one from here on.

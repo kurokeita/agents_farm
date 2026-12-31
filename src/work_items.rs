@@ -367,7 +367,7 @@ pub enum PullRequestStatus {
 }
 
 impl LinkedPullRequest {
-    fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         matches!(self.status, PullRequestStatus::Closed { .. })
     }
 
@@ -633,7 +633,8 @@ impl WorkItem {
 }
 
 /// `torn_down` are the work items whose teardown waits or runs. None of them is a seed. Another
-/// person's work item has a plot only for its worktree, whatever its state.
+/// person's work item has a plot only for its worktree, whatever its state. An unassigned one in
+/// progress has a plot only for its run or its worktree.
 pub fn plot_holders(
     items: &[WorkItem],
     torn_down: &BTreeSet<i64>,
@@ -645,7 +646,12 @@ pub fn plot_holders(
             State::Done => false,
             _ if torn_down.contains(&w.number) => true,
             _ if w.owner == Owner::Other => worktrees.contains(&w.number),
-            State::Triaging | State::Working | State::Drafted | State::ReadyForMerge => true,
+            State::Triaging | State::Working | State::Drafted | State::ReadyForMerge => {
+                w.owner == Owner::Mine
+                    || w.pending
+                    || w.agent_active
+                    || worktrees.contains(&w.number)
+            }
             State::New | State::NeedsInfo | State::ReadyForAgent | State::ReadyForHuman => false,
         })
         .map(|w| w.number)
@@ -1047,6 +1053,22 @@ mod tests {
             assert!(edit.what.contains(tag) && edit.is_over == is_over);
             assert_eq!(item.edit_that_ends_a_run(true, false), None);
         }
+    }
+
+    #[test]
+    fn an_unassigned_work_item_in_progress_has_a_plot_only_for_its_run_or_worktree() {
+        let drafted =
+            |assignees: &[&str]| derive_shown(open(&[], assignees, &[(true, "OPEN")]).facts("me"));
+        let (none, its_worktree) = (BTreeSet::new(), BTreeSet::from([7]));
+        let holds = |item: WorkItem, worktrees| !plot_holders(&[item], &none, worktrees).is_empty();
+        assert!(holds(drafted(&["me"]), &none));
+        assert!(!holds(drafted(&[]), &none));
+        assert!(holds(drafted(&[]), &its_worktree));
+        assert!(holds(drafted(&[]).with_run(None, Some(None)), &none));
+        assert!(holds(
+            drafted(&[]).with_run(Some(State::Drafted), None),
+            &none
+        ));
     }
 
     #[test]

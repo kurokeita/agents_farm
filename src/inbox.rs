@@ -106,10 +106,12 @@ const TEARDOWN_DUE: &str = "teardown due";
 const PORT_IN_USE: &str = "port in use";
 const NOT_STARTED: &str = "not started";
 const CLIP_FAILED: &str = "clip failed";
-const DISMISSIBLE: [&str; 6] = [
+const BRANCH_LEFT: &str = "branch left";
+const DISMISSIBLE: [&str; 7] = [
     RUN_FINISHED,
     SETUP_FAILED,
     PORT_IN_USE,
+    BRANCH_LEFT,
     NOT_STARTED,
     CLIP_FAILED,
     STOPPED_OUTSIDE,
@@ -176,7 +178,7 @@ pub fn set_teardown_notice(
     body: &str,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
-    close_teardown_notice(&tx, project, work_item)?;
+    close_teardown_notice(&tx, project, work_item, "")?;
     let title = "Worktree teardown due";
     insert_without_run(&tx, project, work_item, title, body, TEARDOWN_DUE)?;
     tx.commit()
@@ -190,6 +192,16 @@ pub fn insert_port_notice(
 ) -> rusqlite::Result<()> {
     let title = "Port still in use";
     insert_without_run(db, project, work_item, title, body, PORT_IN_USE)
+}
+
+pub fn insert_branch_notice(
+    db: &Connection,
+    project: i64,
+    work_item: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    let title = "Local branch left behind";
+    insert_without_run(db, project, work_item, title, body, BRANCH_LEFT)
 }
 
 pub fn insert_not_started_notice(
@@ -231,14 +243,17 @@ fn insert_without_run(
     Ok(())
 }
 
+/// Only when its body ends with `ending`. An empty one closes any.
 pub fn close_teardown_notice(
     db: &Connection,
     project: i64,
     work_item: i64,
+    ending: &str,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM inbox WHERE project_id = ?1 AND work_item = ?2 AND reason = ?3",
-        params![project, work_item, TEARDOWN_DUE],
+        "DELETE FROM inbox WHERE project_id = ?1 AND work_item = ?2 AND reason = ?3
+             AND body LIKE '%' || ?4",
+        params![project, work_item, TEARDOWN_DUE, ending],
     )?;
     Ok(())
 }

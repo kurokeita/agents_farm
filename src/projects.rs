@@ -20,16 +20,15 @@ use tokio::time::timeout;
 
 use crate::azure::{self, Board, Scope};
 use crate::branch;
-use crate::farmhands::{self, Line};
+use crate::farmhands::Line;
 use crate::feedback::{self, Message};
 use crate::filters;
 use crate::inbox::{self, Asked};
 use crate::plots::Plots;
 use crate::poll::{self, PollResult, Tracker};
 use crate::processes::{kill_tree, start_time};
-use crate::run_settings;
 use crate::runs::{self, Chore, Halt, Planting};
-use crate::tab_title;
+use crate::settings::{self, FACTORY_ID};
 use crate::tracker_writes;
 use crate::work_items::State as LocalState;
 
@@ -46,6 +45,8 @@ static GIT_TIMEOUT: LazyLock<Duration> =
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub data_dir: PathBuf,
+    /// Two factories can share a clone and hold it under the same project id, so the names of
+    /// their worktrees carry this id. Made once per data folder.
     pub factory_id: String,
     pub changes: broadcast::Sender<()>,
     /// Agent events as JSON. A slow reader misses some: the stream log holds them all.
@@ -95,24 +96,15 @@ impl AppState {
         LazyLock::force(&TRACKER_TIMEOUT);
         LazyLock::force(&GIT_TIMEOUT);
         db.execute_batch(runs::TABLES).expect("create run tables");
-        db.execute_batch(runs::FACTORY)
-            .expect("create factory table");
-        let factory_id = db.query_row("SELECT factory_id FROM factory", [], |r| r.get(0));
+        settings::create(&db).expect("create settings table");
+        let factory_id = settings::get(&db, FACTORY_ID);
         db.execute_batch(runs::teardown::TABLE)
             .expect("create merges table");
         db.execute_batch(inbox::TABLE).expect("create inbox table");
         db.execute_batch(feedback::TABLE)
             .expect("create feedback table");
-        db.execute_batch(run_settings::TABLE)
-            .expect("create run defaults table");
-        db.execute_batch(tab_title::TABLE)
-            .expect("create tab title table");
-        db.execute_batch(farmhands::TABLE)
-            .expect("create farmhand limit table");
-        db.execute_batch(filters::TABLES)
-            .expect("create filter tables");
-        db.execute_batch(runs::restart::TABLE)
-            .expect("create data folder table");
+        db.execute_batch(filters::TABLE)
+            .expect("create filters table");
         // For a file from before agents had farmhands. On any other file the column is there.
         let _ = db.execute("ALTER TABLE agents ADD COLUMN farmhand INTEGER", []);
         // The same for a file from before runs knew their Tracker URL.
@@ -157,6 +149,8 @@ impl AppState {
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN url TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN reply TEXT", []);
         let _ = db.execute("ALTER TABLE inbox ADD COLUMN posting TEXT", []);
+        // And for one from before a cut-off teardown dealt with its branch.
+        let _ = db.execute("ALTER TABLE runs ADD COLUMN removal TEXT", []);
         // And for one from before projects of several repositories shared a tracker.
         let _ = db.execute("ALTER TABLE projects ADD COLUMN repo_id TEXT", []);
         db.execute_batch(
@@ -793,6 +787,13 @@ pub async fn run_command(program: &str, args: &[&str]) -> Result<String, String>
     output_of(program, ran)
 }
 
+/// For a program that changes nothing: it is killed when the caller stops waiting, as at a time limit.
+pub async fn run_read_only(program: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new(program);
+    let ran = command.args(args).kill_on_drop(true).output().await;
+    output_of(program, ran)
+}
+
 /// Runs `gh` or `az`.
 pub async fn run_tracker(program: &str, args: &[&str], input: &str) -> Result<String, String> {
     run_within(*TRACKER_TIMEOUT, program, args, input).await
@@ -815,13 +816,18 @@ async fn run_within(
     let (program, input) = (program.to_string(), input.to_string());
     // A task of its own, so that the limit holds too when the caller stops waiting.
     let run = tokio::spawn(async move {
+        // Before the first wait for it, since a program that ended keeps its id until then.
+        let started = match pid {
+            Some(pid) => timeout(limit, start_time(pid)).await.unwrap_or_default(),
+            None => String::new(),
+        };
         let mut answer = pin!(answer_of(&program, spawned, &input));
         if let Ok(answer) = timeout(limit, &mut answer).await {
             return answer;
         }
         // With its children: `git` starts `ssh`, and Homebrew's `az` is a shell around Python.
         if let Some(pid) = pid {
-            kill_tree(pid, &start_time(pid).await).await;
+            kill_tree(pid, &started).await;
         }
         Err(format!(
             "{program} gave no answer within {limit:?}, so the factory ended it"
@@ -860,7 +866,7 @@ async fn answer_of(
     output_of(program, ran.await)
 }
 
-fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, String> {
+pub fn output_of(program: &str, ran: std::io::Result<Output>) -> Result<String, String> {
     let out = ran.map_err(|e| format!("could not run {program}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -1055,8 +1061,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+    async fn assert_ends_without_its_caller(
+        call: impl AsyncFnOnce(&str) -> Result<String, String>,
+    ) {
         let folder = tempfile::tempdir().unwrap();
         let mark = folder.path().join("pid");
         let script = format!("echo $$ > '{}'; exec sleep 60", mark.display());
@@ -1069,9 +1076,8 @@ mod tests {
                 sleep(Duration::from_millis(10)).await;
             }
         };
-        let (limit, args) = (Duration::from_secs(2), ["-c", &script]);
         let pid = tokio::select! {
-            answer = run_within(limit, "sh", &args, "") => panic!("{answer:?}"),
+            answer = call(&script) => panic!("{answer:?}"),
             pid = pid => pid,
         };
 
@@ -1081,5 +1087,18 @@ mod tests {
             }
         };
         timeout(Duration::from_secs(10), ended).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_program_is_ended_at_its_limit_when_its_caller_has_stopped_waiting() {
+        let limit = Duration::from_secs(2);
+        let call = async |script: &str| run_within(limit, "sh", &["-c", script], "").await;
+        assert_ends_without_its_caller(call).await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_only_reads_is_ended_as_soon_as_its_caller_stops_waiting() {
+        let call = async |script: &str| run_read_only("sh", &["-c", script]).await;
+        assert_ends_without_its_caller(call).await;
     }
 }

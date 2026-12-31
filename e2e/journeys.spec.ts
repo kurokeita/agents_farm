@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
 	type Farm,
 	ghCalls,
@@ -75,6 +75,37 @@ test("the dev adds a project from the empty first screen, by keyboard", async ({
 	await expect(seedBag).toBeFocused();
 });
 
+test("the browser's Back opens a detail pane only once the project dialog is closed", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	const gear = page.getByRole("button", { name: "Edit project" });
+	await gear.press("Enter");
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	const name = dialog.getByLabel("Name", { exact: true });
+	await expect(name).toBeFocused();
+	await name.fill("Typed");
+
+	await page.goBack();
+	await expect(page).toHaveURL(/\/work-items\/7$/);
+	await page.keyboard.type("!");
+	await expect(name).toHaveValue("Typed!");
+	await expect(page.locator("[role=dialog]")).toHaveCount(1);
+
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(pane.locator(":focus")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await expect(gear).toBeFocused();
+});
+
 test("the dev refreshes the project on a phone, by keyboard, ahead of its next poll", async ({
 	page,
 }) => {
@@ -124,8 +155,8 @@ test("a pinned inbox leaves a narrow window to the farm and is beside it again i
 		expect
 			.poll(() => page.getByRole("main").boundingBox())
 			.toMatchObject({ x, width });
-	await resize(749);
-	await farmAt(0, 749);
+	await resize(719);
+	await farmAt(0, 719);
 	await resize(360);
 	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
 	const pane = page.getByRole("dialog", { name: "Add a farewell" });
@@ -137,9 +168,18 @@ test("a pinned inbox leaves a narrow window to the farm and is beside it again i
 	await inbox.click();
 	await expect(over.getByRole("button", { name: "Unpin" })).toBeVisible();
 
-	await resize(750);
+	await resize(720);
 	await expect(beside).toBeVisible();
-	await farmAt(360, 390);
+	await farmAt(360, 360);
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	await expect(pane).toBeVisible();
+	expect(await pane.boundingBox()).toMatchObject({ x: 360, width: 360 });
+	for (const at of [pane, pane.getByRole("tablist"), page.locator("html")]) {
+		const hidden = await at.evaluate((e) => e.scrollWidth - e.clientWidth);
+		expect(hidden, `${at}`).toBe(0);
+	}
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
 	await beside.getByRole("button", { name: "Close the inbox" }).click();
 	await expect(beside).toBeHidden();
 	await expect(over).toBeHidden();
@@ -263,6 +303,39 @@ test("the dev answers an agent's question in the inbox, by keyboard, and the run
 	);
 });
 
+test("a half-typed answer keeps the focus and the caret when a wider window puts the inbox beside the farm", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]), claude: triage }));
+	await farm.addProject();
+	await page.addInitScript(() => localStorage.setItem("inboxPinned", "true"));
+	await page.setViewportSize({ width: 719, height: 740 });
+	await page.goto(farm.host.base);
+	await toolbarButton(page, "Seed bag · 1").click();
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	await page.getByRole("button", { name: "Start run" }).click();
+	await page.getByRole("button", { name: "Close the bag" }).click();
+	const button = toolbarButton(page, "Inbox (1)");
+	await button.click();
+	const answer = page.getByRole("textbox", { name: "Your own answer" });
+	await answer.click();
+	await page.keyboard.type("Cio");
+	await page.keyboard.press("ArrowLeft");
+
+	await page.setViewportSize({ width: 720, height: 740 });
+	const beside = page.getByRole("complementary", { name: "Inbox" });
+	await expect(beside).toBeVisible();
+	await expect(page.getByRole("dialog")).toBeHidden();
+	await expect(answer).toBeFocused();
+	await page.keyboard.type("a");
+	await expect(answer).toHaveValue("Ciao");
+
+	await page.getByRole("button", { name: "Add project" }).focus();
+	await page.keyboard.press("Tab");
+	const unpin = beside.getByRole("button", { name: "Unpin" });
+	await expect(unpin).toBeFocused();
+});
+
 const ready = { ...issue, labels: { nodes: [{ name: "ready-for-agent" }] } };
 const unready =
 	"issue edit 7 --repo acme/widgets --remove-label ready-for-agent";
@@ -274,16 +347,102 @@ const drafted = {
 	},
 };
 
+test("an open Move to menu keeps the focus when its work item changes state", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([ready]) }));
+	await farm.addProject();
+	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
+	const move = page.getByRole("button", { name: "Move to… #7" });
+	await move.press("Enter");
+	const menu = page.getByRole("menu");
+	const human = menu.getByRole("menuitem", { name: "Ready-for-human" });
+	await expect(human).toBeFocused();
+
+	const gh = ghCalls([drafted]);
+	writeFileSync(farm.at("scenario.json"), JSON.stringify({ gh }));
+	await expect(human).toBeHidden();
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: "Publish" })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(menu).toBeHidden();
+	await expect(move).toBeFocused();
+});
+
+const group = { model: "opus", effort: null };
+const workSettings = {
+	reviewerCount: 1,
+	browserChecks: false,
+	judging: group,
+	doing: group,
+	instructionFiles: [],
+};
+
+/** Its one entry is the teardown Notice of a work item that was closed during its run. */
+async function pinnedInboxWithTeardownDue(page: Page) {
+	farm = await startFarm((at) => {
+		const closed = { ...ready, state: "CLOSED", stateReason: "COMPLETED" };
+		const after = { gh: ghCalls([closed]) };
+		writeFileSync(at("closed.json"), JSON.stringify(after));
+		const run = `mv ${at("closed.json")} ${at("scenario.json")}`;
+		return {
+			gh: [...ghCalls([ready]), { args: unready.split(" ") }],
+			claude: { replay, asks: false, run },
+		};
+	});
+	await farm.addProject();
+	expect(await farm.post("/1/work-items/7/work", workSettings)).toBe(200);
+	await page.addInitScript(() => localStorage.setItem("inboxPinned", "true"));
+	await page.setViewportSize({ width: 1280, height: 740 });
+	await page.goto(farm.host.base);
+	const inbox = page.getByRole("complementary", { name: "Inbox" });
+	await expect(inbox).toContainText("Worktree teardown due", {
+		timeout: 15_000,
+	});
+	return inbox;
+}
+
+test("the Inbox button gets the focus when a narrow window takes the pinned inbox away under its confirm", async ({
+	page,
+}) => {
+	const inbox = await pinnedInboxWithTeardownDue(page);
+	await inbox.getByRole("button", { name: "Tear down" }).press("Enter");
+	const confirm = page.getByRole("dialog", { name: /^Tear down/ });
+	await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+	// The git of its check would outlive the host and write to the farm's folder.
+	await expect(
+		confirm.getByRole("button", { name: "Tear down" }),
+	).toBeEnabled();
+
+	await page.setViewportSize({ width: 719, height: 740 });
+	await expect(confirm).toBeHidden();
+	await expect(inbox).toBeHidden();
+	// Base UI returns the focus just after the dialog is gone.
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await expect(toolbarButton(page, "Inbox (1)")).toBeFocused();
+});
+
+test("the Inbox button gets the focus when a pane opened from the pinned inbox closes in a narrow window", async ({
+	page,
+}) => {
+	const inbox = await pinnedInboxWithTeardownDue(page);
+	await inbox.getByRole("button", { name: "Open #7" }).press("Enter");
+	const pane = page.getByRole("dialog", { name: "Add a farewell" });
+	await expect(pane.locator(":focus")).toBeVisible();
+
+	await page.setViewportSize({ width: 719, height: 740 });
+	await expect(inbox).toBeHidden();
+	await page.keyboard.press("Escape");
+	await expect(pane).toBeHidden();
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await expect(toolbarButton(page, "Inbox (1)")).toBeFocused();
+});
+
 test("a work item leaves the other project on its tracker until its worktree is torn down", async ({
 	page,
 }) => {
-	const access = "repo view acme/web --json nameWithOwner";
 	farm = await startFarm((at) => ({
-		gh: [
-			...ghCalls([ready]),
-			{ args: access.split(" "), stdout: "{}" },
-			{ args: unready.split(" ") },
-		],
+		gh: [...ghCalls([ready]), { args: unready.split(" ") }],
 		claude: { ...triage, asks: false, until: at("never") },
 	}));
 	await farm.addProject();
@@ -319,6 +478,119 @@ test("a work item leaves the other project on its tracker until its worktree is 
 	await expect(
 		web.getByRole("button", { name: "Plant and start work #7" }),
 	).toBeVisible();
+});
+
+test("a project's name of one long word wraps on a phone wherever it shows", async ({
+	page,
+}) => {
+	const another = { ...issue, number: 8, title: "Add a greeting" };
+	const gh = ghCalls([issue, another]);
+	farm = await startFarm(() => ({ gh, claude: triage }));
+	const name = "acmewidgets".repeat(8);
+	await farm.addProject({ name });
+	await farm.addWebProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	const fits = async (at: Locator) => {
+		await expect(at).toContainText(name);
+		for (const box of [page.locator("html"), at]) {
+			const hidden = await box.evaluate((e) => e.scrollWidth - e.clientWidth);
+			expect(hidden, `${box}`).toBe(0);
+		}
+	};
+	await page.goto(`${farm.host.base}/projects/1`);
+	await fits(page.getByRole("tab", { name }));
+	await page.getByRole("button", { name: "Edit project" }).click();
+	await page.getByRole("button", { name: "Remove project" }).click();
+	await fits(page.getByRole("dialog", { name: `Remove ${name}?` }));
+
+	await page.goto(`${farm.host.base}/projects/2`);
+	await toolbarButton(page, "Seed bag · 2").click();
+	await page.getByRole("button", { name: "Plant for triage #7" }).click();
+	expect(await farm.post("/1/work-items/7/triage", workSettings)).toBe(200);
+	await page.getByRole("button", { name: "Start run" }).click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await fits(bag.getByRole("alert"));
+	await bag.getByRole("button", { name: another.title }).click();
+	await fits(page.getByRole("dialog", { name: another.title }));
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(bag).toBeHidden();
+	await fits(page.getByRole("main").getByRole("alert"));
+
+	await toolbarButton(page, "Inbox (1)").click();
+	const inbox = page.getByRole("dialog", { name: "Inbox" });
+	await fits(inbox);
+	await inbox.getByRole("button", { name: "Open #7" }).click();
+	await fits(page.getByRole("dialog", { name: "Add a farewell" }));
+});
+
+const isUncovered = (at: Locator) =>
+	at.evaluate((e) => {
+		const { x, y, width, height } = e.getBoundingClientRect();
+		return [0.1, 0.5, 0.9].every((part) =>
+			e.contains(document.elementFromPoint(x + width / 2, y + height * part)),
+		);
+	});
+
+test("a refused save is in view on a phone, wherever the project dialog is scrolled to", async ({
+	page,
+}) => {
+	farm = await startFarm(() => ({ gh: ghCalls([issue]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await page.getByRole("button", { name: "Edit project" }).click();
+	const dialog = page.getByRole("dialog", { name: "Edit project" });
+	const template = dialog.getByLabel("Branch name template");
+	await template.focus();
+	// At the edge where the refusal is to stick.
+	await template.evaluate((e) => e.scrollIntoView({ block: "end" }));
+	await template.press("Enter");
+
+	const refusal = dialog.getByRole("alert");
+	await expect(refusal).toContainText("origin remote is not a URL");
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(template).toBeFocused();
+	expect(await isUncovered(template)).toBe(true);
+	const save = dialog.getByRole("button", { name: "Save" });
+	while (!(await save.evaluate((e) => e === document.activeElement))) {
+		await page.keyboard.press("Tab");
+		expect(await isUncovered(page.locator(":focus"))).toBe(true);
+	}
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+});
+
+test("the reason for a refused Plant is in view on a phone, at the seed", async ({
+	page,
+}) => {
+	// The label is not scripted, so the start of work fails.
+	farm = await startFarm(() => ({ gh: ghCalls([ready]) }));
+	await farm.addProject();
+	await page.setViewportSize({ width: 360, height: 640 });
+	await page.goto(farm.host.base);
+	await toolbarButton(page, "Seed bag · 1").click();
+	const bag = page.getByRole("dialog", { name: /Seed bag/ });
+	await page.route("**/filters/seed-bag", (route) => route.abort());
+	await bag.getByLabel("Work item id").fill("7");
+	await expect(bag.getByRole("alert")).toContainText("Saving the filter");
+	const plant = page.getByRole("button", { name: "Plant and start work #7" });
+	await plant.press("Enter");
+	await page.getByRole("button", { name: "Start run" }).press("Enter");
+
+	const refusal = bag.getByRole("alert").filter({ hasText: "Plant failed" });
+	await expect(refusal).toBeInViewport({ ratio: 1 });
+	await expect(plant).toBeInViewport({ ratio: 1 });
+	expect(await isUncovered(refusal)).toBe(true);
+	expect(await isUncovered(plant)).toBe(true);
+	const tags = bag.getByRole("combobox", { name: "Tags" });
+	await expect(tags).toBeDisabled();
+	await tags.evaluate((e) => {
+		const top = (at: Element) => at.getBoundingClientRect().top;
+		const panel = e.closest(".panel") as Element;
+		panel.scrollTop += top(e) - top(panel) - 20;
+	});
+	expect(await isUncovered(tags)).toBe(false);
 });
 
 test("the dev starts work on a ready work item and finds its draft pull request", async ({
@@ -451,15 +723,7 @@ test("the dev fixes a parked finding and a review thread on the open pull reques
 		};
 	});
 	await farm.addProject();
-	const group = { model: "opus", effort: null };
-	const settings = {
-		reviewerCount: 1,
-		browserChecks: false,
-		judging: group,
-		doing: group,
-		instructionFiles: [],
-	};
-	expect(await farm.post("/1/work-items/7/work", settings)).toBe(200);
+	expect(await farm.post("/1/work-items/7/work", workSettings)).toBe(200);
 	await page.goto(`${farm.host.base}/projects/1/work-items/7`);
 	const pane = page.getByRole("dialog", { name: "Add a farewell" });
 	const fix = pane.getByRole("button", { name: "Fix", exact: true });

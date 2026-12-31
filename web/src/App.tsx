@@ -40,8 +40,8 @@ window.addEventListener(
 	true,
 );
 
-// The inbox takes 360 px, and a farm under 386 px needs the phone rules, which go by the window.
-const NARROW = "(width < 750px)";
+// The inbox takes 360 px, and the farm needs 360 px, the width of a phone.
+const NARROW = "(width < 720px)";
 function onNarrowChange(changed: () => void) {
 	const query = matchMedia(NARROW);
 	query.addEventListener("change", changed);
@@ -247,7 +247,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
 						setPanel("inbox");
 					}}
 					entries={inbox}
-					container={main}
 					focusEntry={lastOpened}
 					onClose={() => {
 						// Pinned, it leaves `panel` alone: another one may wait behind the detail pane.
@@ -371,7 +370,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
 			{shownPanel === "farmhands" && (
 				<FarmhandsPane onClose={() => setPanel(null)} />
 			)}
-			{active && inPane !== undefined && (
+			{/* The browser's Back can name a work item while the project dialog holds unsaved changes. */}
+			{active && inPane !== undefined && !open && (
 				<DetailPane
 					key={`${active.id}/${inPane}`}
 					project={active}

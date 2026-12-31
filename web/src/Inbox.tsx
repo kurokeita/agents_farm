@@ -1,7 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
-import { type RefObject, useState } from "react";
+import { type FocusEvent, useRef, useState } from "react";
 import { CommandButton, SendButton } from "./CommandButton";
 import { FormError } from "./FormError";
 import { passFocusOn } from "./focus";
@@ -212,18 +212,31 @@ export function InboxEntries({
 
 /** A narrow window takes the pinned inbox away: its focus goes to the open pane, or to the Inbox button. */
 const passFocusBack = (inbox: HTMLElement | null) => () => {
+	if (!inbox?.contains(document.activeElement)) return;
 	const pane = document.querySelector<HTMLElement>(".pane:not(.inbox)");
 	const button = document.querySelector<HTMLElement>(
 		".toolbar [aria-expanded]",
 	);
-	const pass = () => (pane ?? button)?.focus();
-	if (inbox?.contains(document.activeElement)) pass();
-	// A confirm that an entry opened goes with the inbox, but only after this.
-	else if (document.activeElement?.closest(".dialog"))
-		queueMicrotask(() => {
-			if (document.activeElement === document.body) pass();
-		});
+	(pane ?? button)?.focus();
 };
+
+/** Base UI takes the Tab stops of a closed dialog out when the focus leaves it. This puts them back. */
+const keepTabStops = ({ currentTarget }: FocusEvent<HTMLElement>) => {
+	for (const stop of currentTarget.querySelectorAll<HTMLElement>(
+		"[data-tabindex]",
+	)) {
+		stop.tabIndex = 0;
+		delete stop.dataset.tabindex;
+	}
+};
+
+/** To Base UI the inbox beside the farm is a closed dialog, so the farm stays usable. */
+const BESIDE = {
+	className: "pane inbox pinned",
+	role: "complementary",
+	hidden: false,
+	onBlur: keepTabStops,
+} as const;
 
 export function InboxPanel({
 	open,
@@ -231,7 +244,6 @@ export function InboxPanel({
 	pinned,
 	onPin,
 	entries,
-	container,
 	focusEntry,
 	onClose,
 	onOpen,
@@ -243,73 +255,67 @@ export function InboxPanel({
 	pinned: boolean;
 	onPin: (pinned: boolean) => void;
 	entries: InboxEntry[];
-	container: RefObject<HTMLElement | null>;
 	/** The entry that gets the focus when the panel returns from the detail pane. */
 	focusEntry: number | undefined;
 	onClose: () => void;
 	onOpen: OpenEntry;
 }) {
 	const notifications = useNotifications(onOpen);
-	const contents = (
-		<>
-			<div className="pane-actions">
-				{beside ? <h2>Inbox</h2> : <Dialog.Title>Inbox</Dialog.Title>}
-				<Button
-					className={pinned ? "pixel-button tiny go" : "pixel-button tiny"}
-					onClick={() => onPin(!pinned)}
-				>
-					{pinned ? "Unpin" : "Pin"}
-				</Button>
-				<Button
-					className="pixel-button tiny close"
-					aria-label="Close the inbox"
-					onClick={onClose}
-				>
-					×
-				</Button>
-				<Tick
-					label="Desktop notifications"
-					checked={notifications.checked}
-					onChange={notifications.turn}
-					hint={`${notifications.missing || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
-					disabledBecause={
-						notifications.supported
-							? undefined
-							: "This browser has no desktop notifications."
-					}
-				/>
-			</div>
-			<InboxEntries entries={entries} onOpen={onOpen} />
-		</>
-	);
-	if (beside) {
-		// Not a dialog: Base UI turns off the Tab stops of a dialog that the focus leaves.
-		return (
-			<aside
-				ref={passFocusBack}
-				className="pane inbox pinned"
-				aria-label="Inbox"
-				// Announces nothing, but Base UI hides no aria-live element behind an open dialog.
-				aria-live="off"
-				tabIndex={-1}
-			>
-				{contents}
-			</aside>
-		);
-	}
+	/** Ahead of the farm, also for the Tab key and a screen reader. */
+	const place = useRef<HTMLDivElement>(null);
 	return (
-		<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
-			<Dialog.Portal container={container}>
-				<Dialog.Backdrop className="pane-backdrop" />
-				<Dialog.Popup
-					className="pane inbox"
-					initialFocus={() =>
-						document.getElementById(openId(focusEntry)) ?? true
-					}
+		<>
+			{/* Announces nothing, but Base UI hides no aria-live element behind an open dialog. */}
+			<div ref={place} aria-live={open ? undefined : "off"} />
+			<Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+				<Dialog.Portal
+					ref={beside ? passFocusBack : undefined}
+					container={place}
+					keepMounted={beside}
 				>
-					{contents}
-				</Dialog.Popup>
-			</Dialog.Portal>
-		</Dialog.Root>
+					{!beside && <Dialog.Backdrop className="pane-backdrop" />}
+					{/* One popup for both, so the focus in it outlives the move beside the farm. */}
+					<Dialog.Popup
+						className="pane inbox"
+						initialFocus={() =>
+							document.getElementById(openId(focusEntry)) ?? true
+						}
+						finalFocus={!beside}
+						{...(beside && BESIDE)}
+					>
+						<div className="pane-actions">
+							<Dialog.Title>Inbox</Dialog.Title>
+							<Button
+								className={
+									pinned ? "pixel-button tiny go" : "pixel-button tiny"
+								}
+								onClick={() => onPin(!pinned)}
+							>
+								{pinned ? "Unpin" : "Pin"}
+							</Button>
+							<Button
+								className="pixel-button tiny close"
+								aria-label="Close the inbox"
+								onClick={onClose}
+							>
+								×
+							</Button>
+							<Tick
+								label="Desktop notifications"
+								checked={notifications.checked}
+								onChange={notifications.turn}
+								hint={`${notifications.missing || "Your system settings must allow them too."} Nothing arrives when the tab is closed.`}
+								disabledBecause={
+									notifications.supported
+										? undefined
+										: "This browser has no desktop notifications."
+								}
+							/>
+						</div>
+						<InboxEntries entries={entries} onOpen={onOpen} />
+					</Dialog.Popup>
+				</Dialog.Portal>
+			</Dialog.Root>
+		</>
 	);
 }
