@@ -271,17 +271,17 @@ async fn open_file(pid: u32, file: &str) -> Option<PathBuf> {
 /// What the dev has to do about a cut-off start that the host never takes back.
 fn left_for_the_dev(cut: &Cut, written: &StartWrites, worktree: &Path, stage: Stage) -> String {
     let (clone, path) = (quoted(&cut.clone_path), quoted(&worktree.to_string_lossy()));
-    let mut left = vec![if stage == Stage::Triage {
+    let mut left: Vec<String> = vec![];
+    if worktree.exists() && !cut.made(worktree) {
+        left.push("First save what you need from the worktree, its commits too: that start may not have made it.".into());
+    }
+    left.push(if stage == Stage::Triage {
         "The worktree: the next triage of this work item replaces it.".into()
     } else {
         format!(
             "The worktree: run `git -C {clone} worktree remove --force --force {path}`. If git refuses, delete the folder and run it again."
         )
-    }];
-    if worktree.exists() && !cut.made(worktree) {
-        left[0] +=
-            " That start may not have made this folder, so first move out of it what you need.";
-    }
+    });
     if let Some(branch) = &cut.branch {
         let name = quoted(branch);
         left.push(format!(
@@ -491,7 +491,8 @@ mod tests {
             for made in [false, true] {
                 cut.folder = made.then(|| Folder::at(folder.path()).unwrap());
                 let left = left_for_the_dev(&cut, &StartWrites::default(), folder.path(), stage);
-                assert_eq!(left.contains("first move out of it"), !made, "{left}");
+                let (_, left) = left.split_once("\n\n- ").unwrap();
+                assert_eq!(left.starts_with("First save"), !made, "{left}");
             }
         }
     }
