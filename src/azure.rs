@@ -406,13 +406,6 @@ impl Board {
         format!("{}/_workitems/edit/{number}", self.url())
     }
 
-    pub fn slug(&self) -> String {
-        let project = self
-            .project
-            .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-        format!("{}_{project}", self.organization)
-    }
-
     async fn invoke<T: DeserializeOwned>(
         &self,
         resource: &str,

@@ -263,7 +263,7 @@ test("the dev plants a seed that starts in another working directory with one ad
 		.split("\n")
 		.find((call) => call.includes('"claude":'));
 	const { claude: args, cwd } = JSON.parse(line as string);
-	expect(cwd).toMatch(/\/\.claude\/worktrees\/triage-[^/]+\/apps\/web$/);
+	expect(cwd).toMatch(/\/\.claude\/worktrees\/\d+-triage-[^/]+\/apps\/web$/);
 	const added = args.filter(
 		(_: string, i: number) => args[i - 1] === "--add-dir",
 	);

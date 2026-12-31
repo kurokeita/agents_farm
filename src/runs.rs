@@ -1206,7 +1206,7 @@ fn worktree_of(
     } else {
         "work"
     };
-    let name = format!("{kind}-{}-{project}-{tracker}-{number}", state.factory_id);
+    let name = format!("{number}-{kind}-{}-{project}-{tracker}", state.factory_id);
     worktrees_in(clone_path).join(name)
 }
 
@@ -1225,11 +1225,12 @@ impl AppState {
             .flatten()
             .filter_map(|folder| {
                 let name = folder.file_name().into_string().ok()?;
-                let rest = name
+                let (number, rest) = name.split_once('-')?;
+                let number: i64 = number.parse().ok()?;
+                let rest = rest
                     .strip_prefix("work-")
-                    .or_else(|| name.strip_prefix("triage-"))?;
-                let rest = rest.strip_prefix(&of_project)?;
-                let number = rest.rsplit('-').next()?;
+                    .or_else(|| rest.strip_prefix("triage-"))?;
+                rest.strip_prefix(&of_project)?;
                 let path = folder.path();
                 Some(format!(
                     "#{number} still has a worktree in {}",
